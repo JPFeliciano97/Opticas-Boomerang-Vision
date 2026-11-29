@@ -823,12 +823,19 @@ def valor_numerico_factura(numero_factura):
 
 def formatear_numero_factura_display(numero_factura):
     """
-    Solo para VISUALIZACIÓN: convierte 'LEG-TR02385' -> '2385' y
-    'LEG-2670' -> '2670'. Preserva sufijos de desambiguación
-    ('LEG-2347-B' -> '2347-B'). Las ventas menores ('MEN-...') se
-    muestran como 'Venta menor'. Las facturas reales (sin prefijo
-    especial) se muestran tal cual. El valor original completo se
-    sigue usando internamente para keys de widgets y operaciones en BD.
+    Solo para VISUALIZACIÓN: convierte 'LEG-2670' -> '2670' y preserva
+    sufijos de desambiguación ('LEG-2347-B' -> '2347-B'). Las ventas
+    menores ('MEN-...') se muestran como 'Venta menor'. Las facturas
+    reales (sin prefijo especial) se muestran tal cual. El valor
+    original completo se sigue usando internamente para keys de
+    widgets y operaciones en BD.
+
+    'LEG-TR02385' se muestra como 'TR2385', CON el prefijo visible: el
+    contador TR NO es un número de factura (ver
+    filtro_busqueda_factura), y mostrarlo como '2385' hacía que un
+    registro legado sin número apareciera -- incluido en el PDF
+    impreso que se entrega al paciente -- con el número de factura de
+    otra persona distinta.
     """
     nf = str(numero_factura or "")
     if nf.startswith("MEN-"):
@@ -836,8 +843,8 @@ def formatear_numero_factura_display(numero_factura):
     if not nf.startswith("LEG-"):
         return nf
     resto = nf[4:]
-    if resto.startswith("TR"):
-        resto = resto[2:]
+    if resto.startswith("TR") and resto[2:].isdigit():
+        return f"TR{resto[2:].lstrip('0') or '0'}"
     partes = resto.split("-", 1)
     numero = partes[0].lstrip("0") or "0"
     sufijo = f"-{partes[1]}" if len(partes) > 1 else ""
@@ -848,19 +855,40 @@ def filtro_busqueda_factura(termino):
     """
     Construye la parte 'numero_factura.eq...' de un filtro .or_() que
     encuentra una factura sin importar si el usuario escribió el
-    número corto ('2385') o el formato completo. Cubre las dos
-    variantes de prefijo legado que existen en la BD:
-      - 'LEG-{numero_trabajo}'      (cuando el Excel sí traía número)
-      - 'LEG-TR{contador:05d}'      (cuando no traía número)
+    número corto ('2385'), el número con sufijo de desambiguación tal
+    como quedó guardado ('2096A', '2087 .A', '2075 VILLAS') o el valor
+    completo de la BD ('LEG-2385').
+
+    'LEG-TR{contador:05d}' NO es un número de factura: es un contador
+    interno que se asignó al migrar los registros legados que NO
+    traían número. Sus valores (1..3437) chocan por casualidad con
+    números de factura reales -- en la base de producción hay 1.589
+    números en los que existen a la vez 'LEG-{n}' y 'LEG-TR{n}', y son
+    transacciones de pacientes DISTINTOS (ni una comparte fecha ni
+    nombre). Mientras un número escrito a secas resolvía también al
+    contador TR, buscar '2385' en Reimprimir, Recaudar Saldo o Anular
+    devolvía el registro equivocado, porque esos tres sitios toman la
+    primera fila ordenada por fecha y el registro TR siempre es el más
+    reciente.
+
+    Por eso un número a secas nunca resuelve a un TR. Para llegar a
+    esos registros hay que escribir el contador explícitamente
+    ('TR2385') o buscarlos por cédula / nombre del paciente.
+
     Devuelve una lista de condiciones para unir con coma en .or_().
     """
     t = str(termino or "").strip().upper()
+    # Los separadores de PostgREST romperían la expresión .or_() que se
+    # arma con estas condiciones; ningún número de factura real los usa.
+    for caracter in ',()"\'':
+        t = t.replace(caracter, "")
     if not t:
         return []
     condiciones = [f"numero_factura.eq.{t}"]
-    if t.isdigit():
+    if not t.startswith("LEG-"):
         condiciones.append(f"numero_factura.eq.LEG-{t}")
-        condiciones.append(f"numero_factura.eq.LEG-TR{t.zfill(5)}")
+    if t.startswith("TR") and t[2:].isdigit():
+        condiciones.append(f"numero_factura.eq.LEG-TR{t[2:].zfill(5)}")
     return condiciones
 
 
@@ -4016,13 +4044,31 @@ elif modulo == "🛍️ Óptica y Facturación":
             filtro_or = ",".join(cond_factura + [f"paciente_documento.eq.{fac_search}"])
             # Primero buscamos la factura SIN filtrar por saldo, para detectar si ya está pagada
             res_cualquier = supabase.table("ventas_facturacion").select("*").or_(filtro_or).neq("estado", "ANULADA").order("fecha_venta", desc=True).limit(1).execute()
-            res_saldo = supabase.table("ventas_facturacion").select("*").or_(filtro_or).gt("saldo", 0).neq("estado", "ANULADA").execute()
+            # Ordenada: al buscar por cédula un paciente puede tener varias
+            # facturas con saldo, y sin orden explícito PostgREST devolvía
+            # cualquiera de ellas como "la" factura a recaudar.
+            res_saldo = supabase.table("ventas_facturacion").select("*").or_(filtro_or).gt("saldo", 0).neq("estado", "ANULADA").order("fecha_venta", desc=True).execute()
 
             if res_cualquier.data and not res_saldo.data:
                 # Factura encontrada pero saldo = 0 → ya está pagada
                 fac_pagada = res_cualquier.data[0]
                 st.success(f"✅ La Factura N° **{formatear_numero_factura_display(fac_pagada['numero_factura'])}** de **{fac_pagada['titular_nombre']}** ya se encuentra **cancelada en su totalidad** (Total: ${format_currency_co(int(fac_pagada.get('total', 0)))}). No tiene saldo pendiente.")
             elif res_saldo.data:
+                if len(res_saldo.data) > 1:
+                    # Normalmente ocurre al buscar por cédula: el paciente
+                    # tiene más de una factura con saldo. Se recauda sobre la
+                    # más reciente, pero hay que decirlo en pantalla para que
+                    # no se abone sin saberlo a una factura distinta.
+                    pendientes_txt = " · ".join(
+                        f"N° {formatear_numero_factura_display(c.get('numero_factura'))} "
+                        f"(${format_currency_co(int(c.get('saldo', 0)))})"
+                        for c in res_saldo.data
+                    )
+                    st.warning(
+                        f"⚠️ Esta búsqueda tiene **{len(res_saldo.data)} facturas con saldo pendiente**: "
+                        f"{pendientes_txt}. Abajo se está trabajando sobre la **más reciente**; "
+                        "para abonar a otra, busca directamente por su número de factura."
+                    )
                 fac_pen = res_saldo.data[0]
                 saldo_actual_int = int(fac_pen['saldo'])
                 st.info(f"📌 Factura N° **{formatear_numero_factura_display(fac_pen['numero_factura'])}** | Paciente: **{fac_pen['titular_nombre']}** | Estado Actual: `{fac_pen.get('estado_lab', 'Pendiente')}`")
@@ -4090,9 +4136,33 @@ elif modulo == "🛍️ Óptica y Facturación":
         num_anular = st.text_input("Ingrese el N° de Factura a Anular:", key="input_anular").upper()
         if num_anular:
             cond_anular = filtro_busqueda_factura(num_anular)
-            res_anular = supabase.table("ventas_facturacion").select("*").or_(",".join(cond_anular)).limit(1).execute()
+            res_anular = supabase.table("ventas_facturacion").select("*").or_(
+                ",".join(cond_anular)
+            ).order("fecha_venta", desc=True).limit(5).execute()
             if res_anular.data:
-                fac_a = res_anular.data[0]
+                coincidencias = res_anular.data
+                if len(coincidencias) > 1:
+                    # Quedan 4 números que existen a la vez como factura
+                    # nueva del sistema y como legada 'LEG-{n}'. Anular es
+                    # irreversible, así que aquí no se adivina con
+                    # .limit(1): se elige explícitamente cuál.
+                    st.warning(
+                        f"⚠️ Hay {len(coincidencias)} facturas registradas con ese número. "
+                        "Revisa el paciente y la fecha, y elige cuál vas a anular."
+                    )
+                    opciones = {}
+                    for c in coincidencias:
+                        etiqueta = (
+                            f"N° {formatear_numero_factura_display(c.get('numero_factura'))} · "
+                            f"{c.get('titular_nombre', '—')} · "
+                            f"{hora_co(c.get('fecha_venta'), '%d/%m/%Y')} · "
+                            f"${format_currency_co(c.get('total', 0))}"
+                        )
+                        opciones[etiqueta] = c
+                    elegida = st.radio("Factura a anular:", list(opciones.keys()), key="radio_anular_dup")
+                    fac_a = opciones[elegida]
+                else:
+                    fac_a = coincidencias[0]
                 if fac_a.get("estado") == "ANULADA": st.error("⚠️ Esta factura ya se encuentra ANULADA.")
                 else:
                     st.warning(f"⚠️ ¿Confirmas la anulación de la Factura N° **{formatear_numero_factura_display(fac_a['numero_factura'])}** de **{fac_a['titular_nombre']}** por valor de **${format_currency_co(fac_a['total'])}**?")
