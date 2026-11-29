@@ -823,12 +823,19 @@ def valor_numerico_factura(numero_factura):
 
 def formatear_numero_factura_display(numero_factura):
     """
-    Solo para VISUALIZACIÓN: convierte 'LEG-TR02385' -> '2385' y
-    'LEG-2670' -> '2670'. Preserva sufijos de desambiguación
-    ('LEG-2347-B' -> '2347-B'). Las ventas menores ('MEN-...') se
-    muestran como 'Venta menor'. Las facturas reales (sin prefijo
-    especial) se muestran tal cual. El valor original completo se
-    sigue usando internamente para keys de widgets y operaciones en BD.
+    Solo para VISUALIZACIÓN: convierte 'LEG-2670' -> '2670' y preserva
+    sufijos de desambiguación ('LEG-2347-B' -> '2347-B'). Las ventas
+    menores ('MEN-...') se muestran como 'Venta menor'. Las facturas
+    reales (sin prefijo especial) se muestran tal cual. El valor
+    original completo se sigue usando internamente para keys de
+    widgets y operaciones en BD.
+
+    'LEG-TR02385' se muestra como 'TR2385', CON el prefijo visible: el
+    contador TR NO es un número de factura (ver
+    filtro_busqueda_factura), y mostrarlo como '2385' hacía que un
+    registro legado sin número apareciera -- incluido en el PDF
+    impreso que se entrega al paciente -- con el número de factura de
+    otra persona distinta.
     """
     nf = str(numero_factura or "")
     if nf.startswith("MEN-"):
@@ -836,8 +843,8 @@ def formatear_numero_factura_display(numero_factura):
     if not nf.startswith("LEG-"):
         return nf
     resto = nf[4:]
-    if resto.startswith("TR"):
-        resto = resto[2:]
+    if resto.startswith("TR") and resto[2:].isdigit():
+        return f"TR{resto[2:].lstrip('0') or '0'}"
     partes = resto.split("-", 1)
     numero = partes[0].lstrip("0") or "0"
     sufijo = f"-{partes[1]}" if len(partes) > 1 else ""
@@ -848,19 +855,40 @@ def filtro_busqueda_factura(termino):
     """
     Construye la parte 'numero_factura.eq...' de un filtro .or_() que
     encuentra una factura sin importar si el usuario escribió el
-    número corto ('2385') o el formato completo. Cubre las dos
-    variantes de prefijo legado que existen en la BD:
-      - 'LEG-{numero_trabajo}'      (cuando el Excel sí traía número)
-      - 'LEG-TR{contador:05d}'      (cuando no traía número)
+    número corto ('2385'), el número con sufijo de desambiguación tal
+    como quedó guardado ('2096A', '2087 .A', '2075 VILLAS') o el valor
+    completo de la BD ('LEG-2385').
+
+    'LEG-TR{contador:05d}' NO es un número de factura: es un contador
+    interno que se asignó al migrar los registros legados que NO
+    traían número. Sus valores (1..3437) chocan por casualidad con
+    números de factura reales -- en la base de producción hay 1.589
+    números en los que existen a la vez 'LEG-{n}' y 'LEG-TR{n}', y son
+    transacciones de pacientes DISTINTOS (ni una comparte fecha ni
+    nombre). Mientras un número escrito a secas resolvía también al
+    contador TR, buscar '2385' en Reimprimir, Recaudar Saldo o Anular
+    devolvía el registro equivocado, porque esos tres sitios toman la
+    primera fila ordenada por fecha y el registro TR siempre es el más
+    reciente.
+
+    Por eso un número a secas nunca resuelve a un TR. Para llegar a
+    esos registros hay que escribir el contador explícitamente
+    ('TR2385') o buscarlos por cédula / nombre del paciente.
+
     Devuelve una lista de condiciones para unir con coma en .or_().
     """
     t = str(termino or "").strip().upper()
+    # Los separadores de PostgREST romperían la expresión .or_() que se
+    # arma con estas condiciones; ningún número de factura real los usa.
+    for caracter in ',()"\'':
+        t = t.replace(caracter, "")
     if not t:
         return []
     condiciones = [f"numero_factura.eq.{t}"]
-    if t.isdigit():
+    if not t.startswith("LEG-"):
         condiciones.append(f"numero_factura.eq.LEG-{t}")
-        condiciones.append(f"numero_factura.eq.LEG-TR{t.zfill(5)}")
+    if t.startswith("TR") and t[2:].isdigit():
+        condiciones.append(f"numero_factura.eq.LEG-TR{t[2:].zfill(5)}")
     return condiciones
 
 
@@ -1553,6 +1581,29 @@ UMBRAL_AJUSTE_ALTO = 10
 # tal como se escribieron: no se puede convertir "3 dias" en una fecha
 # sin saber desde cuando se contaban.
 ENTREGA_PENDIENTE = "PENDIENTE"
+
+# El estado de laboratorio con el que un trabajo deja de necesitar
+# seguimiento: ya se lo llevaron.
+ESTADO_LAB_ENTREGADO = "Entregado"
+
+
+def orden_por_entrega(trabajo):
+    """
+    Para poner arriba lo que hay que atender hoy.
+
+    Primero lo que no se ha entregado y tiene fecha, de lo mas atrasado a
+    lo mas lejano. Despues lo que esta en PENDIENTE o con una fecha vieja
+    escrita a mano, que no se puede comparar. Y al final lo ya entregado,
+    que no hay que perseguir.
+    """
+    entregado = str(trabajo.get("estado_lab") or "") == ESTADO_LAB_ENTREGADO
+    reciente = -valor_numerico_factura(trabajo.get("numero_factura"))
+    if entregado:
+        return (2, datetime.max, reciente)
+    d = entrega_a_fecha(trabajo.get("fecha_entrega"))
+    if d:
+        return (0, d, reciente)
+    return (1, datetime.max, reciente)
 
 # Los cilindros de lente de contacto no son continuos como los de unas
 # gafas: se fabrican en estos pasos. Siempre negativos, y sin cilindro
@@ -2459,7 +2510,7 @@ if "last_fac_search" not in st.session_state: st.session_state.last_fac_search =
 if "trigger_clear_doc" in st.session_state and st.session_state.trigger_clear_doc:
     for k in ["doc_input", "nom_input", "cel_input", "dir_input", "ocu_input", "edad_input", "mot_input", "ctrl_input", "dp_od_input", "dp_oi_input", "obs_input"]: st.session_state[k] = ""
     for k in ["esf_od", "cil_od", "eje_od", "esf_oi", "cil_oi", "eje_oi", "add_input"]: st.session_state[k] = 0.0 if "eje" not in k else 0
-    st.session_state.fecha_nac_input = datetime(1995, 1, 1)
+    st.session_state.fecha_nac_input = None
     # Por seguridad: el habeas data NUNCA debe quedar "encendido" para el
     # siguiente paciente sin su confirmación verbal real.
     st.session_state.habeas_check = False
@@ -2902,6 +2953,14 @@ if modulo == "👨‍⚕️ Consultorio":
                     st.session_state.doc_input = p.get("documento", ""); st.session_state.nom_input = p.get("nombre_completo", "")
                     st.session_state.cel_input = p.get("celular", ""); st.session_state.dir_input = p.get("direccion", "")
                     st.session_state.ocu_input = p.get("ocupacion", ""); st.session_state.edad_input = p.get("edad", "")
+                    # Sin esto el campo se quedaba en la fecha por defecto y
+                    # al guardar le borraba al paciente su fecha real.
+                    _fn_p = str(p.get("fecha_nacimiento") or "")[:10]
+                    try:
+                        st.session_state.fecha_nac_input = (
+                            datetime.strptime(_fn_p, "%Y-%m-%d").date() if _fn_p else None)
+                    except ValueError:
+                        st.session_state.fecha_nac_input = None
                     st.toast("✅ Paciente cargado.")
                     st.session_state.doc_autofill_preview = None
                 else:
@@ -2949,8 +3008,31 @@ if modulo == "👨‍⚕️ Consultorio":
             celular = col3.text_input("Celular *", key="cel_input")
             direccion = col1.text_input("Dirección", key="dir_input")
             ocupacion = col2.text_input("Ocupación", key="ocu_input")
-            fecha_nacimiento = col3.date_input("Fecha Nacimiento", value=datetime(1995, 1, 1), min_value=datetime(1900, 1, 1), max_value=now_co().replace(tzinfo=None), format="DD/MM/YYYY", key="fecha_nac_input")
-            edad = col1.text_input("Edad", key="edad_input")
+            fecha_nacimiento = col3.date_input(
+                "Fecha Nacimiento", value=None,
+                min_value=datetime(1900, 1, 1),
+                max_value=now_co().replace(tzinfo=None),
+                format="DD/MM/YYYY", key="fecha_nac_input")
+
+            # Con la fecha puesta, la edad es un dato que se deduce, no uno
+            # que se teclea: se calcula y se deja de solo lectura, para que
+            # no se queden las dos cosas diciendo cosas distintas. Sin
+            # fecha, se puede escribir a mano como antes.
+            if fecha_nacimiento:
+                _hoy_ed = now_co().replace(tzinfo=None).date()
+                edad = str(_hoy_ed.year - fecha_nacimiento.year
+                           - ((_hoy_ed.month, _hoy_ed.day)
+                              < (fecha_nacimiento.month, fecha_nacimiento.day)))
+                # El valor se siembra en session_state ANTES de dibujar el
+                # campo. Con 'key' puesto, Streamlit ignora 'value' a partir
+                # del primer render: al cargar un paciente de 1970 la edad se
+                # quedaba congelada en la del paciente anterior.
+                st.session_state["edad_calculada"] = edad
+                col1.text_input("Edad", disabled=True, key="edad_calculada")
+                col1.caption("Se calcula sola con la fecha de nacimiento.")
+            else:
+                edad = col1.text_input("Edad", key="edad_input")
+                col1.caption("Pon la fecha de nacimiento y la edad se calcula sola.")
             
         col_mot, col_ctrl = st.columns([2, 1])
         motivo = col_mot.text_input("Motivo de Consulta", key="mot_input")
@@ -3059,8 +3141,10 @@ if modulo == "👨‍⚕️ Consultorio":
                 except Exception:
                     pass
 
-                try: supabase.table("pacientes").upsert({"documento": doc_up, "nombre_completo": nom_up, "celular": cel_up, "ocupacion": str(ocupacion).upper(), "direccion": str(direccion).upper(), "edad": str(edad).upper(), "fecha_nacimiento": fecha_nacimiento.strftime("%Y-%m-%d"), "habeas_data": True, "habeas_data_fecha": fecha_habeas_final}).execute()
-                except Exception: supabase.table("pacientes").upsert({"documento": doc_up, "nombre_completo": nom_up, "celular": cel_up, "ocupacion": str(ocupacion).upper(), "direccion": str(direccion).upper(), "fecha_nacimiento": fecha_nacimiento.strftime("%Y-%m-%d"), "habeas_data": True, "habeas_data_fecha": fecha_habeas_final}).execute()
+                try: supabase.table("pacientes").upsert({"documento": doc_up, "nombre_completo": nom_up, "celular": cel_up, "ocupacion": str(ocupacion).upper(), "direccion": str(direccion).upper(), "edad": str(edad).upper(), "fecha_nacimiento": (fecha_nacimiento.strftime("%Y-%m-%d")
+                                                     if fecha_nacimiento else None), "habeas_data": True, "habeas_data_fecha": fecha_habeas_final}).execute()
+                except Exception: supabase.table("pacientes").upsert({"documento": doc_up, "nombre_completo": nom_up, "celular": cel_up, "ocupacion": str(ocupacion).upper(), "direccion": str(direccion).upper(), "fecha_nacimiento": (fecha_nacimiento.strftime("%Y-%m-%d")
+                                                     if fecha_nacimiento else None), "habeas_data": True, "habeas_data_fecha": fecha_habeas_final}).execute()
 
                 # La ficha de lentes de contacto solo se guarda si se
                 # lleno algo: una historia sin lentes de contacto no tiene
@@ -3960,13 +4044,31 @@ elif modulo == "🛍️ Óptica y Facturación":
             filtro_or = ",".join(cond_factura + [f"paciente_documento.eq.{fac_search}"])
             # Primero buscamos la factura SIN filtrar por saldo, para detectar si ya está pagada
             res_cualquier = supabase.table("ventas_facturacion").select("*").or_(filtro_or).neq("estado", "ANULADA").order("fecha_venta", desc=True).limit(1).execute()
-            res_saldo = supabase.table("ventas_facturacion").select("*").or_(filtro_or).gt("saldo", 0).neq("estado", "ANULADA").execute()
+            # Ordenada: al buscar por cédula un paciente puede tener varias
+            # facturas con saldo, y sin orden explícito PostgREST devolvía
+            # cualquiera de ellas como "la" factura a recaudar.
+            res_saldo = supabase.table("ventas_facturacion").select("*").or_(filtro_or).gt("saldo", 0).neq("estado", "ANULADA").order("fecha_venta", desc=True).execute()
 
             if res_cualquier.data and not res_saldo.data:
                 # Factura encontrada pero saldo = 0 → ya está pagada
                 fac_pagada = res_cualquier.data[0]
                 st.success(f"✅ La Factura N° **{formatear_numero_factura_display(fac_pagada['numero_factura'])}** de **{fac_pagada['titular_nombre']}** ya se encuentra **cancelada en su totalidad** (Total: ${format_currency_co(int(fac_pagada.get('total', 0)))}). No tiene saldo pendiente.")
             elif res_saldo.data:
+                if len(res_saldo.data) > 1:
+                    # Normalmente ocurre al buscar por cédula: el paciente
+                    # tiene más de una factura con saldo. Se recauda sobre la
+                    # más reciente, pero hay que decirlo en pantalla para que
+                    # no se abone sin saberlo a una factura distinta.
+                    pendientes_txt = " · ".join(
+                        f"N° {formatear_numero_factura_display(c.get('numero_factura'))} "
+                        f"(${format_currency_co(int(c.get('saldo', 0)))})"
+                        for c in res_saldo.data
+                    )
+                    st.warning(
+                        f"⚠️ Esta búsqueda tiene **{len(res_saldo.data)} facturas con saldo pendiente**: "
+                        f"{pendientes_txt}. Abajo se está trabajando sobre la **más reciente**; "
+                        "para abonar a otra, busca directamente por su número de factura."
+                    )
                 fac_pen = res_saldo.data[0]
                 saldo_actual_int = int(fac_pen['saldo'])
                 st.info(f"📌 Factura N° **{formatear_numero_factura_display(fac_pen['numero_factura'])}** | Paciente: **{fac_pen['titular_nombre']}** | Estado Actual: `{fac_pen.get('estado_lab', 'Pendiente')}`")
@@ -4034,9 +4136,33 @@ elif modulo == "🛍️ Óptica y Facturación":
         num_anular = st.text_input("Ingrese el N° de Factura a Anular:", key="input_anular").upper()
         if num_anular:
             cond_anular = filtro_busqueda_factura(num_anular)
-            res_anular = supabase.table("ventas_facturacion").select("*").or_(",".join(cond_anular)).limit(1).execute()
+            res_anular = supabase.table("ventas_facturacion").select("*").or_(
+                ",".join(cond_anular)
+            ).order("fecha_venta", desc=True).limit(5).execute()
             if res_anular.data:
-                fac_a = res_anular.data[0]
+                coincidencias = res_anular.data
+                if len(coincidencias) > 1:
+                    # Quedan 4 números que existen a la vez como factura
+                    # nueva del sistema y como legada 'LEG-{n}'. Anular es
+                    # irreversible, así que aquí no se adivina con
+                    # .limit(1): se elige explícitamente cuál.
+                    st.warning(
+                        f"⚠️ Hay {len(coincidencias)} facturas registradas con ese número. "
+                        "Revisa el paciente y la fecha, y elige cuál vas a anular."
+                    )
+                    opciones = {}
+                    for c in coincidencias:
+                        etiqueta = (
+                            f"N° {formatear_numero_factura_display(c.get('numero_factura'))} · "
+                            f"{c.get('titular_nombre', '—')} · "
+                            f"{hora_co(c.get('fecha_venta'), '%d/%m/%Y')} · "
+                            f"${format_currency_co(c.get('total', 0))}"
+                        )
+                        opciones[etiqueta] = c
+                    elegida = st.radio("Factura a anular:", list(opciones.keys()), key="radio_anular_dup")
+                    fac_a = opciones[elegida]
+                else:
+                    fac_a = coincidencias[0]
                 if fac_a.get("estado") == "ANULADA": st.error("⚠️ Esta factura ya se encuentra ANULADA.")
                 else:
                     st.warning(f"⚠️ ¿Confirmas la anulación de la Factura N° **{formatear_numero_factura_display(fac_a['numero_factura'])}** de **{fac_a['titular_nombre']}** por valor de **${format_currency_co(fac_a['total'])}**?")
@@ -5871,6 +5997,19 @@ elif modulo == "🔬 Control de Trabajos":
         col_b1, col_b2 = st.columns(2)
         search_fac_lab = col_b1.text_input("🔍 Buscar por N° Factura:").upper()
         filtro_estado = col_b2.selectbox("Filtrar trabajos por estado:", ["Todos los Activos", "Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"])
+
+        # Ahora que la entrega es una fecha de verdad, se puede ordenar y
+        # filtrar por ella. Antes la lista salia por numero de factura y
+        # habia que ir fila por fila buscando lo atrasado.
+        col_b3, col_b4 = st.columns(2)
+        FILTROS_ENTREGA = ["Todas", "🔴 Atrasadas", "📅 Se entregan hoy",
+                           "Próximos 7 días", "Sin fecha acordada"]
+        filtro_entrega = col_b3.selectbox("Filtrar por entrega:", FILTROS_ENTREGA,
+                                          key="filtro_entrega_trab")
+        orden_trab = col_b4.selectbox(
+            "Ordenar por:", ["Entrega (lo urgente primero)", "N° de factura"],
+            key="orden_trab_sel")
+        col_b3.caption("Los ya entregados no cuentan como atrasados.")
         
         def _filtros_trabajos(q):
             q = q.neq("estado", "ANULADA")
@@ -5890,7 +6029,30 @@ elif modulo == "🔬 Control de Trabajos":
         # de formato entre facturas nuevas y migradas). Como TRABAJOS.xlsx
         # y REGISTRO_DIARIO.xlsx comparten la misma numeración secuencial
         # del negocio, esto da un orden cronológico confiable.
-        trabajos_todos.sort(key=lambda t: valor_numerico_factura(t.get("numero_factura")), reverse=True)
+        if orden_trab.startswith("Entrega"):
+            trabajos_todos.sort(key=orden_por_entrega)
+        else:
+            trabajos_todos.sort(key=lambda t: valor_numerico_factura(t.get("numero_factura")), reverse=True)
+
+        # El filtro por entrega mira solo lo que sigue pendiente de
+        # entregar: una gafa que se llevaron hace un mes no esta atrasada.
+        if filtro_entrega != "Todas":
+            def _casa_entrega(t):
+                if str(t.get("estado_lab") or "") == ESTADO_LAB_ENTREGADO:
+                    return False
+                _e, _ = estado_entrega(t.get("fecha_entrega"))
+                if filtro_entrega.endswith("Atrasadas"):
+                    return _e == "atrasado"
+                if filtro_entrega.endswith("Se entregan hoy"):
+                    return _e == "hoy"
+                if filtro_entrega == "Próximos 7 días":
+                    _d = entrega_a_fecha(t.get("fecha_entrega"))
+                    if not _d:
+                        return False
+                    _dias = (_d.date() - now_co().replace(tzinfo=None).date()).days
+                    return 0 <= _dias <= 7
+                return _e in ("pendiente", "sin_fecha")
+            trabajos_todos = [t for t in trabajos_todos if _casa_entrega(t)]
         opciones_labs = ["NO ASIGNADO"] + [l['nombre'] for l in (supabase.table("laboratorios").select("nombre").execute().data or [])]
 
         # Paginación: 15 por página para no colapsar la carga con miles
@@ -5964,7 +6126,12 @@ elif modulo == "🔬 Control de Trabajos":
                         # puede decir que esta atrasado sin que nadie lo
                         # calcule de cabeza. De las de texto libre de antes
                         # no se puede deducir nada, y no se dice nada.
+                        # Un trabajo entregado no esta atrasado: decirle
+                        # "Atrasado 30 dias" a algo que el paciente ya se
+                        # llevo es ruido que resta credibilidad al aviso.
                         _est_ent, _txt_ent = estado_entrega(entrega_val)
+                        if est_act == ESTADO_LAB_ENTREGADO:
+                            _est_ent = "sin_fecha"
                         if _est_ent != "sin_fecha":
                             _col_ent = {"atrasado": "#b0413c", "hoy": "#b0413c",
                                         "manana": "#9a6a12", "pendiente": "#5f6368",
