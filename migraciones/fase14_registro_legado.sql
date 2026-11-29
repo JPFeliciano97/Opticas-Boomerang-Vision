@@ -15,11 +15,26 @@
 --
 --   TRABAJOS PARA REALIZAR .... 579 filas  (laboratorio con gaveta,
 --                                           clase de lente, bisel)
---   SR ROSA, SR EUGENIA ....... 103 filas  (ventas por terceros)
+--   SR ROSA, SR EUGENIA ....... 103 filas  (91 ventas a pacientes y
+--                                           12 de deuda con el tercero)
 --   LENTES DE CONTACTO ........  91 filas
 --
--- Y de la hoja LENTES OFTALMICOS se había descartado la columna de la
--- fecha: son 1.274 fechas que sí se pueden recuperar.
+-- Y se recuperaron fechas que se estaban perdiendo por dos motivos
+-- distintos:
+--
+--   De LENTES OFTALMICOS se había descartado la columna de la fecha
+--   entera: 1.274 fechas.
+--
+--   Y otras 150 estaban escritas a mano como "01-sep", "5-AGOS",
+--   "12-SEP", sin año, de modo que ningún lector las reconocía. Como
+--   las filas van en orden cronológico, el año se toma de la última
+--   fila completa de más arriba: el día y el mes son los del Excel y
+--   solo el año se deduce, así que quedan marcadas con revisar_fecha.
+--   Son 143 en LENTES OFTALMICOS, 7 en LENTES DE CONTACTO y 6 en
+--   TRABAJOS 2022.
+--
+-- Con eso, LENTES OFTALMICOS pasa de 0 a 1.417 fechas de 1.456, y
+-- LENTES DE CONTACTO queda con las 91 de 91.
 --
 -- En total, 6.660 filas de relación paciente -> factura -> lente que
 -- hoy no están en ninguna parte del sistema:
@@ -41,14 +56,26 @@
 --    import, así que el bloque de cada fila se decidió por la FORMA de
 --    sus datos, no por el rótulo ni por el número de fila.
 --
--- 2. Una hoja tiene varios formatos. Esa misma hoja cambia de
---    estructura a mitad: el bloque viejo (2018-2020) es
---    factura/fecha/paciente/celular, y el nuevo (2021-2022) es
---    fecha/factura/clase de lente/fórmula, con numeración propia
---    ('0-685'). Hay además filas donde alguien escribió una nota en la
---    columna de la fecha ("GLORIA MAMA", "KELLY HIJA", "PEND. ABONO"):
+-- 2. Una misma hoja tiene varios formatos, y le pasa a DOS de las
+--    tres. TRABAJOS PARA REALIZAR cambia de estructura a mitad: el
+--    bloque viejo (2018-2020) es factura/fecha/paciente/celular, y el
+--    nuevo (2021-2022) es fecha/factura/clase de lente/fórmula, con
+--    numeración propia ('0-685'). Y SR ROSA, SR EUGENIA pasa de
+--    ventas a pacientes a un libro de deuda con el tercero, donde la
+--    columna del paciente trae artículos ("2 BRAZOS", "MONTURA
+--    TRASPASO ACETATO") o estados ("CANCELADO TOTAL").
+--
+--    Hay además filas donde alguien escribió una nota en la columna de
+--    la fecha, o el nombre dentro de la columna de la factura
+--    ("GLORIA MAMA", "KELLY HIJA", "0-915 Mateo", "1095 EUGENIA"):
 --    esas notas dicen para quién es cada lente dentro de una factura
 --    compartida, así que se guardan, no se descartan.
+--
+--    Cada extracción se comprobó contando las filas de la hoja que NO
+--    quedaron en el resultado, y revisando una por una las que se
+--    caían. Ese control encontró 18 filas de datos buenos que se
+--    estaban perdiendo en silencio, y una fila ("CANCELADO TOTAL") que
+--    se estaba guardando como si fuera un paciente.
 --
 --
 -- LO QUE ESTA MIGRACIÓN NO HACE
@@ -186,7 +213,8 @@ create index if not exists idx_reg_legado_fecha   on registro_legado (fecha);
 insert into registro_legado
       (hoja, numero_factura, numero_origen, fecha, nombre, celular,
        descripcion, formula, tipo_lente, es_lente_contacto, laboratorio,
-       ref_montura, estado, abono, saldo, total, revisar_escala)
+       ref_montura, estado, abono, saldo, total, revisar_escala,
+       revisar_fecha)
 select 'TRABAJOS 2022',
        v.numero_factura,
        nullif(trim(t.numero_trabajo), ''),
@@ -206,7 +234,12 @@ select 'TRABAJOS 2022',
        nullif(t.total, '')::numeric,
        -- Escala dudosa: un total positivo por debajo de 2000 casi
        -- seguro está escrito en miles. "Casi seguro" no es certeza.
-       coalesce(nullif(t.total, '')::numeric, 0) between 1 and 1999
+       coalesce(nullif(t.total, '')::numeric, 0) between 1 and 1999,
+       -- El Excel escribia algunas fechas como "01-sep", sin año. Como
+       -- las filas van en orden cronologico, el año se tomo de la
+       -- ultima fila completa de mas arriba: el dia y el mes son del
+       -- Excel, solo el año se deduce, y aqui queda marcado.
+       t.fecha_inferida = 'true'
   from stg_trabajos t
   left join lateral (
        select vf.numero_factura
@@ -233,7 +266,8 @@ select 'TRABAJOS 2022',
 insert into registro_legado
       (hoja, numero_factura, numero_origen, fecha, nombre, celular,
        formula, tipo_lente, es_lente_contacto, ref_montura, proveedor,
-       nota, valor_lente, valor_montura, total, revisar_escala)
+       nota, valor_lente, valor_montura, total, revisar_escala,
+       revisar_fecha)
 select 'LENTES OFTALMICOS',
        v.numero_factura,
        nullif(trim(l.factura), ''),
@@ -252,7 +286,10 @@ select 'LENTES OFTALMICOS',
        nullif(l.venta_lente, '')::numeric,
        nullif(l.valor_montura, '')::numeric,
        nullif(l.valor_factura, '')::numeric,
-       coalesce(nullif(l.valor_factura, '')::numeric, 0) between 1 and 1999
+       coalesce(nullif(l.valor_factura, '')::numeric, 0) between 1 and 1999,
+       -- 143 de las fechas de esta hoja estaban escritas como "01-sep",
+       -- sin año; se recuperaron tomando el año de la fila vecina.
+       l.fecha_inferida = 'true'
   from stg_lentes l
   left join lateral (
        select vf.numero_factura
@@ -332,19 +369,35 @@ select 'TRABAJOS PARA REALIZAR (' || p.bloque || ')',
 -- ---------------------------------------------------------------------
 -- 5. Ventas por terceros (hoja SR ROSA, SR EUGENIA)
 -- ---------------------------------------------------------------------
--- Esta hoja no tiene fechas. La columna "montura" dice o la referencia
--- de la montura, o "DEJA" (el paciente trajo la suya), o el nombre del
--- tercero que hizo la venta.
+-- Esta hoja TAMBIEN tiene dos bloques, separados por filas vacias:
+--
+--   Bloque A (91 filas): ventas a pacientes. No trae fechas -- la fecha
+--     se toma de la factura cuando existe en el sistema. La columna
+--     "montura" dice o la referencia, o "DEJA" (el paciente trajo la
+--     suya), o el nombre del tercero que hizo la venta.
+--
+--   Bloque B (12 filas): libro de deuda con el tercero. Aqui la columna
+--     del paciente a veces trae un articulo ("2 BRAZOS", "MONTURA
+--     TRASPASO ACETATO") o un estado ("CANCELADO TOTAL") en vez de una
+--     persona. Solo se guarda como nombre lo que no nombra un producto;
+--     el resto va al concepto, para que no entre basura en la busqueda
+--     de pacientes. De cinco de esas filas se recupero ademas el numero
+--     de pedido que estaba escrito dentro del estado ("FACT.0-871").
 insert into registro_legado
-      (hoja, fila_excel, numero_factura, numero_origen, nombre,
-       ref_montura, nota, total, abono, saldo, revisar_escala)
-select 'SR ROSA / SR EUGENIA',
+      (hoja, fila_excel, numero_factura, numero_origen, fecha, nombre,
+       ref_montura, descripcion, estado, nota, total, abono, saldo,
+       revisar_escala)
+select case when x.bloque = 'A' then 'SR ROSA / SR EUGENIA'
+            else 'SR ROSA / SR EUGENIA (deuda)' end,
        nullif(x.fila_excel, '')::integer,
        v.numero_factura,
        nullif(trim(x.numero_factura), ''),
+       nullif(x.fecha, '')::date,
        nullif(x.paciente, ''),
        nullif(x.montura, ''),
-       nullif(nullif(x.pago, '') , ''),
+       nullif(x.concepto, ''),
+       nullif(x.estado_deuda, ''),
+       nullif(x.pago, ''),
        nullif(x.venta, '')::numeric,
        nullif(x.abono, '')::numeric,
        nullif(x.saldo, '')::numeric,
@@ -364,7 +417,8 @@ select 'SR ROSA / SR EUGENIA',
         -- 'order by' tambien hace el enlace determinista.
         order by (vf.numero_factura like 'LEG-%') desc, vf.fecha_venta
         limit 1) v on true
- where not exists (select 1 from registro_legado where hoja = 'SR ROSA / SR EUGENIA');
+ where not exists (select 1 from registro_legado
+                    where hoja like 'SR ROSA / SR EUGENIA%');
 
 
 -- ---------------------------------------------------------------------
