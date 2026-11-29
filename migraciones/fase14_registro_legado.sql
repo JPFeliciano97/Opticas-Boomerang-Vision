@@ -160,8 +160,57 @@ select table_name
 
 
 -- ---------------------------------------------------------------------
--- 1. La tabla del registro histórico
+-- 1. Arreglar lo que el importador adivinó, y la tabla del registro
 -- ---------------------------------------------------------------------
+-- El importador de CSV de Supabase ADIVINA el tipo de cada columna. En
+-- la carga real convirtió 12 columnas a número o a booleano (abono,
+-- total, valor_factura, fecha_inferida...). Los bloques de abajo están
+-- escritos contra texto, porque el registro antiguo mezcla celdas
+-- como '?', '$70.000' y '#REF!' en columnas de importe, y leerlas como
+-- texto es lo que permite descartarlas sin que reviente la carga.
+-- Estos ALTER las devuelven a texto. No pierden nada: solo cambian el
+-- tipo. Si el importador acertó y ya son texto, el ALTER no hace daño.
+alter table stg_trabajos   alter column abono             type text using abono::text;
+alter table stg_trabajos   alter column total             type text using total::text;
+alter table stg_trabajos   alter column fecha_inferida    type text using fecha_inferida::text;
+alter table stg_lentes     alter column valor_factura     type text using valor_factura::text;
+alter table stg_lentes     alter column venta_lente       type text using venta_lente::text;
+alter table stg_lentes     alter column valor_montura     type text using valor_montura::text;
+alter table stg_lentes     alter column fecha_inferida    type text using fecha_inferida::text;
+alter table stg_pendientes alter column fila_excel        type text using fila_excel::text;
+alter table stg_pendientes alter column abono             type text using abono::text;
+alter table stg_pendientes alter column es_lente_contacto type text using es_lente_contacto::text;
+alter table stg_pendientes alter column revisar_escala_abono type text using revisar_escala_abono::text;
+alter table stg_pendientes alter column revisar_fecha     type text using revisar_fecha::text;
+
+-- Fechas que no existen. El Excel traía "31 de septiembre de 2025" en
+-- un trabajo: un día que ese mes no tiene. Postgres rechaza la carga
+-- entera por una sola celda así, de modo que hay que limpiarlas antes.
+-- No se adivina a qué fecha se refería (¿el 30? ¿el 1 de octubre?):
+-- se deja vacía y la fila queda marcada para mirarla con el Excel.
+create or replace function pg_temp.fecha_imposible(v text) returns boolean as $$
+  select v ~ '^\d{4}-\d{2}-\d{2}$'
+     and ( substring(v from 6 for 2)::int not between 1 and 12
+        or substring(v from 9 for 2)::int < 1
+        or ( substring(v from 6 for 2)::int between 1 and 12
+         and substring(v from 9 for 2)::int >
+             extract(day from (make_date(substring(v from 1 for 4)::int,
+                                         substring(v from 6 for 2)::int, 1)
+                               + interval '1 month - 1 day')) ) );
+$$ language sql immutable;
+
+update stg_trabajos   set fecha_trabajo = '', fecha_inferida = 'true' where pg_temp.fecha_imposible(fecha_trabajo);
+update stg_trabajos   set fecha_llegada = ''   where pg_temp.fecha_imposible(fecha_llegada);
+update stg_lentes     set fecha = '', fecha_inferida = 'true'         where pg_temp.fecha_imposible(fecha);
+update stg_lentes     set fecha_retiro = ''    where pg_temp.fecha_imposible(fecha_retiro);
+update stg_lentes     set fecha_despacho = ''  where pg_temp.fecha_imposible(fecha_despacho);
+update stg_pendientes set fecha = '', revisar_fecha = 'true'          where pg_temp.fecha_imposible(fecha);
+update stg_pendientes set fecha_llegada = ''   where pg_temp.fecha_imposible(fecha_llegada);
+update stg_terceros   set fecha = ''           where pg_temp.fecha_imposible(fecha);
+update stg_lc         set fecha = '', revisar_fecha = 'true'          where pg_temp.fecha_imposible(fecha);
+update stg_lc         set fecha_entrega = ''   where pg_temp.fecha_imposible(fecha_entrega);
+
+
 create table if not exists registro_legado (
   id                bigserial primary key,
   hoja              text not null,   -- de qué hoja del Excel salió
@@ -535,6 +584,12 @@ update registro_legado r
          'ÁÉÍÓÚÀÈÌÒÙÄËÏÖÜÃÕÑÇáéíóúàèìòùäëïöüãõñç',
          'AEIOUAEIOUAEIOUAONCaeiouaeiouaeiouaonc')), '\s+', ' ', 'g') = h.nom
    and length(h.nom) > 6;
+
+
+-- 7e. Fechas en el futuro. Tres trabajos vinieron del Excel fechados
+--     en 2026 y 2027, como fechas de verdad (no son un fallo de
+--     lectura: alguien las tecleó así). No se corrigen, se marcan.
+update registro_legado set revisar_fecha = true where fecha > current_date;
 
 
 -- ---------------------------------------------------------------------
