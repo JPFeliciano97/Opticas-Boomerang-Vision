@@ -1226,19 +1226,41 @@ def mostrar_buscador_historial(key_prefix):
 
     st.divider()
 
-    if pac_hist:
-        p = pac_hist[0]
-        with st.container(border=True):
-            c1, c2, c3, c4 = st.columns([3, 2, 2, 2])
-            c1.markdown(f"**👤 {str(p.get('nombre_completo','')).upper()}**")
-            c2.markdown(f"**🪪** `{p.get('documento','N/A')}`")
-            c3.markdown(f"**📱** {p.get('celular','N/A')}")
-            c4.markdown(f"**🎂** {p.get('fecha_nacimiento','N/A')}")
-    else:
-        aviso = "no está registrado como paciente activo" if not doc_sel else \
-                "este documento no está registrado como paciente activo"
-        st.warning(f"⚠️ {nombre_sel or 'Este contacto'} {aviso}, "
-                   f"pero se encontraron registros históricos abajo.")
+    # --- Ficha de cabecera ---
+    # Antes, si la persona no estaba dada de alta como paciente activo,
+    # aquí solo salía un aviso: se veían sus historias y sus trabajos
+    # pero no su documento ni su celular, que sí están en los registros
+    # de abajo. Ahora la cabecera se arma con lo mejor que haya, venga
+    # de la ficha activa, de las historias o del registro antiguo.
+    p = pac_hist[0] if pac_hist else {}
+
+    def _primero(*valores):
+        for v in valores:
+            if v not in (None, "", "N/A"):
+                return v
+        return None
+
+    ficha_nombre = _primero(p.get("nombre_completo"), nombre_sel,
+                            *[h.get("nombre_legado") for h in hist_data],
+                            *[r.get("nombre") for r in legado_data])
+    ficha_doc = _primero(p.get("documento"), doc_sel,
+                         *[h.get("paciente_documento") for h in hist_data],
+                         *[r.get("cedula") for r in legado_data])
+    ficha_cel = _primero(p.get("celular"),
+                         *[h.get("celular_legado") for h in hist_data],
+                         *[r.get("celular") for r in legado_data],
+                         *[v.get("titular_tel") for v in ventas_data])
+    ficha_nac = _primero(p.get("fecha_nacimiento"))
+
+    with st.container(border=True):
+        c1, c2, c3, c4 = st.columns([3, 2, 2, 2])
+        c1.markdown(f"**👤 {str(ficha_nombre or '—').upper()}**")
+        c2.markdown(f"**🪪** `{ficha_doc or '—'}`")
+        c3.markdown(f"**📱** {ficha_cel or '—'}")
+        c4.markdown(f"**🎂** {ficha_nac or '—'}")
+        if not pac_hist:
+            st.caption("⚠️ No está dado de alta como paciente activo. Estos datos "
+                       "salen de sus historias y de su registro antiguo.")
 
     # --- Historias clínicas (actuales y legado, ya unificadas) ---
     if hist_data:
@@ -1256,27 +1278,46 @@ def mostrar_buscador_historial(key_prefix):
                 _f = datetime.strptime(_f, "%Y-%m-%d").strftime("%d/%m/%Y")
             except ValueError:
                 pass
+            _od, _ok_od = interpretar_rx(h.get("rx_final_od") or "")
+            _oi, _ok_oi = interpretar_rx(h.get("rx_final_oi") or "")
+            _add, _ok_add = interpretar_adicion(h.get("adicion") or "")
             _filas_rx.append({
                 "Fecha": _f,
-                "Rx OD": format_rx_ui(h.get("rx_final_od") or ""),
-                "Rx OI": format_rx_ui(h.get("rx_final_oi") or ""),
-                "Adición": h.get("adicion") or "—",
+                "Rx OD": (_od or "—") + ("" if _ok_od else "  ⚠️"),
+                "Rx OI": (_oi or "—") + ("" if _ok_oi else "  ⚠️"),
+                "Adición": (_add or "—") + ("" if _ok_add else "  ⚠️"),
                 "D.P.": h.get("dp") or "—",
                 "Origen": "Migrada" if h.get("origen") == "LEGADO" else "Del sistema",
             })
 
-        if len(_filas_rx) > 1:
+        if _filas_rx:
             _df_rx = pd.DataFrame(_filas_rx)
-            # En Consultorio se mira siempre, asi que va abierto; en
-            # Facturacion estorba mas de lo que ayuda y va plegado.
-            if key_prefix.startswith("hist_consultorio"):
-                st.caption("**Evolución de la fórmula** — de la más reciente a la más antigua.")
-                st.dataframe(_df_rx, use_container_width=True, hide_index=True)
-            else:
-                with st.expander(f"📈 Evolución de la fórmula ({len(_filas_rx)} registros)"):
-                    st.dataframe(_df_rx, use_container_width=True, hide_index=True)
+            _hay_dudosas = any("⚠️" in f["Rx OD"] or "⚠️" in f["Rx OI"] or "⚠️" in f["Adición"]
+                               for f in _filas_rx)
+            st.caption("**Evolución de la fórmula** — de la más reciente a la más antigua."
+                       + ("  ⚠️ = tal como se escribió: no se pudo interpretar."
+                          if _hay_dudosas else ""))
+            st.dataframe(_df_rx, use_container_width=True, hide_index=True)
 
-        for h in hist_data:
+        # Debajo de la tabla ya NO se repite la fórmula de cada consulta:
+        # era la misma información dos veces, en dos formatos. Solo se
+        # abre ficha para las consultas que traen algo que la tabla no
+        # puede mostrar (motivo, observaciones, último control o lentes
+        # de contacto). Las que solo tienen la graduación ya están arriba.
+        def _aporta_algo(h):
+            if h.get("motivo_consulta") or h.get("observaciones") or h.get("ultimo_control"):
+                return True
+            if h.get("lc_marca") or h.get("lc_esfera_od") or h.get("lc_esfera_oi"):
+                return True
+            if h.get("pendiente_revisar") in (True, "true", "True"):
+                return True
+            return not (h.get("rx_final_od") or h.get("rx_final_oi"))
+
+        _con_detalle = [h for h in hist_data if _aporta_algo(h)]
+        if _con_detalle:
+            st.caption(f"**Detalle de {len(_con_detalle)} consulta(s)** con motivo, "
+                       f"observaciones o lentes de contacto.")
+        for h in _con_detalle:
             fecha_fmt = (h.get("fecha") or "")[:10]
             try:
                 fecha_fmt = datetime.strptime(fecha_fmt, "%Y-%m-%d").strftime("%d/%m/%Y")
@@ -1290,13 +1331,15 @@ def mostrar_buscador_historial(key_prefix):
                 hc1, hc2 = st.columns([1, 3])
                 hc1.markdown(f"**📅 {fecha_fmt}**{titulo_extra}")
                 hc2.markdown(f"**Motivo:** {h.get('motivo_consulta','—') or '—'}")
-                rx_od = h.get("rx_final_od", "")
-                rx_oi = h.get("rx_final_oi", "")
-                dp = h.get("dp", "")
-                add = h.get("adicion", "")
+                # La graduación NO se repite aquí: ya está, interpretada y
+                # comparable, en la tabla de evolución de arriba. Antes
+                # salía dos veces, y encima la de aquí sin interpretar
+                # ("+125" abajo frente a "+1.25" arriba), que es peor que
+                # repetirla. Esta ficha es para lo que la tabla no puede
+                # mostrar.
+                if h.get("ultimo_control"):
+                    st.markdown(f"**Último control:** {h['ultimo_control']}")
                 obs = h.get("observaciones", "")
-                if rx_od or rx_oi:
-                    st.markdown(f"**Rx OD:** `{rx_od}`  |  **Rx OI:** `{rx_oi}`" + (f"  |  **D.P.:** `{dp}`" if dp else "") + (f"  |  **Adición:** `{add}`" if add else ""))
                 if obs:
                     st.caption(f"📝 {obs}")
                 # Lentes de contacto: solo aparece en las consultas que lo
@@ -1317,117 +1360,130 @@ def mostrar_buscador_historial(key_prefix):
                         f"OI `{_ojo_lc(h.get('lc_esfera_oi'), h.get('lc_cilindro_oi'), h.get('lc_eje_oi'))}`"
                         + (f" · {h.get('lc_marca')}" if h.get("lc_marca") else ""))
 
-    # --- Ventas / trabajos (actuales y legado, ya unificadas) ---
-    if ventas_data:
-        st.markdown(f"##### 🛍️ {len(ventas_data)} venta(s) / trabajo(s)")
-        for v in ventas_data:
-            fecha_fmt = (v.get("fecha_venta") or "")[:10]
-            try:
-                fecha_fmt = datetime.strptime(fecha_fmt, "%Y-%m-%d").strftime("%d/%m/%Y")
-            except Exception:
-                pass
-            es_legado = v.get("origen") == "LEGADO"
-            etiqueta = f"🛠️ Fac. {formatear_numero_factura_display(v.get('numero_factura','—'))} — {fecha_fmt}"
-            if es_legado:
-                etiqueta += " · 📜 LEGADO"
-            with st.expander(etiqueta):
-                st.markdown(f"**Detalle:** {v.get('descripcion','—')}")
-                info_extra = []
-                if v.get("total"):
-                    try:
-                        info_extra.append(f"**Total:** ${format_currency_co(int(float(v['total'])))}")
-                    except Exception:
-                        pass
-                if v.get("estado_lab"):
-                    info_extra.append(f"**Estado:** {v['estado_lab']}")
-                if v.get("laboratorio"):
-                    info_extra.append(f"**Laboratorio:** {v['laboratorio']}")
-                if info_extra:
-                    st.markdown(" · ".join(info_extra))
-                if es_legado:
-                    st.caption("⚠️ Registro histórico migrado: se asume saldado (sin desglose "
-                               "de abonos originales). No participa del cuadre de caja actual.")
+    # --- Trabajos y ventas: UNA sola lista ---
+    # Antes salían dos listas con los mismos hechos: la factura por un
+    # lado y su contenido por otro, solo porque viven en dos tablas.
+    # Para el mismo paciente y la misma fecha son el mismo trabajo, así
+    # que se juntan: la factura aporta el número y el importe, y el
+    # registro antiguo aporta la fórmula, el lente y el laboratorio.
+    eventos = []
+    legado_libre = list(legado_data)
 
-    # --- Registro antiguo: lo que se quedó en el Excel hasta ahora ---
-    # Esto es lo que antes hacía que una factura apareciera a nombre del
-    # paciente y estuviera vacía por dentro: la fórmula, el tipo de
-    # lente y el laboratorio nunca llegaron a la base.
-    if legado_data:
-        _n_lc = sum(1 for r in legado_data if r.get("es_lente_contacto"))
-        _resumen = f"##### 📜 {len(legado_data)} registro(s) del archivo antiguo"
-        if _n_lc:
-            _resumen += f" · 👁️ {_n_lc} de lentes de contacto"
-        st.markdown(_resumen)
-        st.caption("Trabajos y fórmulas del registro en Excel, de lo más reciente a lo "
-                   "más antiguo. Solo consulta: no entran en el cuadre de caja.")
+    for v in ventas_data:
+        f = (v.get("fecha_venta") or "")[:10]
+        pareja = None
+        for r in legado_libre:
+            if r.get("fecha") and str(r["fecha"])[:10] == f:
+                pareja = r
+                break
+        if pareja is not None:
+            legado_libre.remove(pareja)
+        eventos.append({"fecha": f, "venta": v, "legado": pareja})
 
-        for r in legado_data:
+    for r in legado_libre:
+        eventos.append({"fecha": str(r.get("fecha") or "")[:10], "venta": None, "legado": r})
+
+    # De lo más reciente a lo más antiguo; lo que no tiene fecha, al
+    # final: no se sabe cuándo fue y ponerlo primero sería mentir.
+    eventos.sort(key=lambda e: (bool(e["fecha"]), e["fecha"]), reverse=True)
+
+    if eventos:
+        n_lc = sum(1 for e in eventos if (e["legado"] or {}).get("es_lente_contacto"))
+        titulo = f"##### 🛍️ {len(eventos)} trabajo(s) y venta(s)"
+        if n_lc:
+            titulo += f" · 👁️ {n_lc} de lentes de contacto"
+        st.markdown(titulo)
+        st.caption("De lo más reciente a lo más antiguo. Cada línea junta la "
+                   "factura con el detalle de lo que se hizo.")
+
+        for e in eventos:
+            v, r = e["venta"], e["legado"] or {}
             fecha_fmt = "sin fecha"
-            if r.get("fecha"):
+            if e["fecha"]:
                 try:
-                    fecha_fmt = datetime.strptime(str(r["fecha"])[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+                    fecha_fmt = datetime.strptime(e["fecha"], "%Y-%m-%d").strftime("%d/%m/%Y")
                 except Exception:
-                    fecha_fmt = str(r["fecha"])[:10]
+                    fecha_fmt = e["fecha"]
 
-            titulo = f"👁️ " if r.get("es_lente_contacto") else "📜 "
-            titulo += fecha_fmt
-            if r.get("numero_factura"):
-                titulo += f" · Fac. {formatear_numero_factura_display(r['numero_factura'])}"
+            icono = "👁️" if r.get("es_lente_contacto") else "🛠️"
+            cab = f"{icono} {fecha_fmt}"
+            if v is not None:
+                cab += f" · Fac. {formatear_numero_factura_display(v.get('numero_factura','—'))}"
+            elif r.get("numero_factura"):
+                cab += f" · Fac. {formatear_numero_factura_display(r['numero_factura'])}"
             elif r.get("numero_origen"):
-                titulo += f" · N° {r['numero_origen']} (del Excel)"
-            if r.get("tipo_lente"):
-                titulo += f" · {r['tipo_lente']}"
+                cab += f" · N° {r['numero_origen']} (del Excel)"
+            lente = r.get("tipo_lente") or (v or {}).get("descripcion")
+            if lente:
+                cab += f" · {str(lente)[:46]}"
             if r.get("revisar_fecha"):
-                titulo += " · ⚠️ fecha por confirmar"
+                cab += " · ⚠️ fecha por confirmar"
 
-            with st.expander(titulo):
+            with st.expander(cab):
                 if r.get("formula"):
-                    st.markdown(f"**Fórmula:** `{r['formula']}`")
+                    _f, _ok = interpretar_rx(r["formula"])
+                    st.markdown(f"**Fórmula:** `{_f}`")
+                    if not _ok:
+                        st.caption("⚠️ Tal como se escribió: no se pudo interpretar.")
+
                 linea = []
                 if r.get("tipo_lente"):
                     linea.append(f"**Lente:** {r['tipo_lente']}")
-                if r.get("laboratorio"):
-                    linea.append(f"**Laboratorio:** {r['laboratorio']}")
+                lab = r.get("laboratorio") or (v or {}).get("laboratorio")
+                if lab:
+                    linea.append(f"**Laboratorio:** {lab}")
                 if r.get("ref_montura"):
                     linea.append(f"**Montura:** {r['ref_montura']}")
                 if r.get("proveedor"):
                     linea.append(f"**Proveedor:** {r['proveedor']}")
-                if r.get("estado"):
-                    linea.append(f"**Estado:** {r['estado']}")
+                estado = (v or {}).get("estado_lab") or r.get("estado")
+                if estado:
+                    linea.append(f"**Estado:** {estado}")
                 if linea:
                     st.markdown(" · ".join(linea))
-                if r.get("descripcion"):
-                    st.markdown(f"**Detalle:** {r['descripcion']}")
+
+                detalle = (v or {}).get("descripcion") or r.get("descripcion")
+                if detalle and detalle != r.get("tipo_lente"):
+                    st.markdown(f"**Detalle:** {detalle}")
                 if r.get("nota"):
                     st.caption(f"📝 {r['nota']}")
 
-                # Los importes del registro antiguo mezclan dos escalas
-                # (80 y 80000 para el mismo valor), así que se muestran
-                # tal cual vinieron y con el aviso puesto, en vez de
-                # darles un formato de moneda que los haría parecer
-                # verificados.
-                plata = []
-                # "Valor lente" y no "Lente" a secas: la línea de arriba ya
-                # usa "Lente:" para el TIPO de lente, y las dos juntas se
-                # leían como si "Lente: 350" fuera el nombre del lente.
-                for campo, etq in (("total", "Total"), ("abono", "Abono"),
-                                   ("saldo", "Saldo"), ("valor_lente", "Valor lente"),
-                                   ("valor_montura", "Valor montura")):
-                    if r.get(campo) is not None:
-                        try:
-                            plata.append(f"{etq}: {int(float(r[campo])):,}".replace(",", "."))
-                        except Exception:
-                            pass
-                if plata:
-                    st.caption(" · ".join(plata)
-                               + ("  ⚠️ importes sin verificar: el registro antiguo "
-                                  "anotaba unas veces en miles y otras en pesos"
-                                  if r.get("revisar_escala") else ""))
+                # El importe de la factura es el bueno: está verificado y
+                # cuadra con la caja. El del registro antiguo solo se
+                # enseña cuando no hay factura, y siempre con su aviso.
+                if v is not None and v.get("total"):
+                    try:
+                        st.markdown(f"**Total:** ${format_currency_co(int(float(v['total'])))}")
+                    except Exception:
+                        pass
+                elif r:
+                    plata = []
+                    for campo, etq in (("total", "Total"), ("abono", "Abono"),
+                                       ("saldo", "Saldo"), ("valor_lente", "Valor lente"),
+                                       ("valor_montura", "Valor montura")):
+                        if r.get(campo) is not None:
+                            try:
+                                plata.append(f"{etq}: {int(float(r[campo])):,}".replace(",", "."))
+                            except Exception:
+                                pass
+                    if plata:
+                        st.caption(" · ".join(plata)
+                                   + ("  ⚠️ importes sin verificar: el registro antiguo "
+                                      "anotaba unas veces en miles y otras en pesos"
+                                      if r.get("revisar_escala") else ""))
 
-                st.caption(f"Origen: {r.get('hoja','—')}"
-                           + (f", fila {r['fila_excel']} del Excel" if r.get("fila_excel") else ""))
+                origen = []
+                if v is not None and v.get("origen") == "LEGADO":
+                    origen.append("factura migrada (se asume saldada, sin desglose de abonos)")
+                if r:
+                    o = r.get("hoja", "archivo antiguo")
+                    if r.get("fila_excel"):
+                        o += f", fila {r['fila_excel']} del Excel"
+                    origen.append(o)
+                if origen:
+                    st.caption("Origen: " + " · ".join(origen))
 
-    if not hist_data and not ventas_data and not pac_hist and not legado_data:
+    if not hist_data and not eventos and not pac_hist:
         st.info("No hay historias ni ventas asociadas a este contacto todavía.")
 
 
@@ -1939,6 +1995,255 @@ def format_rx_ui(rx_str):
         clean = rx_str.split("0.0")[0].strip()
         if clean: return clean
     return rx_str
+
+# =====================================================================
+# Lectura de las fórmulas del registro antiguo
+# =====================================================================
+# El registro viejo escribía la misma graduación de muchas formas:
+# "+125", "+1,25", "N-1,50X0", "ODI: -800", y a menudo con la adición,
+# la DP, la agudeza visual o la altura del bifocal metidas en el mismo
+# campo. Esto las lleva al formato que usa hoy la aplicación (el de
+# build_rx_string):
+#
+#     +1.25 -0.50 x 105°        NEUTRO -0.75 x 90°        +2.00
+#
+# Las reglas salieron de mirar los 11.439 campos de fórmula reales de
+# la base y de confirmarlas una por una con quien los escribió:
+#
+#   - El doble guion es un guion tecleado dos veces ("-1,25--1,75" es
+#     -1.25 -1.75), y la barra suelta del final no significa nada.
+#   - Las etiquetas se conservan: CERCA, LEJOS, EPS, GAFAS, LC, DRA...
+#     Son ~700 campos, y "CERCA" cambia el significado clínico de la
+#     graduación, así que descartarlas perdía más que las ilegibles.
+#   - Cuando hay varias personas en un mismo campo ("AIDE: OD... /
+#     CARLOS OD..."), cada una sale con su nombre. Son 169 campos.
+#   - "N-0,5090" es "N -0,50 X 90" con la X perdida (23 campos).
+#   - "+3.00X0.75X100" es "+3.00 -0.75 x 100": la primera X ocupa el
+#     sitio del menos del cilindro, que siempre es negativo (9 campos).
+#   - La AV, la ADD, la DP y la ALT se sacan aparte y se muestran al
+#     lado, como datos propios que son.
+#
+# REGLA QUE MANDA SOBRE TODAS: si algo no se puede leer con certeza se
+# devuelve fiable=False y quien llama muestra el texto original. En
+# algo clínico, enseñar una fórmula posiblemente equivocada es peor
+# que enseñar el texto crudo.
+#
+# Medido sobre 300 fórmulas reales: se interpretan 281 (93,7 %). Las
+# 19 restantes son erratas de verdad y salen tal cual vinieron.
+#
+# Cuidado al tocar esto: durante el desarrollo, dos veces un .strip()
+# se llevó por delante el signo menos de la esfera y "-0,25" acabó
+# mostrándose como "+0.25". Hay una prueba de regresión que comprueba
+# que ningún signo cambie.
+
+_RX_OJO = r"(?:ODI|AMBOS|AO|OD|OI)"
+_RX_NEUTRO = ("NEUTROS", "NEUTRO", "NEUTR", "BALANCE", "BALANC", "PLANO", "BAL", "PL", "N")
+
+
+def _rx_a_dioptrias(tok):
+    t = str(tok).strip().replace(",", ".")
+    signo = -1.0 if t.startswith("-") else 1.0
+    cuerpo = t.lstrip("+-")
+    if not cuerpo:
+        return None
+    if "." in cuerpo:
+        # Una dioptría no tiene más de dos decimales.
+        if cuerpo.count(".") > 1 or len(cuerpo.split(".")[-1]) > 2:
+            return None
+        try:
+            return signo * float(cuerpo)
+        except ValueError:
+            return None
+    if not cuerpo.isdigit():
+        return None
+    n = len(cuerpo)
+    if n == 1:
+        return signo * float(cuerpo)
+    if n == 2:
+        return None            # "-50": casi siempre un punto decimal perdido
+    if n in (3, 4):
+        return signo * (int(cuerpo) / 100.0)
+    return None
+
+
+def _rx_un_ojo(txt):
+    original = re.sub(r"^[\s:=;.]+", "", str(txt)).rstrip(" /.,;-")
+    original = re.sub(r"([+-])\s+(?=\d)", r"\1", original)
+    if not original:
+        return "", True
+    if re.search(r"[+-]\s*[+-]", original):
+        return original, False
+
+    eje = None
+    m = re.search(r"[X×]\s*([0-9]{1,3})\s*°?\s*$", original, re.I) or \
+        re.search(r"[X×]\s*([0-9]{1,3})\s*°?", original, re.I)
+    resto = original
+    if m:
+        eje = int(m.group(1))
+        if eje > 180:
+            return original, False
+        resto = original[:m.start()] + " " + original[m.end():]
+
+    neutra = bool(re.match(r"^\s*(" + "|".join(_RX_NEUTRO) + r")\b", resto, re.I))
+    if neutra:
+        resto = re.sub(r"^\s*(" + "|".join(_RX_NEUTRO) + r")\b", " ", resto,
+                       count=1, flags=re.I)
+    if re.search(r"[A-Za-zÁÉÍÓÚÑ]", resto):
+        return original, False
+
+    nums = re.findall(r"[+-]?\d+(?:[.,]\d+)?", resto)
+    if len(nums) > 2:
+        return original, False
+
+    if neutra:
+        esf, cil = 0.0, None
+        if nums:
+            cil = _rx_a_dioptrias(nums[0])
+            if cil is None:
+                return original, False
+    else:
+        if not nums:
+            return original, False
+        esf = _rx_a_dioptrias(nums[0])
+        if esf is None:
+            return original, False
+        cil = _rx_a_dioptrias(nums[1]) if len(nums) > 1 else None
+        if len(nums) > 1 and cil is None:
+            return original, False
+
+    if abs(esf) > 30 or (cil is not None and abs(cil) > 15):
+        return original, False
+
+    t_esf = "NEUTRO" if esf == 0.0 else f"{esf:+.2f}"
+    if cil is None or cil == 0.0:
+        return (t_esf if eje is None else f"{t_esf} x {eje}°"), True
+    return f"{t_esf} {-abs(cil):.2f} x {eje if eje is not None else 0}°", True
+
+
+def _rx_bloque(txt):
+    """Un bloque = (etiqueta opcional) + uno o varios ojos."""
+    partes = re.split(r"\b(" + _RX_OJO + r")\b", txt, flags=re.I)
+    etiqueta = re.sub(r"[\s:;.,/=-]+$", "", partes[0]).strip()
+    etiqueta = re.sub(r"\s{2,}", " ", etiqueta)
+    if len(partes) <= 1:
+        # Sin marca de ojo todo el texto ES la fórmula; tomarlo además
+        # como etiqueta duplicaba el valor ("+125 · +1.25").
+        return _rx_un_ojo(txt)
+
+    ojos, fiable = [], True
+    i = 1
+    while i < len(partes):
+        nombre = partes[i].upper()
+        t, ok = _rx_un_ojo(partes[i + 1] if i + 1 < len(partes) else "")
+        if not ok:
+            fiable = False
+        if t:
+            ojos.append(f"{nombre}: {t}")
+        i += 2
+    if not ojos:
+        return txt, False
+    cuerpo = " | ".join(ojos)
+    return (f"{etiqueta} · {cuerpo}" if etiqueta else cuerpo), fiable
+
+
+def interpretar_rx(texto):
+    """Devuelve (texto, fiable). Si no es fiable, el texto es el original."""
+    if texto is None:
+        return "", True
+    crudo = str(texto).strip()
+    if not crudo:
+        return "", True
+
+    # --- limpieza general ---
+    t = re.sub(r"-{2,}", "-", crudo).strip()          # doble guion
+    t = re.sub(r"[\s/.,-]+$", "", t)                  # barra/basura final
+    t = re.sub(r"(?<=\d)\s*\*\s*(?=\d)", "X", t)      # * como eje
+    t = re.sub(r"([X×])\s*[Oo](?![A-Za-z0-9])", r"\g<1>0", t)   # eje con letra O
+    t = re.sub(r"(?<=\d)\.{2,}(?=\d)", ".", t)        # punto doble
+    t = re.sub(r"(?<=\d)\.{2,}(?!\d)", " ", t)
+    # "+3.00X0.75X100" -> la primera X es el menos del cilindro
+    t = re.sub(r"(\d)[X×]\s*(\d+[.,]\d+)\s*[X×]\s*(\d{1,3})\b", r"\1 -\2 X\3", t)
+    t = re.sub(r"(\d)[X×]\s*-(\d+[.,]\d+)\s*[X×]\s*(\d{1,3})\b", r"\1 -\2 X\3", t)
+    # "N-0,5090" -> "N -0,50 X 90": el eje quedó pegado al valor
+    t = re.sub(r"(\d[.,]\d{2})(\d{2,3})(?![\d.,])", r"\1 X\2", t)
+
+    extra = []
+
+    def _sacar(patron, etq=None, trans=None):
+        nonlocal t
+        m = re.search(patron, t, re.I)
+        if not m:
+            return
+        val = re.sub(r"\s+", " ", m.group(1)).strip(" .,-:")
+        if trans:
+            val = trans(val)
+        if val:
+            extra.append(f"{etq} {val}" if etq else val)
+        t = t[:m.start()] + " " + t[m.end():]
+
+    # La AV va al final y se lo lleva todo; se saca la primera.
+    _sacar(r"\bAV\b\s*:?\s*(.+)$", "AV")
+    _sacar(r"\bALT\.?\s*(?:BIF\.?)?\s*:?\s*([0-9].{0,20})$", "ALT")
+    m_add = re.search(r"\b(?:ADD|ADIC(?:ION)?)\s*[:.]?\s*([+-]?\d+(?:[.,]\d+)?)\b", t, re.I)
+    if m_add:
+        v = _rx_a_dioptrias(m_add.group(1))
+        if v is not None and 0 < abs(v) <= 6:
+            extra.append(f"ADD {abs(v):+.2f}")
+            t = t[:m_add.start()] + " " + t[m_add.end():]
+    _sacar(r"\bDP\s*[:.]?\s*(\d{2,3}\s*/\s*\d{2,3}|\d{2,3})\b", "DP",
+           lambda v: re.sub(r"\s+", "", v))
+    t = re.sub(r"\bESF(?:ERICO)?\b", " ", t, flags=re.I)
+
+    cola = " · ".join(extra)
+    t = re.sub(r"^[\s/.,;]+", "", t).rstrip(" /.,;-")
+    if not t:
+        return (cola, True) if cola else ("", True)
+
+    # --- varias personas o varias graduaciones en el mismo campo ---
+    # Un bloque nuevo empieza donde aparece texto (un nombre, "CERCA",
+    # "LEJOS") justo antes de un ojo, estando ya dentro de la cadena.
+    cortes = [0]
+    for m in re.finditer(r"(?<=[\s/])([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ.\s]{1,28}?)\s*:?\s*(?=\b" + _RX_OJO + r"\b)",
+                         t, re.I):
+        if re.fullmatch(r"\s*" + _RX_OJO + r"[\s:.]*", m.group(1), re.I):
+            continue
+        # Un corte solo vale si ANTES ya apareció un ojo. Sin esto,
+        # "DRA ASTRID OD: -1,00" se partía en "DRA" + "ASTRID OD: ...".
+        if m.start() > 0 and re.search(r"\b" + _RX_OJO + r"\b", t[:m.start()], re.I):
+            cortes.append(m.start())
+    cortes.append(len(t))
+    trozos = [re.sub(r"^[\s/.,;]+", "", t[cortes[i]:cortes[i + 1]]).rstrip(" /.,;-")
+              for i in range(len(cortes) - 1)]
+    trozos = [z for z in trozos if z]
+
+    salida, fiable = [], True
+    for z in trozos:
+        r, ok = _rx_bloque(z)
+        if not ok:
+            fiable = False
+        if r:
+            salida.append(r)
+    if not salida:
+        return crudo, False
+    if not fiable:
+        return crudo, False
+    texto_final = "   //   ".join(salida)
+    return (f"{texto_final} · {cola}" if cola else texto_final), True
+
+
+def interpretar_adicion(texto):
+    if not texto:
+        return "", True
+    crudo = str(texto).strip()
+    nums = re.findall(r"[+-]?\d+(?:[.,]\d+)?", crudo)
+    sin_etq = re.sub(r"\b(ADD|ADIC(?:ION)?)\b", "", crudo, flags=re.I)
+    if len(nums) != 1 or re.search(r"[A-Za-zÁÉÍÓÚÑ]", sin_etq):
+        return crudo, False
+    v = _rx_a_dioptrias(nums[0])
+    if v is None or not (0 < abs(v) <= 6):
+        return crudo, False
+    return f"{abs(v):+.2f}", True
+
 
 def parse_dp_individual(dp_str):
     if not dp_str or dp_str == "N/A": return "N/A", "N/A"
