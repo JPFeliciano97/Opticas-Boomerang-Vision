@@ -3953,17 +3953,53 @@ if modulo == "👨‍⚕️ Consultorio":
                 # el sistema debe poder demostrar CUÁNDO se dio el
                 # consentimiento, no solo que existe).
                 fecha_habeas_final = now_co().isoformat()
+                pac_existente = []
                 try:
-                    pac_existente = supabase.table("pacientes").select("habeas_data,habeas_data_fecha").eq("documento", doc_up).execute().data
+                    pac_existente = supabase.table("pacientes").select("*").eq("documento", doc_up).execute().data or []
                     if pac_existente and pac_existente[0].get("habeas_data") and pac_existente[0].get("habeas_data_fecha"):
                         fecha_habeas_final = pac_existente[0]["habeas_data_fecha"]
                 except Exception:
-                    pass
+                    pac_existente = []
 
-                try: supabase.table("pacientes").upsert({"documento": doc_up, "nombre_completo": nom_up, "celular": cel_up, "ocupacion": str(ocupacion).upper(), "direccion": str(direccion).upper(), "edad": str(edad).upper(), "fecha_nacimiento": (fecha_nacimiento.strftime("%Y-%m-%d")
-                                                     if fecha_nacimiento else None), "habeas_data": True, "habeas_data_fecha": fecha_habeas_final}).execute()
-                except Exception: supabase.table("pacientes").upsert({"documento": doc_up, "nombre_completo": nom_up, "celular": cel_up, "ocupacion": str(ocupacion).upper(), "direccion": str(direccion).upper(), "fecha_nacimiento": (fecha_nacimiento.strftime("%Y-%m-%d")
-                                                     if fecha_nacimiento else None), "habeas_data": True, "habeas_data_fecha": fecha_habeas_final}).execute()
+                # Un upsert REEMPLAZA la fila entera. Si el paciente ya
+                # existía y se llegó aquí tecleando la cédula a mano (sin
+                # pulsar «Buscar», que es lo que precarga la ficha), los
+                # campos opcionales venían vacíos y le borraban al
+                # paciente su dirección, su ocupación, su edad y su fecha
+                # de nacimiento. Probado en el navegador: los cuatro
+                # quedaban en blanco sin que nadie lo pidiera, y la fecha
+                # de nacimiento es justo el dato que costó recuperar en
+                # la fase 13.
+                #
+                # Por eso un campo vacío ya no borra: se queda lo que
+                # había. Para cambiar un dato se escribe el nuevo, que sí
+                # manda sobre el anterior.
+                _antes_pac = pac_existente[0] if pac_existente else {}
+
+                def _conservar(nuevo, campo):
+                    nuevo = (nuevo or "").strip()
+                    return nuevo if nuevo else (_antes_pac.get(campo) or "")
+
+                _fecha_nac_txt = (fecha_nacimiento.strftime("%Y-%m-%d")
+                                  if fecha_nacimiento else None)
+                if not _fecha_nac_txt:
+                    _fecha_nac_txt = str(_antes_pac.get("fecha_nacimiento") or "")[:10] or None
+
+                _ficha_paciente = {
+                    "documento": doc_up, "nombre_completo": nom_up, "celular": cel_up,
+                    "ocupacion": _conservar(str(ocupacion).upper(), "ocupacion"),
+                    "direccion": _conservar(str(direccion).upper(), "direccion"),
+                    "edad": _conservar(str(edad).upper(), "edad"),
+                    "fecha_nacimiento": _fecha_nac_txt,
+                    "habeas_data": True, "habeas_data_fecha": fecha_habeas_final,
+                }
+                try:
+                    supabase.table("pacientes").upsert(_ficha_paciente).execute()
+                except Exception:
+                    # Reintento sin 'edad', por si la columna no existe
+                    # todavía en esta base.
+                    supabase.table("pacientes").upsert(
+                        {k: v for k, v in _ficha_paciente.items() if k != "edad"}).execute()
 
                 # La ficha de lentes de contacto solo se guarda si se
                 # lleno algo: una historia sin lentes de contacto no tiene
@@ -4088,7 +4124,7 @@ if modulo == "👨‍⚕️ Consultorio":
                 if guardar_hist_edit:
                     eh_cil_od, eh_eje_od = normalizar_cil_eje(eh_cil_od, eh_eje_od)
                     eh_cil_oi, eh_eje_oi = normalizar_cil_eje(eh_cil_oi, eh_eje_oi)
-                    supabase.table("historias_clinicas").update({
+                    _cambios_hist = {
                         "motivo_consulta": eh_motivo,
                         "rx_final_od": build_rx_string(eh_esf_od, eh_cil_od, eh_eje_od),
                         "rx_final_oi": build_rx_string(eh_esf_oi, eh_cil_oi, eh_eje_oi),
@@ -4097,7 +4133,25 @@ if modulo == "👨‍⚕️ Consultorio":
                         "ultimo_control": eh_ultimo_control,
                         "observaciones": eh_obs,
                         **sello_auditoria(),
-                    }).eq("paciente_documento", doc_buscar_hist).eq("fecha", hist_e["fecha"]).execute()
+                    }
+                    # Se apunta por id_consulta, que identifica UNA fila.
+                    # Antes se apuntaba por paciente + fecha, y hay 95
+                    # pacientes con dos historias en la misma fecha
+                    # exacta (192 en total, casi todas de la migración):
+                    # editar una de esas reescribía las dos con el mismo
+                    # contenido y se perdía la fórmula de un examen.
+                    _q_hist = supabase.table("historias_clinicas").update(_cambios_hist)
+                    if hist_e.get("id_consulta") is not None:
+                        _q_hist = _q_hist.eq("id_consulta", hist_e["id_consulta"])
+                    else:
+                        # Respaldo para filas sin id: criterio antiguo,
+                        # avisando de que puede alcanzar a más de una.
+                        _q_hist = (_q_hist.eq("paciente_documento", doc_buscar_hist)
+                                          .eq("fecha", hist_e["fecha"]))
+                        st.warning("⚠️ Esta historia no tiene identificador propio. Si el "
+                                   "paciente tiene otra historia con la misma fecha exacta, "
+                                   "las dos quedarán con estos mismos datos.")
+                    _q_hist.execute()
                     st.session_state.global_toast = "Historia clínica actualizada."
                     st.session_state.editar_historia_sel = None
                     limpiar_cache_datos()
