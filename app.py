@@ -1191,10 +1191,9 @@ def nombres_son_la_misma_persona(uno, otro):
     datos reales, de 1.690 parejas de factura y registro unidas por su
     número, 1.664 traen el nombre idéntico. De las 26 que no:
 
-      · 3 son una abreviatura de la otra
-        ("CARLOS FREDDY MORENO" / "CARLOS MORENO")
-      · 3 son una errata de una letra
-        ("ROSALBA VASQUEZ" / "ROSALBA VELASQUEZ")
+      · 3 son una abreviatura de la otra: el nombre completo en un
+        lado y el mismo sin el segundo nombre en el otro
+      · 3 son una errata de una o dos letras en el apellido
       · 20 son personas distintas de verdad
 
     Solo esas 20 merecen el aviso. Un aviso que salta donde no pasa
@@ -1546,9 +1545,17 @@ def _cargar_detalle_historial(doc_sel, nombre_sel):
             # aquí habría vaciado la ficha entera.
             try:
                 _ya = {v.get("numero_factura") for v in ventas_data}
+                # Solo se piden las facturas de las filas que son de ESTA
+                # persona. Hay 285 cédulas en el registro que llevan el
+                # nombre de dos o más personas (el Excel arrastraba la
+                # columna hacia abajo); sin este filtro, la fila de un
+                # desconocido traería aquí su factura.
                 _pedir = [r.get("factura_norm") for r in legado_data
                           if r.get("factura_norm")
-                          and r.get("hoja") not in HOJAS_NUMERO_NO_ES_FACTURA]
+                          and r.get("hoja") not in HOJAS_NUMERO_NO_ES_FACTURA
+                          and (not (r.get("nombre") or "").strip()
+                               or not nombre_sel
+                               or nombres_son_la_misma_persona(r.get("nombre"), nombre_sel))]
                 _pedir = list(dict.fromkeys(_pedir))[:60]
                 if _pedir:
                     _extra = supabase.table("ventas_facturacion").select("*") \
@@ -1712,8 +1719,11 @@ def mostrar_buscador_historial(key_prefix):
         st.info(f"📱 Con este mismo celular también aparecen **{len(_otras)}** "
                 f"persona(s) en el registro antiguo: {_lista}"
                 + ("…" if len(_otras) > 8 else "")
-                + "\n\nSuele ser la familia, que dejó un solo número. "
-                  "Búscalas por su nombre si necesitas su historial.")
+                + "\n\nPuede ser la familia, que dejó un solo número, o la "
+                  "cédula arrastrada hacia abajo en el Excel. **Sus trabajos "
+                  "no se mezclan con los de esta ficha**: si los hay, salen "
+                  "al final, aparte y con su nombre. Búscalas por su nombre "
+                  "para ver su historial.")
 
     # --- Historias clínicas (actuales y legado, ya unificadas) ---
     if hist_data:
@@ -1819,6 +1829,33 @@ def mostrar_buscador_historial(key_prefix):
     # Para el mismo paciente y la misma fecha son el mismo trabajo, así
     # que se juntan: la factura aporta el número y el importe, y el
     # registro antiguo aporta la fórmula, el lente y el laboratorio.
+    # Antes de juntar nada: apartar las filas que son de OTRA PERSONA.
+    #
+    # En el registro antiguo hay 285 cédulas que llevan el nombre de dos
+    # o más personas distintas (una de ellas de seis), y 854 filas bajo
+    # ellas. Casi siempre es el Excel: la columna de la cédula se
+    # arrastró hacia abajo sobre los trabajos de los días siguientes, y
+    # quedaron con la cédula de quien se atendió antes.
+    #
+    # La ficha busca por cédula, así que esas filas entran -- y entrar
+    # significa enseñar la fórmula de un desconocido en la ficha de un
+    # paciente. Eso no puede pasar. No se borran ni se esconden: se
+    # sacan de la lista de sus trabajos y se muestran aparte, dichas
+    # por su nombre, para que se vea que el dato existe y está mal.
+    _nombre_ficha = ficha_nombre or ""
+    legado_ajeno = []
+    if _nombre_ficha:
+        _propias = []
+        for r in legado_data:
+            _n = (r.get("nombre") or "").strip()
+            # Sin nombre no hay con qué juzgar: se queda, porque vino
+            # por su cédula, su celular o el número de su factura.
+            if _n and not nombres_son_la_misma_persona(_n, _nombre_ficha):
+                legado_ajeno.append(r)
+            else:
+                _propias.append(r)
+        legado_data = _propias
+
     eventos = []
     legado_libre = list(legado_data)
 
@@ -1972,7 +2009,51 @@ def mostrar_buscador_historial(key_prefix):
                 if origen:
                     st.caption("Origen: " + " · ".join(origen))
 
-    if not hist_data and not eventos and not pac_hist:
+    # Las filas apartadas por venir a nombre de otra persona. Se
+    # muestran, pero fuera de la lista de trabajos y con su nombre por
+    # delante, para que nadie lea esa fórmula como si fuera la del
+    # paciente que tiene en pantalla.
+    if legado_ajeno:
+        st.markdown(f"##### ⚠️ {len(legado_ajeno)} registro(s) a nombre de otra persona")
+        st.caption(
+            "Llegaron aquí porque comparten la cédula o el celular de esta "
+            "ficha, pero el archivo antiguo los tiene a otro nombre. En el "
+            "Excel la columna de la cédula se arrastraba hacia abajo, y "
+            "quedaban trabajos de otros días con la cédula de quien se "
+            "atendió antes. **No son de esta persona: no uses estas "
+            "fórmulas.** Búscala por su nombre para ver su historial.")
+        for r in sorted(legado_ajeno,
+                        key=lambda x: (x.get("fecha") is not None, x.get("fecha") or ""),
+                        reverse=True):
+            _f = str(r.get("fecha") or "")[:10]
+            try:
+                _f = datetime.strptime(_f, "%Y-%m-%d").strftime("%d/%m/%Y")
+            except ValueError:
+                _f = _f or "sin fecha"
+            _cab = f"👤 {r.get('nombre') or '(sin nombre)'} · {_f}"
+            if r.get("tipo_lente"):
+                _cab += f" · {str(r['tipo_lente'])[:40]}"
+            with st.expander(_cab):
+                if r.get("formula"):
+                    _fx, _okx = interpretar_rx(r["formula"])
+                    st.markdown(f"**Fórmula (de {r.get('nombre') or 'otra persona'}):** `{_fx}`")
+                _l = []
+                if r.get("tipo_lente"):
+                    _l.append(f"**Lente:** {r['tipo_lente']}")
+                if r.get("laboratorio"):
+                    _l.append(f"**Laboratorio:** {r['laboratorio']}")
+                if r.get("cedula"):
+                    _l.append(f"**Cédula anotada:** `{r['cedula']}`")
+                if r.get("celular"):
+                    _l.append(f"**Celular:** {r['celular']}")
+                if _l:
+                    st.markdown(" · ".join(_l))
+                _o = r.get("hoja", "archivo antiguo")
+                if r.get("fila_excel"):
+                    _o += f", fila {r['fila_excel']} del Excel"
+                st.caption("Origen: " + _o)
+
+    if not hist_data and not eventos and not pac_hist and not legado_ajeno:
         st.info("No hay historias ni ventas asociadas a este contacto todavía.")
 
 
@@ -3065,8 +3146,8 @@ def documento_parece_valido(doc):
     Un documento de identificación (cédula, TI, CE, pasaporte, NIT)
     SIEMPRE tiene al menos un dígito -- ningún tipo de documento válido
     es puro texto. Esto detecta el caso real que se encontró: un campo
-    de "Documento" con un nombre completo tecleado por error
-    ("JUAN DIEGO VILLAMIL"), que el sistema guardaba sin avisar.
+    de "Documento" con el nombre completo del paciente tecleado por
+    error, que el sistema guardaba sin avisar.
     No exige que sea NUMÉRICO PURO porque cédulas de extranjería y
     pasaportes pueden ser alfanuméricos.
     """
