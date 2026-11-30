@@ -240,6 +240,20 @@ create table if not exists registro_legado (
   cargado_el        timestamptz default now()
 );
 
+-- Cerrada al rol público, igual que el resto de tablas del proyecto.
+-- Con RLS activado y sin políticas, nadie con la clave pública puede
+-- leerla ni escribirla; la aplicación no se ve afectada porque su
+-- llave no pasa por RLS, que es como ya funciona con pacientes,
+-- historias_clinicas y ventas_facturacion.
+--
+-- Esto NO estaba en la primera versión de este archivo, y la tabla
+-- quedó abierta: una tabla creada por SQL nace con RLS desactivado, y
+-- en ese estado los permisos del rol público sí se aplican. Eran 6.667
+-- nombres, teléfonos y fórmulas de pacientes legibles con la clave
+-- pública del proyecto. Se detectó al correr el bloque 4 de la fase 13
+-- y se cerró el mismo día.
+alter table registro_legado enable row level security;
+
 create index if not exists idx_reg_legado_factura on registro_legado (numero_factura);
 create index if not exists idx_reg_legado_origen  on registro_legado (numero_origen);
 create index if not exists idx_reg_legado_nombre  on registro_legado (upper(nombre));
