@@ -1910,6 +1910,28 @@ ENTREGA_PENDIENTE = "PENDIENTE"
 # seguimiento: ya se lo llevaron.
 ESTADO_LAB_ENTREGADO = "Entregado"
 
+# A partir de cuántos días un trabajo que sigue abierto deja de ser
+# "va lento" y pasa a ser "aquí hay algo mal". Al revisar la base
+# aparecieron 21 trabajos de más de dos meses todavía marcados como si
+# estuvieran en el laboratorio: casi seguro ya se entregaron y nadie
+# tocó el estado. El aviso es para que no se vuelva a acumular.
+DIAS_TRABAJO_ESTANCADO = 60
+
+
+def dias_abierto(trabajo, ahora=None):
+    """Días transcurridos desde la venta de un trabajo que todavía no
+    está entregado. Devuelve None si ya se entregó o si la fecha no se
+    puede leer -- nunca lanza excepción."""
+    if str((trabajo or {}).get("estado_lab") or "") == ESTADO_LAB_ENTREGADO:
+        return None
+    try:
+        dt = datetime.fromisoformat(
+            str(trabajo.get("fecha_venta")).replace("Z", "+00:00"))
+        dt = dt.astimezone(TZ_CO) if dt.tzinfo else dt.replace(tzinfo=TZ_CO)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return ((ahora or now_co()).date() - dt.date()).days
+
 
 def orden_por_entrega(trabajo):
     """
@@ -7194,6 +7216,21 @@ elif modulo == "🔬 Control de Trabajos":
         inicio_trab = (pag_trab - 1) * POR_PAGINA_TRAB
         trabajos = trabajos_todos[inicio_trab:inicio_trab + POR_PAGINA_TRAB]
 
+        # Trabajos que llevan demasiado tiempo abiertos. Casi siempre es
+        # que ya se entregaron y nadie cambió el estado; el aviso está
+        # para que no se acumulen otra vez sin que nadie los mire.
+        _estancados = [t for t in trabajos_todos
+                       if (dias_abierto(t) or 0) > DIAS_TRABAJO_ESTANCADO]
+        if _estancados:
+            _mas_viejo = max(dias_abierto(t) or 0 for t in _estancados)
+            st.warning(
+                f"⏳ **{len(_estancados)} trabajo(s)** llevan más de "
+                f"{DIAS_TRABAJO_ESTANCADO} días sin darse por entregados "
+                f"(el más antiguo, {_mas_viejo} días). Normalmente es que ya se "
+                f"entregaron y quedó el estado sin cambiar. Van marcados abajo "
+                f"con ⏳."
+            )
+
         if trabajos_todos:
             st.caption(f"**{total_trab}** trabajo(s) · Página **{pag_trab}** de **{total_pags_trab}**")
 
@@ -7226,13 +7263,21 @@ elif modulo == "🔬 Control de Trabajos":
                     # <script>), así que todas las tarjetas salían grises y se
                     # perdía el semáforo del flujo de laboratorio. Una franja
                     # en HTML plano se renderiza siempre.
+                    _dias_ab = dias_abierto(t)
+                    _sello_viejo = ""
+                    if (_dias_ab or 0) > DIAS_TRABAJO_ESTANCADO:
+                        _sello_viejo = (
+                            f'<span style="background-color:#fff3e0; color:#e65100;'
+                            f' padding:4px 12px; border-radius:20px; font-weight:700;'
+                            f' font-size:0.8em; letter-spacing:0.6px; margin-left:8px;">'
+                            f'⏳ {_dias_ab} DÍAS SIN ENTREGAR</span>')
                     st.markdown(
                         f'<div style="height:6px; background:{border_color}; border-radius:3px;'
                         f' margin:0 0 12px 0;"></div>'
                         f'<div style="margin-bottom:10px;">'
                         f'<span style="background-color:{badge_bg}; color:{badge_fg}; padding:4px 12px;'
                         f' border-radius:20px; font-weight:700; font-size:0.8em; letter-spacing:0.6px;">'
-                        f'{est_act.upper()}</span></div>',
+                        f'{est_act.upper()}</span>{_sello_viejo}</div>',
                         unsafe_allow_html=True
                     )
 
