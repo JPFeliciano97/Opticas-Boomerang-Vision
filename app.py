@@ -2393,6 +2393,14 @@ def interpretar_adicion(texto):
     return f"{abs(v):+.2f}", True
 
 
+# Por encima de esta medida, en milímetros, una cifra de DP ya no puede
+# ser de un solo ojo: es la distancia de los dos. Una DNP monocular
+# ronda los 30 mm y una DP binocular los 60, así que 40 cae en mitad del
+# hueco -- en la base, el monocular más grande es 33 y el binocular más
+# pequeño es 53.
+DP_MONOCULAR_MAXIMA = 40
+
+
 def parse_dp_individual(dp_str):
     if not dp_str or dp_str == "N/A": return "N/A", "N/A"
     dp_str = str(dp_str).upper()
@@ -2404,20 +2412,86 @@ def parse_dp_individual(dp_str):
 
 def calcular_dp_combinada(dp_od, dp_oi):
     """
-    Calcula la DP total de lejos (suma de DP OD + DP OI) y la DP de
-    cerca (la de lejos menos 2mm, por la convergencia natural de los
-    ojos al enfocar de cerca). Devuelve 'cerca/lejos' (ej: '60/62'
-    para DP OD=31, DP OI=31), o '' si los valores no son numéricos.
+    Devuelve la DP lista para imprimir, en formato 'cerca/lejos'
+    (ej: '60/62'), o '' si no se puede leer.
+
+    El campo de DP admite DOS anotaciones distintas, y las dos son
+    válidas en la óptica:
+
+      · DNP, una por ojo (31/31). Son distancias naso-pupilares: del
+        centro de la nariz a cada pupila. La DP de lejos es la SUMA.
+      · La DP binocular ya calculada, anotada lejos y cerca (64/62 o
+        62/64, que se escribe de las dos formas).
+
+    Sumar las dos cifras siempre era el error: una anotación binocular
+    acababa impresa como 126 mm, que ningún laboratorio puede montar.
+    Se distinguen por el tamaño, y no hay zona gris: una DNP de un ojo
+    anda por los 30 mm y una DP binocular por los 60. Medido sobre la
+    base real: 156 parejas monoculares, ninguna pasa de 33; 4 parejas
+    binoculares, ninguna baja de 53; y cero casos mezclados.
+
+    Cuál de las dos cifras binoculares es la de cerca no hace falta
+    adivinarlo por el orden en que se escribió: la de cerca SIEMPRE es
+    la menor, porque los ojos convergen al enfocar de cerca.
     """
     try:
         od = float(str(dp_od).strip())
         oi = float(str(dp_oi).strip())
-        lejos = od + oi
-        cerca = lejos - 2
-        fmt = lambda v: f"{v:.0f}" if v == int(v) else f"{v:.1f}"
-        return f"{fmt(cerca)}/{fmt(lejos)}"
     except (ValueError, TypeError):
         return ""
+
+    fmt = lambda v: f"{v:.0f}" if v == int(v) else f"{v:.1f}"
+    if od > DP_MONOCULAR_MAXIMA and oi > DP_MONOCULAR_MAXIMA:
+        # Ya es binocular: no se suma nada, solo se ordena.
+        return f"{fmt(min(od, oi))}/{fmt(max(od, oi))}"
+    lejos = od + oi
+    return f"{fmt(lejos - 2)}/{fmt(lejos)}"
+
+
+def dnp_por_ojo(dp_bruta):
+    """Las DNP de cada ojo para la cuadrícula de la receta clínica, o
+    ('', '') si el campo no las trae.
+
+    La columna se llama DNP: es la distancia de la nariz a CADA pupila.
+    Cuando lo anotado es la DP binocular (lejos y cerca), esos números
+    no son de un ojo ni del otro, y ponerlos ahí diría que el paciente
+    tiene 62 mm en el derecho y 64 en el izquierdo. En ese caso las
+    casillas van vacías: el dato real sale completo en la línea
+    'DP TOTAL (Cerca/Lejos)' de más abajo.
+    """
+    od, oi = parse_dp_individual(dp_bruta)
+    try:
+        if float(str(od).strip()) > DP_MONOCULAR_MAXIMA and \
+           float(str(oi).strip()) > DP_MONOCULAR_MAXIMA:
+            return "", ""
+    except (ValueError, TypeError):
+        pass
+    def limpio(v):
+        # Solo números: 'N/A/N/A' se parte en cuatro trozos y dejaba una
+        # "N" en la casilla de un ojo y una "A" en la del otro.
+        v = str(v or "").strip()
+        try:
+            float(v.replace(",", "."))
+        except ValueError:
+            return ""
+        return v
+    return limpio(od), limpio(oi)
+
+
+def dp_para_imprimir(dp_bruta):
+    """El texto de la DP tal como va en la factura, la orden y la
+    receta, o '' si no hay nada que imprimir.
+
+    Sin esto, un campo con '/', 'N/A' o 'N/A/N/A' --hay 26 así en la
+    base-- salía impreso como un escueto 'DP: /'.
+    """
+    calculada = calcular_dp_combinada(*parse_dp_individual(dp_bruta))
+    if calculada:
+        return calculada
+    bruta = str(dp_bruta or "").strip()
+    if bruta.upper().replace("/", "").replace("N/A", "").replace("NA", "").strip() == "":
+        return ""
+    return bruta
 
 def get_cerca_rx(rx_str, adicion_val):
     if not rx_str or rx_str == "N/A": return "N/A"
@@ -2807,9 +2881,8 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     add_str = format_add(historia.get('adicion'))
     add_text = f" ADD: {add_str}" if add_str else ""
     alt_text = f" | ALTURA: {venta['altura_focal']}" if venta.get('altura_focal') else ""
-    dp_od_fc, dp_oi_fc = parse_dp_individual(historia.get('dp'))
-    dp_calculada_fc = calcular_dp_combinada(dp_od_fc, dp_oi_fc)
-    dp_texto_fc = f"DP: {dp_calculada_fc}" if dp_calculada_fc else f"DP: {historia.get('dp') or ''}"
+    _dp_fc = dp_para_imprimir(historia.get('dp'))
+    dp_texto_fc = f"DP: {_dp_fc}" if _dp_fc else ""
     pdf.set_xy(10, 101)
     pdf.cell(110, 5, f"{dp_texto_fc}{add_text}{alt_text}", border="L,B,R", ln=1)
     
@@ -2893,9 +2966,8 @@ def factura_html(paciente, historia, venta, tipo_documento,
     add_str = format_add(historia.get("adicion"))
     add_txt = f" · ADD: {add_str}" if add_str else ""
     alt_txt = f" · ALTURA: {venta['altura_focal']}" if venta.get("altura_focal") else ""
-    dp_od, dp_oi = parse_dp_individual(historia.get("dp"))
-    dp_comb = calcular_dp_combinada(dp_od, dp_oi)
-    dp_txt = f"DP: {dp_comb}" if dp_comb else f"DP: {historia.get('dp') or ''}"
+    _dp_html = dp_para_imprimir(historia.get("dp"))
+    dp_txt = f"DP: {_dp_html}" if _dp_html else ""
 
     filas_tot = ""
     for concepto, valor in (("SUBTOTAL", venta.get("subtotal")),
@@ -3131,9 +3203,7 @@ def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", log
     pdf.cell(75, 6, texto_add, border=1); pdf.cell(35, 6, f"ALTURA: {alt_val}", border=1, ln=1, align="C")
     
     pdf.set_xy(10, 78); pdf.cell(85, 6, f"OI:     {format_rx_ui(historia.get('rx_final_oi', 'N/A'))}", border=1)
-    dp_od_ol, dp_oi_ol = parse_dp_individual(historia.get('dp'))
-    dp_calculada_ol = calcular_dp_combinada(dp_od_ol, dp_oi_ol)
-    dp_texto_ol = dp_calculada_ol if dp_calculada_ol else (historia.get('dp') or '')
+    dp_texto_ol = dp_para_imprimir(historia.get('dp'))
     pdf.cell(75, 6, f"DP: {dp_texto_ol}", border=1); pdf.cell(35, 6, f"ALTURA: {alt_val}", border=1, ln=1, align="C")
     
     pdf.set_xy(10, 87); pdf.set_font("helvetica", "B", 18)
@@ -3194,7 +3264,10 @@ def dibujar_prescripcion_clinica(pdf, paciente, historia, detalles_rx, logo_path
     pdf.set_xy(30, y4); pdf.cell(25, 6, "DERECHO", border=1, align="C")
     esf_od, cil_od, eje_od = parse_for_grid(historia.get('rx_final_od'))
     pdf.cell(30, 6, esf_od, border=1, align="C"); pdf.cell(30, 6, cil_od, border=1, align="C"); pdf.cell(20, 6, eje_od, border=1, align="C")
-    dp_od, dp_oi = parse_dp_individual(historia.get('dp'))
+    # Las casillas de la cuadrícula son DNP, una por ojo: si lo anotado
+    # es la DP binocular, van vacías y el dato sale completo en la línea
+    # 'DP TOTAL' de más abajo.
+    dp_od, dp_oi = dnp_por_ojo(historia.get('dp'))
     # av_od/av_oi (por ojo) tienen prioridad; av_lejos (compartido) queda
     # como respaldo para llamadas antiguas que no separan por ojo.
     av_od = detalles_rx.get('av_od') or detalles_rx.get('av_lejos', '')
@@ -3226,7 +3299,7 @@ def dibujar_prescripcion_clinica(pdf, paciente, historia, detalles_rx, logo_path
     # DP total calculada (suma OD+OI para lejos, menos 2mm para cerca),
     # además de los valores individuales por ojo de la cuadrícula arriba
     # (que el laboratorio sigue necesitando para centrar cada lente).
-    dp_calculada_rx = calcular_dp_combinada(dp_od, dp_oi)
+    dp_calculada_rx = dp_para_imprimir(historia.get('dp'))
     if dp_calculada_rx:
         pdf.set_x(10); pdf.set_font("helvetica", "B", 9)
         pdf.cell(175, 6, f"DP TOTAL (Cerca/Lejos): {dp_calculada_rx}", border=1, align="C", ln=1)
