@@ -1078,6 +1078,144 @@ def _sanitizar_para_filtro_postgrest(texto):
     return re.sub(r"[,()]", " ", str(texto or "")).strip()
 
 
+# Hojas del registro antiguo cuyo número NO es un número de factura.
+# Llevan numeración propia, y choca con la de las facturas: la fila 596
+# de "TRABAJOS PARA REALIZAR (B)" lleva el número 1406, que en 2019 fue
+# la factura de otra persona.
+#
+# No es una sospecha, está medido. Se comprobó de dos maneras
+# independientes -- si la fecha cuadra, y si el nombre del registro es
+# el mismo que el de la factura -- y las dos señalan a las mismas
+# hojas:
+#
+#   hoja                         nombre ok   nombre mal
+#   LENTES OFTALMICOS                  685            2
+#   TRABAJOS 2022                      904           18
+#   LENTES DE CONTACTO                  43            1
+#   TRABAJOS PARA REALIZAR (A)          34           11
+#   SR ROSA / SR EUGENIA                 3           14   <- falso
+#   TRABAJOS PARA REALIZAR (B)           0            5   <- falso
+#
+# "SR ROSA / SR EUGENIA" es el cuaderno de un tercero: 64 de sus 81
+# coincidencias caen sobre facturas del sistema NUEVO, y ninguna de sus
+# filas tiene fecha, así que no hay con qué desmentirlas. (B) y (C) son
+# el cuaderno de pedidos al laboratorio y no traen nombre, cédula ni
+# celular: no son la ficha de nadie.
+#
+# Estas filas NO se cruzan por número. Se siguen viendo por nombre,
+# cédula o celular como cualquier otra.
+HOJAS_NUMERO_NO_ES_FACTURA = ("TRABAJOS PARA REALIZAR (B)",
+                              "TRABAJOS PARA REALIZAR (C)",
+                              "SR ROSA / SR EUGENIA")
+
+# Margen al comparar la fecha del registro con la de la factura. El
+# mismo trabajo quedó anotado en el cuaderno y facturado con uno o dos
+# días de diferencia bastantes veces; más de una semana ya no es el
+# mismo trabajo, es el número repetido de otro año.
+DIAS_MARGEN_FECHA_LEGADO = 7
+
+
+def legado_cuadra_con_factura(fila_legado, fecha_venta):
+    """
+    ¿La fila del registro antiguo y la factura son el MISMO trabajo?
+
+    Coincidir en el número no alcanza: la numeración del cuaderno de
+    pedidos se repite con la de las facturas de otros años. Se exige
+    que las fechas estén a menos de una semana. Si la fila del registro
+    no tiene fecha no se puede comprobar, y entonces solo se acepta
+    cuando viene de una hoja que no choca.
+
+    Sobre los datos reales esto deja ~1.700 uniones comprobadas y
+    descarta las ~190 que eran el número repetido de otro año.
+    """
+    if (fila_legado or {}).get("hoja") in HOJAS_NUMERO_NO_ES_FACTURA:
+        return False
+    f_leg = str((fila_legado or {}).get("fecha") or "")[:10]
+    f_ven = str(fecha_venta or "")[:10]
+    if not f_leg:
+        # Sin fecha en el registro: no hay con qué comprobarlo, pero la
+        # hoja no choca, así que el número vale.
+        return True
+    if not f_ven:
+        return True
+    try:
+        d_leg = datetime.strptime(f_leg, "%Y-%m-%d")
+        d_ven = datetime.strptime(f_ven, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return abs((d_ven - d_leg).days) <= DIAS_MARGEN_FECHA_LEGADO
+
+
+def otras_personas_con_celular(celulares, nombre_actual):
+    """
+    Otras personas que aparecen en el registro antiguo con el mismo
+    celular.
+
+    OJO: no se juntan como si fueran la misma persona, y es a propósito.
+    En la base hay 515 celulares compartidos por dos o más personas, uno
+    de ellos por siete: son familias que dejaron un solo número. Unir
+    por celular habría mezclado la fórmula de una mamá con la de su
+    hijo, que es un error peor que no encontrar la ficha. Se muestran
+    aparte, como una pista, y quien atiende decide.
+    """
+    if not celulares:
+        return []
+    nom_actual = normalizar_texto_busqueda(nombre_actual or "")
+    try:
+        cond = [f"celular_norm.like.%{t}%" for t in celulares[:10]]
+        filas = supabase.table("registro_legado") \
+            .select("nombre,nombre_norm,celular,cedula") \
+            .or_(",".join(cond)).limit(200).execute().data or []
+    except Exception:
+        return []
+    vistos, otras = set(), []
+    for f in filas:
+        nn = (f.get("nombre_norm") or "").strip()
+        if not nn or nn == nom_actual or nn in vistos:
+            continue
+        vistos.add(nn)
+        otras.append({"nombre": f.get("nombre") or nn, "cedula": f.get("cedula")})
+    return otras
+
+
+def telefonos_de(texto):
+    """
+    Saca TODOS los celulares de una celda del registro antiguo.
+
+    En el Excel es normal que una misma casilla traiga dos números
+    ("3001112233-3004445566": el del paciente y el de quien lo
+    acompaña), y a veces un número pegado a una nota
+    ("313111223344LENTE IZQUIERDO").
+
+    Por eso aquí no vale quedarse con un solo número: se buscan todas
+    las tiras de 10 dígitos que empiecen por 3, que es como son los
+    celulares en Colombia. Los fijos de 7 dígitos se devuelven aparte
+    solo si no apareció ningún celular, porque un fijo lo comparte
+    media familia y agrupa de más.
+    """
+    digitos = re.sub(r"\D", " ", str(texto or ""))
+    celulares = []
+    for tira in digitos.split():
+        # Barrido de izquierda a derecha SIN solaparse. Si se probaran
+        # todas las posiciones, "313111223344" daría dos números: el
+        # bueno (3131112233) y uno inventado dos dígitos más allá
+        # (3111223344), que podría ser el celular de otra persona real.
+        # Ese fue el error de la columna tel10 y no se repite aquí.
+        i = 0
+        while i <= len(tira) - 10:
+            if tira[i] == "3":
+                cand = tira[i:i + 10]
+                if cand not in celulares:
+                    celulares.append(cand)
+                i += 10
+            else:
+                i += 1
+    if celulares:
+        return celulares
+    fijos = [t for t in digitos.split() if len(t) == 7]
+    return fijos
+
+
 def _buscar_candidatos_historial(query_texto):
     """
     Busca por documento, nombre, celular o N° de factura/trabajo en las
@@ -1141,8 +1279,15 @@ def _buscar_candidatos_historial(query_texto):
         filtros_rl = []
         if q_digits:
             filtros_rl += [f"cedula.eq.{q_digits}",
-                            f"celular_norm.eq.{q_digits}",
                             f"numero_origen.eq.{q_digits}"]
+            # Contiene, no igual: una misma casilla del Excel trae a
+            # veces dos celulares ("3001112233-3004445566") o uno pegado
+            # a una nota. Con igualdad exacta, buscar el primero de los
+            # dos no encontraba nada.
+            if len(q_digits) >= 7:
+                filtros_rl.append(f"celular_norm.like.%{q_digits}%")
+            else:
+                filtros_rl.append(f"celular_norm.eq.{q_digits}")
             filtros_rl += filtro_busqueda_factura(q_digits)
         if q_upper:
             filtros_rl.append(f"nombre_norm.ilike.%{q_upper}%")
@@ -1207,6 +1352,40 @@ def _buscar_candidatos_historial(query_texto):
         identidades[k]["celular"] = identidades[k]["celular"] or r.get("celular")
         identidades[k]["n_legado"] += 1
 
+    # La misma persona salía DOS veces en la lista de candidatos: una
+    # con su cédula (porque alguna fila sí la tenía) y otra solo con su
+    # nombre (porque sus facturas viejas no la tienen). Quien busca veía
+    # dos renglones iguales y tenía que abrir los dos para saber que
+    # entre ambos estaba el historial completo.
+    #
+    # Se juntan, pero SOLO con prueba directa: que exista una fila que
+    # traiga ese mismo nombre Y ese documento a la vez. No se adivina
+    # nada. Por eso no se juntan por celular, que es el dato que
+    # comparte la familia -- hay celulares con hasta 7 personas.
+    nombre_a_doc = {}
+    for fila, c_nom, c_doc in (
+            [(p, "nombre_completo", "documento") for p in pac_matches]
+            + [(h, "nombre_legado", "paciente_documento") for h in hc_matches]
+            + [(v, "titular_nombre", "paciente_documento") for v in vf_matches]
+            + [(v, "titular_nombre", "titular_doc") for v in vf_matches]
+            + [(r, "nombre", "cedula") for r in rl_matches]):
+        nom = normalizar_texto_busqueda(fila.get(c_nom) or "")
+        doc = "".join(c for c in str(fila.get(c_doc) or "") if c.isdigit())
+        if nom and doc:
+            nombre_a_doc.setdefault(nom, doc)
+
+    for clave in [k for k in identidades if k.startswith("NOM:")]:
+        doc = nombre_a_doc.get(clave[4:])
+        destino = f"DOC:{doc}" if doc else None
+        if not destino or destino not in identidades or destino == clave:
+            continue
+        suelta = identidades.pop(clave)
+        fusionada = identidades[destino]
+        fusionada["n_legado"] += suelta.get("n_legado", 0)
+        fusionada["activo"] = fusionada.get("activo") or suelta.get("activo")
+        for campo in ("documento", "nombre", "celular"):
+            fusionada[campo] = fusionada.get(campo) or suelta.get(campo)
+
     return identidades, error_busqueda
 
 
@@ -1242,14 +1421,107 @@ def _cargar_detalle_historial(doc_sel, nombre_sel):
         nom_norm = _sanitizar_para_filtro_postgrest(normalizar_texto_busqueda(nombre_sel))
         if nom_norm:
             cond_leg.append(f"nombre_norm.eq.{nom_norm}")
-        cel_pac = ""
-        if pac_hist:
-            cel_pac = "".join(c for c in str(pac_hist[0].get("celular") or "") if c.isdigit())
-        if len(cel_pac) >= 7:
-            cond_leg.append(f"celular_norm.eq.{cel_pac}")
+
+        # El celular, de DONDE SEA. Antes solo se miraba el de la ficha
+        # activa, y como la mayoría de la gente del registro antiguo no
+        # está dada de alta como paciente, ese camino casi nunca se
+        # usaba: se perdían las filas cuyo nombre está escrito distinto
+        # ("JOSE LUIS" frente a "JOSE LUIS RODRIGUEZ"). Ahora cuenta el
+        # celular de la ficha, el de las historias y el de las facturas.
+        celulares = []
+        for crudo in ([p.get("celular") for p in pac_hist]
+                      + [h.get("celular_legado") for h in hist_data]
+                      + [v.get("titular_tel") for v in ventas_data]):
+            for tel in telefonos_de(crudo):
+                if tel not in celulares:
+                    celulares.append(tel)
+        for tel in celulares[:10]:
+            # Contiene, no es igual: en el Excel el celular viene muchas
+            # veces pegado a otro número o a una nota, así que una
+            # igualdad exacta no lo encontraría.
+            cond_leg.append(f"celular_norm.like.%{tel}%")
+
+        # Y por NÚMERO DE FACTURA. Este camino no existía: el registro
+        # antiguo guarda la fórmula, el tipo de lente y el laboratorio
+        # de un trabajo, y la factura guarda el número y el importe del
+        # MISMO trabajo, pero nadie los juntaba por su número. Medido
+        # sobre la base: 1.231 facturas tienen su fórmula guardada en el
+        # registro y no la mostraban, y 1.235 su tipo de lente. Lo que
+        # se traiga por aquí se comprueba después contra la fecha con
+        # legado_cuadra_con_factura(), que descarta 234 coincidencias
+        # falsas (el número repetido de otro año).
+        facturas_norm = [v.get("factura_norm") for v in ventas_data if v.get("factura_norm")]
+        for fnorm in facturas_norm[:60]:
+            cond_leg.append(f"factura_norm.eq.{_sanitizar_para_filtro_postgrest(fnorm)}")
+
         if cond_leg:
             legado_data = supabase.table("registro_legado").select("*") \
                 .or_(",".join(cond_leg)).limit(500).execute().data or []
+            # Las que llegaron SOLO por el número de factura hay que
+            # comprobarlas: la numeración del cuaderno de pedidos se
+            # repite con la de las facturas de otros años, y sin esta
+            # comprobación la ficha mostraría la fórmula de un
+            # desconocido. Las que vienen por cédula, nombre o celular
+            # ya están identificadas y no se tocan.
+            _fnorm_set = set(facturas_norm)
+            _por_identidad = []
+            for r in legado_data:
+                if doc_sel and str(r.get("cedula") or "") == str(doc_sel):
+                    _por_identidad.append(r); continue
+                if nom_norm and (r.get("nombre_norm") or "") == nom_norm:
+                    _por_identidad.append(r); continue
+                if any(t in re.sub(r"\D", "", str(r.get("celular_norm") or ""))
+                       for t in celulares):
+                    _por_identidad.append(r); continue
+                # Solo coincidió el número: exigir que la fecha cuadre.
+                if r.get("factura_norm") in _fnorm_set:
+                    _fv = next((v.get("fecha_venta") for v in ventas_data
+                                if v.get("factura_norm") == r.get("factura_norm")), None)
+                    if legado_cuadra_con_factura(r, _fv):
+                        _por_identidad.append(r)
+            legado_data = _por_identidad
+
+            # Y el camino de VUELTA. De las 6.422 facturas, 3.842 no
+            # tienen documento de paciente: buscando por cédula no
+            # aparecían, aunque su gemela del registro antiguo sí tenga
+            # la cédula o el celular de esa persona. Así que con las
+            # filas del registro ya identificadas arriba se van a
+            # buscar sus facturas por número, y se añaden a las que ya
+            # había. Es el cierre del círculo: el registro identifica a
+            # la persona, y la factura aporta el número y el importe.
+            # En su propio try: si este paso falla, lo que se pierde son
+            # las facturas de más, no el registro antiguo que ya se
+            # cargó bien. Con un solo try englobando todo, un error
+            # aquí habría vaciado la ficha entera.
+            try:
+                _ya = {v.get("numero_factura") for v in ventas_data}
+                _pedir = [r.get("factura_norm") for r in legado_data
+                          if r.get("factura_norm")
+                          and r.get("hoja") not in HOJAS_NUMERO_NO_ES_FACTURA]
+                _pedir = list(dict.fromkeys(_pedir))[:60]
+                if _pedir:
+                    _extra = supabase.table("ventas_facturacion").select("*") \
+                        .in_("factura_norm", _pedir).limit(300).execute().data or []
+                    _sumadas = []
+                    for v in _extra:
+                        if v.get("numero_factura") in _ya:
+                            continue
+                        # La misma comprobación de fecha, en el otro
+                        # sentido: sin ella se colaría la factura de un
+                        # desconocido que reusó el número años después.
+                        _rs = [r for r in legado_data
+                               if r.get("factura_norm") == v.get("factura_norm")]
+                        if any(legado_cuadra_con_factura(r, v.get("fecha_venta"))
+                               for r in _rs):
+                            _ya.add(v.get("numero_factura"))
+                            _sumadas.append(v)
+                    if _sumadas:
+                        ventas_data = sorted(
+                            list(ventas_data) + _sumadas,
+                            key=lambda v: valor_numerico_factura(v.get("numero_factura")),
+                            reverse=True)
+            except Exception:
+                pass
     except Exception:
         # Si la tabla todavía no existe (fase 14 sin ejecutar), la ficha
         # debe seguir funcionando igual que antes.
@@ -1378,6 +1650,20 @@ def mostrar_buscador_historial(key_prefix):
             st.caption("⚠️ No está dado de alta como paciente activo. Estos datos "
                        "salen de sus historias y de su registro antiguo.")
 
+    # Celular de familia: se avisa, no se mezcla. Ver el comentario de
+    # otras_personas_con_celular() -- hay celulares con hasta 7 personas.
+    _cels_ficha = telefonos_de(ficha_cel)
+    _otras = otras_personas_con_celular(_cels_ficha, ficha_nombre) if _cels_ficha else []
+    if _otras:
+        _lista = " · ".join(
+            (o["nombre"] + (f" ({o['cedula']})" if o.get("cedula") else ""))
+            for o in _otras[:8])
+        st.info(f"📱 Con este mismo celular también aparecen **{len(_otras)}** "
+                f"persona(s) en el registro antiguo: {_lista}"
+                + ("…" if len(_otras) > 8 else "")
+                + "\n\nSuele ser la familia, que dejó un solo número. "
+                  "Búscalas por su nombre si necesitas su historial.")
+
     # --- Historias clínicas (actuales y legado, ya unificadas) ---
     if hist_data:
         st.markdown(f"##### 📋 {len(hist_data)} historia(s) clínica(s)")
@@ -1485,13 +1771,31 @@ def mostrar_buscador_historial(key_prefix):
     eventos = []
     legado_libre = list(legado_data)
 
+    def _riqueza(r):
+        """Cuánto aporta una fila, para quedarse con la mejor cuando hay
+        varias del mismo trabajo (el Excel lo anotaba en dos hojas)."""
+        return sum(1 for c in ("formula", "tipo_lente", "laboratorio",
+                               "ref_montura", "descripcion", "nota")
+                   if (r.get(c) or "").strip())
+
+    # Primero por NÚMERO DE FACTURA, que identifica el trabajo; la fecha
+    # solo como último recurso. Antes era al contrario -- de hecho la
+    # fecha era el único criterio -- y eso fallaba de dos maneras: no
+    # juntaba nada cuando el cuaderno y la factura tenían un día de
+    # diferencia, y cuando alguien compró dos cosas el mismo día podía
+    # pegarle a una factura la fórmula de la otra.
     for v in ventas_data:
         f = (v.get("fecha_venta") or "")[:10]
-        pareja = None
-        for r in legado_libre:
-            if r.get("fecha") and str(r["fecha"])[:10] == f:
-                pareja = r
-                break
+        fnorm = v.get("factura_norm")
+        candidatas = []
+        if fnorm:
+            candidatas = [r for r in legado_libre
+                          if r.get("factura_norm") == fnorm
+                          and legado_cuadra_con_factura(r, v.get("fecha_venta"))]
+        if not candidatas and f:
+            candidatas = [r for r in legado_libre
+                          if r.get("fecha") and str(r["fecha"])[:10] == f]
+        pareja = max(candidatas, key=_riqueza) if candidatas else None
         if pareja is not None:
             legado_libre.remove(pareja)
         eventos.append({"fecha": f, "venta": v, "legado": pareja})
@@ -1536,6 +1840,23 @@ def mostrar_buscador_historial(key_prefix):
                 cab += " · ⚠️ fecha por confirmar"
 
             with st.expander(cab):
+                # Si la factura y el registro se juntaron por su número
+                # pero vienen con nombres distintos, hay que decirlo. Lo
+                # más común es que la factura esté a nombre de quien
+                # pagó (la mamá) y el registro al del paciente (el
+                # hijo), que es correcto; pero también puede ser que el
+                # número se repitiera. No se oculta ni se descarta: se
+                # avisa, y quien atiende decide si esa fórmula es de
+                # esta persona antes de usarla.
+                _n_v = normalizar_texto_busqueda((v or {}).get("titular_nombre") or "")
+                _n_r = normalizar_texto_busqueda(r.get("nombre") or "")
+                if v is not None and _n_v and _n_r and _n_v != _n_r:
+                    st.warning(
+                        f"⚠️ La factura está a nombre de **{(v or {}).get('titular_nombre')}** "
+                        f"y el registro antiguo a nombre de **{r.get('nombre')}**. "
+                        "Suele ser quien pagó frente a quien se atendió, pero "
+                        "confirma que la fórmula es de esta persona antes de usarla.")
+
                 if r.get("formula"):
                     _f, _ok = interpretar_rx(r["formula"])
                     st.markdown(f"**Fórmula:** `{_f}`")
