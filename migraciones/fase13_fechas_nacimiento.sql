@@ -43,17 +43,37 @@ select documento, modificado_por, modificado_fecha
 -- Si alguien nació de verdad el 1 de enero de 1995, pierde su fecha y
 -- hay que volver a escribirla una vez. Es un caso entre cientos, y el
 -- precio de no limpiarlo es que ninguna fecha sea fiable.
+-- Antes de vaciar, el respaldo del bloque 5. Cuesta nada y convierte un
+-- paso irreversible en uno reversible.
+create table if not exists respaldo_fechas_1995 as
+select documento, fecha_nacimiento, edad, now() as respaldado_el
+  from pacientes
+ where fecha_nacimiento = '1995-01-01';
+alter table respaldo_fechas_1995 enable row level security;
+
 update pacientes
    set fecha_nacimiento = null
  where fecha_nacimiento = '1995-01-01';
 
--- La edad guardada a mano tampoco vale si venía de esa fecha. Se vacía
--- solo donde además no quedó fecha: la aplicación la vuelve a calcular
--- en cuanto alguien escriba la de verdad.
-update pacientes
-   set edad = null
- where fecha_nacimiento is null
-   and edad is not null;
+-- LA EDAD NO SE TOCA.
+--
+-- Este bloque antes vaciaba también la edad, razonando que si la fecha
+-- era falsa la edad calculada a partir de ella también lo sería. Al
+-- ejecutarlo de verdad se vio que el razonamiento no se sostiene: las
+-- cuatro fichas afectadas tenían edad 50, 35, vacía y 28. Si esas
+-- edades hubieran salido del 01/01/1995 todas dirían ~31. No salieron
+-- de ahí: se escribieron a mano, y son el único dato de edad que queda
+-- de esos pacientes.
+--
+-- Borrarlas habría sido perder información real para arreglar un dato
+-- falso. Con la fecha en nulo, la aplicación deja el campo de edad
+-- editable y conserva lo que hay, que es el comportamiento correcto.
+--
+-- (El UPDATE que había aquí tenía además un alcance mayor del que
+-- decía su comentario: filtraba por 'fecha_nacimiento is null', así que
+-- habría vaciado la edad de CUALQUIER paciente sin fecha, no solo de
+-- los que este bloque acababa de limpiar. En esta base daba igual
+-- porque no había ninguno, pero en otra sí importaría.)
 
 
 -- ---------------------------------------------------------------------
@@ -87,10 +107,30 @@ select tablename, policyname, roles, cmd, qual, with_check
 -- ---------------------------------------------------------------------
 -- 5. Marcha atrás
 -- ---------------------------------------------------------------------
--- No la hay para el bloque 2: las fechas que se vacían no se pueden
--- recuperar, porque la que había tampoco era la buena. Si quieres
--- guardarlas antes por si acaso, corre esto ANTES del bloque 2:
+-- El bloque 2 hace el respaldo él mismo, así que sí hay vuelta atrás:
 --
---   create table respaldo_fechas_1995 as
---   select documento, fecha_nacimiento, edad
---     from pacientes where fecha_nacimiento = '1995-01-01';
+--   update pacientes p
+--      set fecha_nacimiento = r.fecha_nacimiento
+--     from respaldo_fechas_1995 r
+--    where r.documento = p.documento;
+--
+-- Dicho eso, la fecha que se recuperaría tampoco era la buena: el
+-- respaldo está por si hace falta auditar qué se cambió, no porque
+-- convenga restaurarlo.
+
+
+-- =====================================================================
+-- RESULTADO DE LA EJECUCIÓN (30/11/2026)
+-- =====================================================================
+--   Pacientes ..................................... 157
+--   Fichas con 01/01/1995 ............................ 4  -> vaciadas
+--   De esas, conservan su edad escrita a mano ........ 3
+--   Pacientes con fecha de nacimiento real ........... 85
+--
+-- El bloque 4 no devolvió ninguna fila: las dos políticas que dejaban
+-- escribir al rol público ya estaban cerradas.
+--
+-- Hay además 4 fichas con fecha 01/01 de otros años (2010, 2012, 2015,
+-- 2018) cuya edad SÍ cuadra con ese año. No son el fallo del
+-- formulario: parecen niños de los que solo se sabía el año de
+-- nacimiento. No se tocaron.
