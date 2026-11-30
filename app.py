@@ -7615,9 +7615,10 @@ elif modulo == "🧾 Pagos a Laboratorios":
         kl3.metric("🔴 Vencidas", f"{len(_vencidas)}",
                    help="Pasaron de su fecha de vencimiento y aún tienen saldo.")
 
-        tab_lab_pend, tab_lab_nueva, tab_lab_edit, tab_lab_hist = st.tabs(
+        (tab_lab_pend, tab_lab_nueva, tab_lab_edit,
+         tab_lab_mes, tab_lab_hist) = st.tabs(
             ["📌 Pendientes", "➕ Registrar factura",
-             "✏️ Corregir", "📜 Historial"])
+             "✏️ Corregir", "📅 Por laboratorio y mes", "📜 Historial"])
 
         # -------------------------------------------------------------
         # PENDIENTES
@@ -8174,6 +8175,187 @@ elif modulo == "🧾 Pagos a Laboratorios":
                     if _f.get("modificado_por"):
                         st.caption(f"✏️ Última corrección: {_f['modificado_por']} · "
                                    f"{hora_co(_f.get('modificado_fecha'), '%d/%m/%Y %H:%M')}")
+
+        # -------------------------------------------------------------
+        # UN LABORATORIO, UN MES
+        # -------------------------------------------------------------
+        with tab_lab_mes:
+            st.caption("Elige un laboratorio y un mes: a la izquierda, lo que te "
+                       "cobró; a la derecha, los trabajos que le mandaste. "
+                       "La factura cuenta por su fecha de emisión y el trabajo "
+                       "por la fecha de la venta.")
+
+            # El laboratorio se compara por su nombre canónico: en las
+            # ventas el campo es texto libre de la migración y el mismo
+            # laboratorio aparece escrito de varias formas (CERLENS y
+            # CERLENTS son el mismo, y hay trabajos anotados como
+            # "FALCON / J+N"). normalizar_lab() ya resuelve eso, y
+            # además se acepta que el nombre aparezca en cualquier
+            # parte del texto para que un trabajo mandado a dos
+            # laboratorios salga en los dos.
+            _ventas_con_lab = [
+                v for v in _ventas_activas_cacheadas()
+                if str(v.get("laboratorio") or "").strip()]
+
+            def _es_de_lab(texto, canonico):
+                """¿Este trabajo o esta factura son de ese laboratorio?
+
+                Primero por el nombre canónico de normalizar_lab(), que
+                es como lo lee el resto del módulo: así "CERLENS" cuenta
+                como CERLENTS, igual que en el resto de la pantalla.
+
+                Y si eso no basta, buscando el nombre dentro del texto
+                por palabras completas, para que un trabajo anotado como
+                "AUSTRALENS / QARZO" salga en los dos laboratorios y no
+                solo en el primero. Las palabras completas evitan que
+                este segundo intento invente parecidos donde no los hay.
+                """
+                texto = str(texto or "")
+                if normalizar_lab(texto) == canonico:
+                    return True
+                limpio = re.sub(r"[^A-Z0-9]+", " ", texto.upper())
+                return re.search(rf"\b{re.escape(canonico)}\b", limpio) is not None
+
+            def _mes_de_factura(f):
+                return str(f.get("fecha_factura") or "")[:7]
+
+            def _mes_de_venta(v):
+                return hora_co(v.get("fecha_venta"), "%Y-%m")
+
+            # Las opciones salen de los dos lados, para que un
+            # laboratorio al que se le mandó trabajo pero que todavía no
+            # ha pasado factura también se pueda consultar.
+            _labs_disponibles = {}
+            for _f in _facturas_lab:
+                _n = normalizar_lab(_f.get("laboratorio"))
+                if _n:
+                    _labs_disponibles[_n] = _labs_disponibles.get(_n, 0) + 1
+            for _v in _ventas_con_lab:
+                _n = normalizar_lab(_v.get("laboratorio"))
+                if _n:
+                    _labs_disponibles[_n] = _labs_disponibles.get(_n, 0) + 1
+
+            if not _labs_disponibles:
+                st.info("Todavía no hay nada registrado a nombre de un laboratorio.")
+            else:
+                _MESES_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio",
+                             "julio", "agosto", "septiembre", "octubre",
+                             "noviembre", "diciembre"]
+
+                def _fecha_corta(v):
+                    """Las fechas de la tabla en dd/mm/aaaa, como en el
+                    resto de la aplicación. Vienen como 'aaaa-mm-dd'."""
+                    t = str(v or "")[:10]
+                    try:
+                        return datetime.strptime(t, "%Y-%m-%d").strftime("%d/%m/%Y")
+                    except ValueError:
+                        return t or "—"
+
+                def _nombre_mes(aaaa_mm):
+                    try:
+                        _a, _m = aaaa_mm.split("-")
+                        return f"{_MESES_ES[int(_m) - 1].capitalize()} {_a}"
+                    except (ValueError, IndexError):
+                        return aaaa_mm
+
+                cl1, cl2 = st.columns([2, 2])
+                _lab_elegido = cl1.selectbox(
+                    "Laboratorio:",
+                    sorted(_labs_disponibles, key=lambda n: (-_labs_disponibles[n], n)),
+                    key="lab_mes_sel")
+
+                # Solo se ofrecen los meses en que ESE laboratorio tiene
+                # algo: un desplegable con meses vacíos hace perder el
+                # tiempo abriéndolos uno por uno.
+                _meses = {_mes_de_factura(f) for f in _facturas_lab
+                          if _es_de_lab(f.get("laboratorio"), _lab_elegido)
+                          and _mes_de_factura(f)}
+                _meses |= {_mes_de_venta(v) for v in _ventas_con_lab
+                           if _es_de_lab(v.get("laboratorio"), _lab_elegido)
+                           and _mes_de_venta(v)}
+                _meses = sorted(_meses, reverse=True)
+
+                if not _meses:
+                    st.info(f"No hay nada registrado de **{_lab_elegido}**.")
+                else:
+                    _mes_elegido = cl2.selectbox(
+                        "Mes:", _meses, format_func=_nombre_mes, key="lab_mes_mes")
+
+                    _fac_mes = [f for f in _facturas_lab
+                                if _es_de_lab(f.get("laboratorio"), _lab_elegido)
+                                and _mes_de_factura(f) == _mes_elegido
+                                and str(f.get("estado") or "") != "ANULADA"]
+                    _trab_mes = [v for v in _ventas_con_lab
+                                 if _es_de_lab(v.get("laboratorio"), _lab_elegido)
+                                 and _mes_de_venta(v) == _mes_elegido]
+
+                    _tot_fac = sum(float(f.get("total") or 0) for f in _fac_mes)
+                    _tot_ab = sum(_abonado_por.get(f.get("id_factura_lab"), 0)
+                                  for f in _fac_mes)
+                    _tot_sal = sum(_saldo_de(f) for f in _fac_mes)
+
+                    st.markdown(f"### {_lab_elegido} · {_nombre_mes(_mes_elegido)}")
+                    col_izq, col_der = st.columns(2)
+
+                    with col_izq:
+                        st.markdown("#### 🧾 Lo que te cobró")
+                        m1, m2, m3 = st.columns(3)
+                        m1.metric("Facturado", f"${format_currency_co(_tot_fac)}")
+                        m2.metric("Abonado", f"${format_currency_co(_tot_ab)}")
+                        m3.metric("Queda debiendo", f"${format_currency_co(_tot_sal)}")
+                        if not _fac_mes:
+                            st.info("Este laboratorio no pasó facturas en este mes.")
+                        else:
+                            _df_fm = pd.DataFrame([{
+                                "N° factura": f.get("numero_factura_lab") or "—",
+                                "Fecha": _fecha_corta(f.get("fecha_factura")),
+                                "Vence": _fecha_corta(f.get("fecha_vencimiento")),
+                                "Total": float(f.get("total") or 0),
+                                "Abonado": _abonado_por.get(f.get("id_factura_lab"), 0),
+                                "Saldo": _saldo_de(f),
+                                "Estado": ("PAGADA" if _saldo_de(f) <= 0.5 else "PENDIENTE"),
+                            } for f in _fac_mes]).sort_values("Fecha")
+                            st.dataframe(
+                                _df_fm.style.format({c: (lambda x: f"${format_currency_co(x)}")
+                                                     for c in ("Total", "Abonado", "Saldo")}),
+                                use_container_width=True, hide_index=True)
+                            st.caption(f"{len(_fac_mes)} factura(s) de {_lab_elegido} "
+                                       f"en {_nombre_mes(_mes_elegido).lower()}.")
+
+                    with col_der:
+                        st.markdown("#### 🔬 Los trabajos que le mandaste")
+                        _tot_trab = sum(float(v.get("total") or 0) for v in _trab_mes)
+                        _entregados = sum(1 for v in _trab_mes
+                                          if str(v.get("estado_lab") or "") == ESTADO_LAB_ENTREGADO)
+                        t1, t2, t3 = st.columns(3)
+                        t1.metric("Trabajos", f"{len(_trab_mes)}")
+                        t2.metric("Entregados", f"{_entregados}")
+                        t3.metric("Vendidos por", f"${format_currency_co(_tot_trab)}")
+                        if not _trab_mes:
+                            st.info("No se le mandó ningún trabajo este mes.")
+                        else:
+                            _df_tm = pd.DataFrame([{
+                                "Factura": formatear_numero_factura_display(v.get("numero_factura")),
+                                "Fecha": hora_co(v.get("fecha_venta"), "%d/%m/%Y"),
+                                "Paciente": str(v.get("titular_nombre") or "—")[:28],
+                                "Trabajo": str(v.get("descripcion") or "—")[:32],
+                                "Estado": v.get("estado_lab") or "Pendiente de enviar",
+                            } for v in _trab_mes]).sort_values("Fecha")
+                            st.dataframe(_df_tm, use_container_width=True, hide_index=True)
+                            st.caption(f"{len(_trab_mes)} trabajo(s) con **{_lab_elegido}** "
+                                       f"anotado como laboratorio.")
+
+                    # Las dos cifras NO son comparables y conviene decirlo:
+                    # el laboratorio factura el lente, y la venta incluye
+                    # además la montura y el margen de la óptica. Quien
+                    # las vea una al lado de la otra va a restarlas.
+                    if _fac_mes and _trab_mes:
+                        st.caption(
+                            "⚠️ Las dos columnas **no se restan entre sí**: el laboratorio "
+                            "te cobra el lente, y lo que vendiste incluye además la montura "
+                            "y tu margen. Sirven para contrastar volúmenes y fechas, no para "
+                            "sacar una diferencia."
+                        )
 
         with tab_lab_hist:
             if not _facturas_lab:
