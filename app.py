@@ -969,13 +969,20 @@ def _buscar_candidatos_historial(query_texto):
     vía nombre_legado/celular_legado) y ventas_facturacion (incluye
     legado vía titular_nombre/titular_doc/titular_tel, con numero_factura
     prefijado "LEG-" para los históricos).
+
+    Y en registro_legado, que es el contenido del registro antiguo
+    (fórmula, tipo de lente, laboratorio, lentes de contacto). Ahí la
+    búsqueda va también por nombre y por celular, no solo por cédula:
+    de sus 6.667 filas solo 2.518 tienen cédula resuelta, así que
+    exigirla dejaría dos tercios invisibles.
+
     Devuelve un dict {clave_identidad: {documento, nombre, celular,
     activo, n_legado}}.
     """
     q_upper = _sanitizar_para_filtro_postgrest(normalizar_texto_busqueda(query_texto))
     q_digits = "".join(c for c in query_texto if c.isdigit())
 
-    pac_matches, hc_matches, vf_matches = [], [], []
+    pac_matches, hc_matches, vf_matches, rl_matches = [], [], [], []
     error_busqueda = None
     try:
         filtros_pac = []
@@ -1008,6 +1015,25 @@ def _buscar_candidatos_historial(query_texto):
         if filtros_vf:
             vf_matches = supabase.table("ventas_facturacion").select("*") \
                 .or_(",".join(filtros_vf)).limit(50).execute().data
+
+        # registro_legado: el contenido del registro antiguo. Se compara
+        # contra las columnas normalizadas (nombre_norm, celular_norm),
+        # que la base mantiene con el mismo criterio que
+        # normalizar_texto_busqueda() -- sin eso, los 486 nombres con
+        # tilde o Ñ ("SAUL PEÑA") nunca coincidirían con lo que escribe
+        # quien busca ("SAUL PENA").
+        filtros_rl = []
+        if q_digits:
+            filtros_rl += [f"cedula.eq.{q_digits}",
+                            f"celular_norm.eq.{q_digits}",
+                            f"numero_origen.eq.{q_digits}"]
+            filtros_rl += filtro_busqueda_factura(q_digits)
+        if q_upper:
+            filtros_rl.append(f"nombre_norm.ilike.%{q_upper}%")
+        if filtros_rl:
+            rl_matches = supabase.table("registro_legado") \
+                .select("cedula,nombre,nombre_norm,celular") \
+                .or_(",".join(filtros_rl)).limit(300).execute().data
     except Exception as e:
         error_busqueda = str(e)
 
@@ -1049,14 +1075,31 @@ def _buscar_candidatos_historial(query_texto):
         if v.get("origen") == "LEGADO":
             identidades[k]["n_legado"] += 1
 
+    for r in rl_matches:
+        nombre_r = r.get("nombre") or ""
+        # Las filas sin cédula y sin nombre (el libro de deuda del
+        # tercero: "2 BRAZOS", "CANCELADO TOTAL") no son una persona y
+        # agruparlas todas bajo una misma clave vacía las mezclaría.
+        if not (r.get("cedula") or nombre_r.strip()):
+            continue
+        k = _clave(r.get("cedula"), nombre_r)
+        identidades.setdefault(k, {"documento": r.get("cedula"),
+                                    "nombre": nombre_r,
+                                    "celular": r.get("celular"),
+                                    "activo": False, "n_legado": 0})
+        identidades[k]["documento"] = identidades[k]["documento"] or r.get("cedula")
+        identidades[k]["celular"] = identidades[k]["celular"] or r.get("celular")
+        identidades[k]["n_legado"] += 1
+
     return identidades, error_busqueda
 
 
 def _cargar_detalle_historial(doc_sel, nombre_sel):
     """
-    Carga el historial completo (ficha activa + historias + ventas) para
-    una identidad ya resuelta, filtrando por documento si existe, o por
-    nombre exacto cuando la identidad no tiene documento vinculado.
+    Carga el historial completo (ficha activa + historias + ventas +
+    registro antiguo) para una identidad ya resuelta, filtrando por
+    documento si existe, o por nombre exacto cuando la identidad no
+    tiene documento vinculado.
     """
     if doc_sel:
         pac_hist = supabase.table("pacientes").select("*").eq("documento", doc_sel).execute().data
@@ -1070,7 +1113,39 @@ def _cargar_detalle_historial(doc_sel, nombre_sel):
     # (mismo criterio que Control de Trabajos, ver valor_numerico_factura).
     if ventas_data:
         ventas_data = sorted(ventas_data, key=lambda v: valor_numerico_factura(v.get("numero_factura")), reverse=True)
-    return pac_hist, hist_data, ventas_data
+
+    # El registro antiguo se busca por los tres caminos a la vez, no solo
+    # por la cédula: la mayoría de esas filas no la tiene resuelta y se
+    # perderían. El celular del paciente activo también cuenta, porque
+    # es el dato que más veces coincide entre el Excel y la ficha.
+    legado_data = []
+    try:
+        cond_leg = []
+        if doc_sel:
+            cond_leg.append(f"cedula.eq.{doc_sel}")
+        nom_norm = _sanitizar_para_filtro_postgrest(normalizar_texto_busqueda(nombre_sel))
+        if nom_norm:
+            cond_leg.append(f"nombre_norm.eq.{nom_norm}")
+        cel_pac = ""
+        if pac_hist:
+            cel_pac = "".join(c for c in str(pac_hist[0].get("celular") or "") if c.isdigit())
+        if len(cel_pac) >= 7:
+            cond_leg.append(f"celular_norm.eq.{cel_pac}")
+        if cond_leg:
+            legado_data = supabase.table("registro_legado").select("*") \
+                .or_(",".join(cond_leg)).limit(500).execute().data or []
+    except Exception:
+        # Si la tabla todavía no existe (fase 14 sin ejecutar), la ficha
+        # debe seguir funcionando igual que antes.
+        legado_data = []
+
+    # De la más reciente a la más antigua. Las que no tienen fecha van al
+    # final, no al principio: no se sabe cuándo fueron.
+    legado_data = sorted(
+        legado_data,
+        key=lambda r: (r.get("fecha") is not None, r.get("fecha") or ""),
+        reverse=True)
+    return pac_hist, hist_data, ventas_data, legado_data
 
 
 def mostrar_buscador_historial(key_prefix):
@@ -1147,7 +1222,7 @@ def mostrar_buscador_historial(key_prefix):
     nombre_sel = sel_info.get("nombre")
 
     with st.spinner("Cargando historial completo..."):
-        pac_hist, hist_data, ventas_data = _cargar_detalle_historial(doc_sel, nombre_sel)
+        pac_hist, hist_data, ventas_data, legado_data = _cargar_detalle_historial(doc_sel, nombre_sel)
 
     st.divider()
 
@@ -1273,7 +1348,86 @@ def mostrar_buscador_historial(key_prefix):
                     st.caption("⚠️ Registro histórico migrado: se asume saldado (sin desglose "
                                "de abonos originales). No participa del cuadre de caja actual.")
 
-    if not hist_data and not ventas_data and not pac_hist:
+    # --- Registro antiguo: lo que se quedó en el Excel hasta ahora ---
+    # Esto es lo que antes hacía que una factura apareciera a nombre del
+    # paciente y estuviera vacía por dentro: la fórmula, el tipo de
+    # lente y el laboratorio nunca llegaron a la base.
+    if legado_data:
+        _n_lc = sum(1 for r in legado_data if r.get("es_lente_contacto"))
+        _resumen = f"##### 📜 {len(legado_data)} registro(s) del archivo antiguo"
+        if _n_lc:
+            _resumen += f" · 👁️ {_n_lc} de lentes de contacto"
+        st.markdown(_resumen)
+        st.caption("Trabajos y fórmulas del registro en Excel, de lo más reciente a lo "
+                   "más antiguo. Solo consulta: no entran en el cuadre de caja.")
+
+        for r in legado_data:
+            fecha_fmt = "sin fecha"
+            if r.get("fecha"):
+                try:
+                    fecha_fmt = datetime.strptime(str(r["fecha"])[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+                except Exception:
+                    fecha_fmt = str(r["fecha"])[:10]
+
+            titulo = f"👁️ " if r.get("es_lente_contacto") else "📜 "
+            titulo += fecha_fmt
+            if r.get("numero_factura"):
+                titulo += f" · Fac. {formatear_numero_factura_display(r['numero_factura'])}"
+            elif r.get("numero_origen"):
+                titulo += f" · N° {r['numero_origen']} (del Excel)"
+            if r.get("tipo_lente"):
+                titulo += f" · {r['tipo_lente']}"
+            if r.get("revisar_fecha"):
+                titulo += " · ⚠️ fecha por confirmar"
+
+            with st.expander(titulo):
+                if r.get("formula"):
+                    st.markdown(f"**Fórmula:** `{r['formula']}`")
+                linea = []
+                if r.get("tipo_lente"):
+                    linea.append(f"**Lente:** {r['tipo_lente']}")
+                if r.get("laboratorio"):
+                    linea.append(f"**Laboratorio:** {r['laboratorio']}")
+                if r.get("ref_montura"):
+                    linea.append(f"**Montura:** {r['ref_montura']}")
+                if r.get("proveedor"):
+                    linea.append(f"**Proveedor:** {r['proveedor']}")
+                if r.get("estado"):
+                    linea.append(f"**Estado:** {r['estado']}")
+                if linea:
+                    st.markdown(" · ".join(linea))
+                if r.get("descripcion"):
+                    st.markdown(f"**Detalle:** {r['descripcion']}")
+                if r.get("nota"):
+                    st.caption(f"📝 {r['nota']}")
+
+                # Los importes del registro antiguo mezclan dos escalas
+                # (80 y 80000 para el mismo valor), así que se muestran
+                # tal cual vinieron y con el aviso puesto, en vez de
+                # darles un formato de moneda que los haría parecer
+                # verificados.
+                plata = []
+                # "Valor lente" y no "Lente" a secas: la línea de arriba ya
+                # usa "Lente:" para el TIPO de lente, y las dos juntas se
+                # leían como si "Lente: 350" fuera el nombre del lente.
+                for campo, etq in (("total", "Total"), ("abono", "Abono"),
+                                   ("saldo", "Saldo"), ("valor_lente", "Valor lente"),
+                                   ("valor_montura", "Valor montura")):
+                    if r.get(campo) is not None:
+                        try:
+                            plata.append(f"{etq}: {int(float(r[campo])):,}".replace(",", "."))
+                        except Exception:
+                            pass
+                if plata:
+                    st.caption(" · ".join(plata)
+                               + ("  ⚠️ importes sin verificar: el registro antiguo "
+                                  "anotaba unas veces en miles y otras en pesos"
+                                  if r.get("revisar_escala") else ""))
+
+                st.caption(f"Origen: {r.get('hoja','—')}"
+                           + (f", fila {r['fila_excel']} del Excel" if r.get("fila_excel") else ""))
+
+    if not hist_data and not ventas_data and not pac_hist and not legado_data:
         st.info("No hay historias ni ventas asociadas a este contacto todavía.")
 
 
