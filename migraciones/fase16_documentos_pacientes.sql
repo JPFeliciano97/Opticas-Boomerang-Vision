@@ -1,6 +1,14 @@
 -- =====================================================================
 -- Fase 16 -- Dos cédulas mal escritas que dejaban datos sueltos
 -- =====================================================================
+-- YA EJECUTADA. Comprobado al terminar:
+--   · fichas con espacios en la cédula ......... 0
+--   · MOISES (975) ... 1 ficha / 1 historia / 1 factura / 1 pago
+--   · LUIS JOSE (1031191263) ... 1 ficha / 1 factura
+--   · respaldo ................................. 7 filas
+-- Queda sin tocar, a la espera de decidir qué hacer con ella, la ficha
+-- cuyo documento es "JUAN DIEGO VILLAMIL".
+-- =====================================================================
 -- Encontrado al revisar los datos reales: 4 fichas de paciente con un
 -- documento que no es numérico. Se corrigen DOS, las que estaban
 -- rompiendo algo (autorizadas expresamente):
