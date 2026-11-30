@@ -7,6 +7,7 @@ import io
 import urllib.parse
 import re
 import unicodedata
+import html as _html
 import calendar
 import pandas as pd
 import altair as alt
@@ -1959,7 +1960,11 @@ def format_add(add_val):
     val_str = str(add_val).strip().upper()
     if val_str in ["0", "0.0", "0.00", "+0.00", "-0.00", "N/A", "NEUTRO"]: 
         return ""
-    return val_str
+    # El registro antiguo escribia la adicion como "+275" en vez de
+    # "+2.75", y asi salia impresa en la factura que se le entrega al
+    # paciente. Si no se puede leer con certeza se deja el texto tal cual.
+    leida, fiable = interpretar_adicion(val_str)
+    return leida if fiable else val_str
 
 def get_whatsapp_link(celular, mensaje):
     digits = clean_numeric_string(celular)
@@ -1989,8 +1994,16 @@ def build_rx_string(sph, cyl, axis):
     return f"{sph_str} {cyl_neg:.2f} x {int(axis)}°"
 
 def format_rx_ui(rx_str):
+    """Como se MUESTRA e IMPRIME una formula. Pasa por el interprete,
+    asi que una Rx del registro antiguo ("+150-050X105") sale en el
+    formato de hoy ("+1.50 -0.50 x 105°") tanto en pantalla como en el
+    PDF y en la factura impresa. Lo que no se puede leer con certeza
+    sale tal como se escribio."""
     if not rx_str or rx_str == "N/A": return "N/A"
     rx_str = str(rx_str).strip().upper()
+    _leida, _fiable = interpretar_rx(rx_str)
+    if _fiable and _leida:
+        return _leida
     if "0.00 X 0" in rx_str or "0.0 X 0" in rx_str:
         clean = rx_str.split("0.0")[0].strip()
         if clean: return clean
@@ -2687,6 +2700,248 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     
     pdf.set_font("helvetica", "I", 7); pdf.set_xy(10, 128)
     pdf.cell(195, 4, f"BOOMERANG VISION  --  {tipo_documento}", align="C", ln=1)
+
+# =====================================================================
+# Impresión directa desde el navegador
+# =====================================================================
+# Hasta ahora la única forma de imprimir era descargar el PDF y abrirlo
+# en Windows. Se probaron en un Chromium real las maneras de imprimir
+# desde dentro de Streamlit, y estas NO sirven:
+#
+#   iframe.contentWindow.print()   -> "Blocked a frame with origin
+#                                      'null' from accessing a
+#                                      cross-origin frame" (el PDF
+#                                      blob: es otro origen)
+#   window.open(blob) + print()    -> el mismo bloqueo
+#   window.print() dentro del
+#   componente de Streamlit        -> dispara, pero lo que imprime
+#                                     depende del navegador. En
+#                                     septiembre salía en Firefox y
+#                                     Opera y NO en Chrome, que es el
+#                                     que se usa a diario.
+#
+# Lo que SÍ funciona igual en Chrome, Brave, Firefox y Opera es no
+# imprimir desde el iframe: la factura se dibuja en la PÁGINA
+# PRINCIPAL y se manda la orden de imprimir a esa página.
+#
+#   · La hoja va en el documento principal (st.markdown), no dentro
+#     del componente.
+#   · Un bloque @media print tapa toda la aplicación (menú lateral,
+#     pestañas, botones) y deja en el papel solo la hoja. Medido con
+#     el motor de impresión de Chrome: sin esto, un Ctrl+P imprimía
+#     el menú completo y se comía la segunda copia.
+#   · Streamlit recorta su contenido con contenedores de scroll; en
+#     impresión hay que abrirlos (overflow/height) o solo sale la
+#     primera página.
+#   · El botón vive en un componente mínimo y llama a top.print(),
+#     que apunta a la página principal. Si el navegador no lo deja,
+#     Ctrl+P hace exactamente lo mismo, porque el CSS de impresión ya
+#     está puesto en la página.
+#
+# Por eso la factura se dibuja aquí otra vez en HTML en vez de
+# reutilizar el PDF. El PDF se mantiene para descargar: sigue siendo
+# el que se archiva y el que se manda por WhatsApp.
+
+
+
+def _e(v):
+    """Texto seguro para meter en el HTML."""
+    return _html.escape(str(v if v is not None else ""))
+
+
+def factura_html(paciente, historia, venta, tipo_documento,
+                 fecha_impresion=None, con_logo=True):
+    """Una copia de la factura, en media carta, igual que el PDF."""
+    fecha = (fecha_impresion or now_co()).strftime("%d/%m/%Y %H:%M")
+    av_od = str(venta.get("av_od") or historia.get("av_od") or AV_LEJOS_DEFECTO).upper()
+    av_oi = str(venta.get("av_oi") or historia.get("av_oi") or AV_LEJOS_DEFECTO).upper()
+    add_str = format_add(historia.get("adicion"))
+    add_txt = f" · ADD: {add_str}" if add_str else ""
+    alt_txt = f" · ALTURA: {venta['altura_focal']}" if venta.get("altura_focal") else ""
+    dp_od, dp_oi = parse_dp_individual(historia.get("dp"))
+    dp_comb = calcular_dp_combinada(dp_od, dp_oi)
+    dp_txt = f"DP: {dp_comb}" if dp_comb else f"DP: {historia.get('dp') or ''}"
+
+    filas_tot = ""
+    for concepto, valor in (("SUBTOTAL", venta.get("subtotal")),
+                            ("DESCUENTO", venta.get("descuento")),
+                            ("TOTAL", venta.get("total")),
+                            ("ABONO", venta.get("abono")),
+                            ("SALDO", venta.get("saldo"))):
+        fuerte = ' class="fuerte"' if concepto in ("TOTAL", "SALDO") else ""
+        filas_tot += (f'<tr><td class="cc">{concepto}</td>'
+                      f'<td class="cd"{fuerte}>$ {_e(format_currency_co(valor or 0))}</td></tr>')
+
+    return f"""
+<section class="fac">
+  <div class="enc">
+    <div class="emisor">
+      <b>Boomerang Vision MF</b><br>No Responsable de IVA<br>
+      NIT. 1022396649-1<br>C.C. UNISUR Local 1114<br>
+      TEL. 601-9045922<br>CEL: 3118831369
+    </div>
+    <div class="marca">BOOMERANG VISION</div>
+  </div>
+
+  <table class="t">
+    <tr><td class="et">FECHA</td><td class="fuerte" style="width:40%">{_e(fecha)}</td>
+        <td class="et" style="text-align:right">FACTURA</td>
+        <td class="fuerte" style="text-align:center">No. {_e(formatear_numero_factura_display(venta.get('numero_factura')))}</td></tr>
+  </table>
+  <table class="t">
+    <tr><td class="et">NOMBRE:</td><td class="fuerte" style="width:48%">{_e(venta.get('titular_nombre'))}</td>
+        <td class="et">TEL:</td><td>{_e(venta.get('titular_tel'))}</td></tr>
+    <tr><td class="et">DIRECCION:</td><td>{_e(paciente.get('direccion',''))}</td>
+        <td class="et">D.I:</td><td>{_e(venta.get('titular_doc'))}</td></tr>
+  </table>
+
+  <table class="t">
+    <tr class="cab"><th style="width:8%">COD.</th><th>DESCRIPCION</th>
+        <th style="width:8%">CANT.</th><th style="width:15%">V.UNIT.</th><th style="width:15%">TOTAL</th></tr>
+    <tr><td style="text-align:center">1</td><td>{_e(venta.get('descripcion'))}</td>
+        <td style="text-align:center">1</td>
+        <td style="text-align:right">$ {_e(format_currency_co(venta.get('subtotal') or 0))}</td>
+        <td style="text-align:right">$ {_e(format_currency_co(venta.get('subtotal') or 0))}</td></tr>
+    <tr><td>&nbsp;</td><td></td><td></td><td></td><td></td></tr>
+  </table>
+
+  <div class="dos">
+    <div class="izq">
+      <table class="t">
+        <tr><td class="fuerte" colspan="2">ENTREGA: {_e(formatear_entrega(venta.get('fecha_entrega')))}</td></tr>
+        <tr><td>RX FINAL: {_e(paciente.get('nombre_completo',''))}</td><td class="cab" style="width:32%">AV</td></tr>
+        <tr><td>OD: {_e(format_rx_ui(historia.get('rx_final_od','N/A')))}</td><td style="text-align:center">{_e(av_od)}</td></tr>
+        <tr><td>OI: {_e(format_rx_ui(historia.get('rx_final_oi','N/A')))}</td><td style="text-align:center">{_e(av_oi)}</td></tr>
+        <tr><td colspan="2">{_e(dp_txt + add_txt + alt_txt)}</td></tr>
+      </table>
+    </div>
+    <div class="der">
+      <table class="t">{filas_tot}</table>
+      <table class="t"><tr><td class="obs">OBS: {_e(venta.get('observaciones',''))}</td></tr></table>
+    </div>
+  </div>
+
+  <div class="aviso">DESPUES DE 30 DIAS NO RESPONDEMOS POR TRABAJOS</div>
+  <table class="t">
+    <tr><td class="et" style="width:14%;text-align:center">GARANTIA:</td>
+        <td class="gar">* Lentes oftálmicos aplica por defectos de fabricación por un mes.<br>
+            ** No hay garantía por manipulación indebida o limpieza con productos abrasivos.<br>
+            *** No se da garantía por fórmulas de otro sitio.</td></tr>
+  </table>
+  <div class="pie">BOOMERANG VISION &nbsp;--&nbsp; {_e(tipo_documento)}</div>
+</section>"""
+
+
+# Todo va acotado con '.bv-hoja' porque esto ya no vive aislado dentro
+# de un iframe: se inyecta en la página principal y un selector suelto
+# como 'table' o 'body' le cambiaría el aspecto a la aplicación entera.
+_CSS_FACTURA = """
+<style>
+  .bv-hoja, .bv-hoja * { box-sizing: border-box; }
+  .bv-hoja { background:#fff; color:#000; margin:10px 0; padding:6mm;
+             width:100%; max-width:216mm; border:1px solid #ddd;
+             font-family: Helvetica, Arial, sans-serif; }
+  .bv-hoja .fac { border:0; page-break-inside:avoid; padding-bottom:4mm; }
+  .bv-hoja .fac + .fac { margin-top:6mm; border-top:1px dashed #999; padding-top:4mm; }
+  .bv-hoja .enc { display:flex; justify-content:space-between; align-items:flex-start; }
+  .bv-hoja .emisor { font-size:8.5pt; line-height:1.35; }
+  .bv-hoja .marca { font-size:13pt; font-weight:700; letter-spacing:1px; color:#D50000; }
+  .bv-hoja table.t { width:100%; border-collapse:collapse; margin-top:2mm; }
+  .bv-hoja table.t td, .bv-hoja table.t th { border:0.4pt solid #000;
+                           padding:1.1mm 1.6mm; font-size:8.5pt;
+                           vertical-align:top; color:#000; background:none; }
+  .bv-hoja .et { font-size:8.5pt; white-space:nowrap; width:13%; }
+  .bv-hoja .fuerte { font-weight:700; }
+  .bv-hoja .cab, .bv-hoja table.t th { font-weight:700; text-align:center; }
+  .bv-hoja .dos { display:flex; gap:3mm; margin-top:2mm; }
+  .bv-hoja .izq { flex:1 1 58%; }
+  .bv-hoja .der { flex:1 1 42%; }
+  .bv-hoja .cc { text-align:center; }
+  .bv-hoja .cd { text-align:right; }
+  .bv-hoja .obs { font-size:7.5pt; height:9mm; }
+  .bv-hoja .gar { font-size:6.5pt; line-height:1.3; }
+  .bv-hoja .aviso { border:0.4pt solid #000; text-align:center; font-weight:700;
+           font-size:8.5pt; padding:1mm; margin-top:2mm; }
+  .bv-hoja .pie { text-align:center; font-style:italic; font-size:7pt; margin-top:2mm; }
+
+  @media print {
+    /* 1. Abrir los contenedores de Streamlit. Recortan con scroll y,
+          sin esto, el papel se queda en la primera página. */
+    html, body,
+    [data-testid="stAppViewContainer"], [data-testid="stMain"],
+    [data-testid="stMainBlockContainer"], [data-testid="stVerticalBlock"],
+    [data-testid="stVerticalBlockBorderWrapper"],
+    [data-testid="stElementContainer"], [data-testid="stExpander"],
+    [data-testid="stHorizontalBlock"], [data-testid="stColumn"],
+    .main, .block-container, section.main {
+      height:auto !important; max-height:none !important;
+      min-height:0 !important; overflow:visible !important;
+      position:static !important; transform:none !important;
+    }
+    /* 2. Nada de la aplicación va al papel. Se usa visibility y no
+          display para no recalcular el layout de media aplicación. */
+    body * { visibility:hidden !important; }
+    .bv-hoja, .bv-hoja * { visibility:visible !important; }
+    [data-testid="stSidebar"], [data-testid="stHeader"],
+    [data-testid="stToolbar"], [data-testid="stBottom"],
+    [data-testid="stStatusWidget"], [data-testid="stDecoration"],
+    iframe, .bv-no-print { display:none !important; }
+    /* 3. La hoja, sola, arriba a la izquierda del papel. */
+    .bv-hoja {
+      position:absolute !important; left:0 !important; top:0 !important;
+      width:100% !important; max-width:none !important;
+      margin:0 !important; padding:0 !important;
+      border:0 !important; background:#fff !important;
+    }
+    .bv-hoja .fac { page-break-inside:avoid; }
+    @page { size: letter; margin: 8mm; }
+  }
+</style>"""
+
+
+def panel_impresion(copias_html, alto=760, etiqueta="🖨️ Imprimir"):
+    """
+    Dibuja las copias en la PÁGINA PRINCIPAL (no dentro del iframe del
+    componente) y pone un botón que manda la orden de imprimir a esa
+    página. Ver la nota de arriba: imprimir desde dentro del componente
+    salía en Firefox y Opera pero no en Chrome, que es el de uso diario.
+
+    Como el CSS de impresión queda puesto en la propia página, Ctrl+P
+    imprime exactamente lo mismo que el botón. Son dos caminos
+    independientes al mismo resultado.
+    """
+    cuerpo = "".join(copias_html)
+    # El botón va ARRIBA: la hoja mide dos copias y, debajo, queda
+    # fuera de pantalla justo cuando hace falta.
+    boton = f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><style>
+ body {{ margin:0; font-family:Helvetica,Arial,sans-serif; }}
+ button {{ font:600 14px Helvetica,Arial,sans-serif; padding:8px 16px; cursor:pointer;
+          border:none; border-radius:6px; background:#D50000; color:#fff; }}
+ button:hover {{ background:#b00000; }}
+ .nota {{ font-size:12px; color:#555; margin-left:8px; }}
+</style></head><body>
+ <button id="btnImp" type="button">{_e(etiqueta)}</button>
+ <span class="nota" id="nota">Se abre el diálogo de impresión del navegador. No hace falta descargar nada.</span>
+ <script>
+   document.getElementById("btnImp").addEventListener("click", function () {{
+     try {{
+       var w = window.top || window.parent;
+       w.focus();
+       w.print();
+     }} catch (e) {{
+       document.getElementById("nota").textContent =
+         "Tu navegador no dejó abrir el diálogo desde aquí: pulsa Ctrl+P "
+         + "(⌘+P en Mac). Sale impresa solo la factura.";
+     }}
+   }});
+ </script></body></html>"""
+    components.html(boton, height=52)
+
+    # Sin saltos de línea: dentro de st.markdown una línea en blanco
+    # parte el HTML en párrafos y descuadra la hoja.
+    hoja = re.sub(r"\n\s*", " ", f'<div class="bv-hoja">{cuerpo}</div>')
+    st.markdown(_CSS_FACTURA + hoja, unsafe_allow_html=True)
+
 
 def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", logo_path="logo.png", fecha_impresion=None):
     pdf.rect(10, 10, 80, 18); pdf.set_font("helvetica", "B", 34); pdf.set_xy(10, 10)
@@ -3770,6 +4025,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                     file_name=f"Facturacion_{ultima['numero_factura']}.pdf",
                     mime="application/pdf", use_container_width=True,
                     key="dl_ultima_factura")
+                if ultima.get("copias_html"):
+                    st.caption("Las dos copias, listas para imprimir desde aquí. "
+                               "La orden de laboratorio va en el PDF de arriba.")
+                    panel_impresion(ultima["copias_html"])
             st.divider()
 
         search_doc = st.text_input("🔍 Buscar Cédula del Paciente:", key="search_opt").upper()
@@ -4244,6 +4503,14 @@ elif modulo == "🛍️ Óptica y Facturación":
                         # Se calcula antes del insert para poder persistir la
                         # fórmula usada en la venta (ya no vive solo en el PDF).
                         hist_factura = procesar_historia_factura(historia, tipo_gafas)
+                        # Si el guardado falla NO se puede seguir. Antes el
+                        # except solo pintaba un st.error y el código seguía
+                        # de largo: armaba el PDF, decía "Venta registrada"
+                        # y el st.rerun() de abajo borraba el error antes de
+                        # que nadie lo leyera. Resultado medido en una
+                        # prueba con la base caída: factura impresa y
+                        # entregada al cliente, y ni una fila en la base.
+                        venta_guardada = False
                         try:
                             supabase.table("ventas_facturacion").insert({
                                 "numero_factura": num_factura, "paciente_documento": paciente['documento'], "titular_nombre": titular_nombre,
@@ -4267,7 +4534,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "recargo_pct": recargo_pct if recargo_pct > 0 else None,
                                 "recargo_valor": recargo_valor,
                             }).execute()
-                            
+                            venta_guardada = True
+
                             if origen_montura == "Montura de Vitrina" and selected_frame_code:
                                 # El estuche se frenaba en nada: sin control de
                                 # cero, un estuche de más en la factura dejaba
@@ -4278,36 +4546,58 @@ elif modulo == "🛍️ Óptica y Facturación":
                                         factura=num_factura)
                                     if _aviso_mov:
                                         st.warning(f"📦 {_aviso_mov}")
-                        except Exception as e: st.error(f"Error técnico BD: {e}")
+                        except Exception as e:
+                            if venta_guardada:
+                                # La factura SÍ quedó guardada; lo que falló
+                                # fue el descuento de inventario. No se
+                                # frena la venta por eso, pero hay que
+                                # avisarlo para cuadrar el stock a mano.
+                                st.warning(f"📦 La factura quedó guardada, pero no se pudo "
+                                           f"descontar la montura del inventario: {e}")
+                            else:
+                                st.error(f"❌ **La factura NO se guardó.** No se generó ningún "
+                                         f"documento: no se puede entregar una factura impresa "
+                                         f"que no existe en la base. Revisa la conexión y vuelve "
+                                         f"a pulsar «Generar Factura y Órdenes» — los datos del "
+                                         f"formulario siguen aquí.\n\nDetalle técnico: {e}")
 
-                        pdf = FPDF(orientation="P", unit="mm", format="Letter")
-                        pdf.set_compression(True)
-                        pdf.add_page(); dibujar_media_carta(pdf, paciente, hist_factura, venta_data, "COPIA CLIENTE")
-                        pdf.add_page(); dibujar_media_carta(pdf, paciente, hist_factura, venta_data, "COPIA ÓPTICA / CAJA")
-                        
-                        if tipo_gafas == "Dos Pares":
-                            h_lejos = historia.copy(); h_lejos['adicion'] = ""
-                            pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, h_lejos, venta_data, "DOS PARES - LEJOS")
-                            h_cerca = historia.copy()
-                            h_cerca['rx_final_od'] = get_cerca_rx(historia.get('rx_final_od'), historia.get('adicion'))
-                            h_cerca['rx_final_oi'] = get_cerca_rx(historia.get('rx_final_oi'), historia.get('adicion')); h_cerca['adicion'] = ""
-                            pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, h_cerca, venta_data, "DOS PARES - CERCA")
-                        else:
-                            pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, hist_factura, venta_data, tipo_gafas.upper())
-                        
-                        pdf_bytes = bytes(pdf.output())
-                        st.session_state.global_toast = f"Venta registrada. Factura #{num_factura}"
-                        # Se guarda el PDF y se limpia TODO el formulario (volviendo
-                        # a la pantalla inicial de Nueva Venta) en vez de dejarlo
-                        # embebido en pantalla indefinidamente. La búsqueda de
-                        # cédula es la que controla si se muestra el resto del
-                        # formulario -- limpiarla oculta todo lo demás de una vez.
-                        st.session_state.ultima_venta_pdfs = {
-                            "numero_factura": num_factura, "pdf_bytes": pdf_bytes,
-                        }
-                        st.session_state.trigger_clear_venta_busqueda = True
-                        st.session_state.trigger_clear_factura = True
-                        st.rerun()
+                        if venta_guardada:
+                            pdf = FPDF(orientation="P", unit="mm", format="Letter")
+                            pdf.set_compression(True)
+                            pdf.add_page(); dibujar_media_carta(pdf, paciente, hist_factura, venta_data, "COPIA CLIENTE")
+                            pdf.add_page(); dibujar_media_carta(pdf, paciente, hist_factura, venta_data, "COPIA ÓPTICA / CAJA")
+
+                            if tipo_gafas == "Dos Pares":
+                                h_lejos = historia.copy(); h_lejos['adicion'] = ""
+                                pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, h_lejos, venta_data, "DOS PARES - LEJOS")
+                                h_cerca = historia.copy()
+                                h_cerca['rx_final_od'] = get_cerca_rx(historia.get('rx_final_od'), historia.get('adicion'))
+                                h_cerca['rx_final_oi'] = get_cerca_rx(historia.get('rx_final_oi'), historia.get('adicion')); h_cerca['adicion'] = ""
+                                pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, h_cerca, venta_data, "DOS PARES - CERCA")
+                            else:
+                                pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, hist_factura, venta_data, tipo_gafas.upper())
+
+                            pdf_bytes = bytes(pdf.output())
+                            st.session_state.global_toast = f"Venta registrada. Factura #{num_factura}"
+                            # Se guarda el PDF y se limpia TODO el formulario (volviendo
+                            # a la pantalla inicial de Nueva Venta) en vez de dejarlo
+                            # embebido en pantalla indefinidamente. La búsqueda de
+                            # cédula es la que controla si se muestra el resto del
+                            # formulario -- limpiarla oculta todo lo demás de una vez.
+                            # Las mismas dos copias, en HTML, para poder
+                            # imprimirlas desde el navegador sin descargar nada.
+                            # El PDF se conserva: es el que se archiva y el que
+                            # se manda por WhatsApp.
+                            st.session_state.ultima_venta_pdfs = {
+                                "numero_factura": num_factura, "pdf_bytes": pdf_bytes,
+                                "copias_html": [
+                                    factura_html(paciente, hist_factura, venta_data, "COPIA CLIENTE"),
+                                    factura_html(paciente, hist_factura, venta_data, "COPIA ÓPTICA / CAJA"),
+                                ],
+                            }
+                            st.session_state.trigger_clear_venta_busqueda = True
+                            st.session_state.trigger_clear_factura = True
+                            st.rerun()
 
                 if btn_generar_rx:
                     pdf_rx = FPDF(orientation="P", unit="mm", format="Letter")
@@ -4846,6 +5136,46 @@ elif modulo == "🛍️ Óptica y Facturación":
                     e_pac_doc = pe2.text_input("Documento del titular", value=(venta_e.get("titular_doc") or "")).upper()
                     e_pac_tel = st.text_input("Celular del titular", value=(venta_e.get("titular_tel") or "")).upper()
 
+                    # La Rx de una factura sale de un examen, y ese examen
+                    # es el del mismo día de la venta o uno anterior. Si se
+                    # corrige la fórmula aquí, lo normal es que también
+                    # estuviera mal en la historia: se ofrece arreglarla a
+                    # la vez, diciendo exactamente cuál se va a tocar.
+                    # Marcado por defecto, pero visible y desmarcable:
+                    # cambiar un dato clínico desde una pantalla de cobro
+                    # no debe pasar a escondidas.
+                    _doc_hc = (venta_e.get("paciente_documento")
+                               or venta_e.get("titular_doc") or "")
+                    _hc_destino = None
+                    if _doc_hc:
+                        try:
+                            _f_venta = str(venta_e.get("fecha_venta") or "")[:10]
+                            _tope_hc = (datetime.strptime(_f_venta, "%Y-%m-%d")
+                                        + timedelta(days=1)).strftime("%Y-%m-%d")
+                            _hc_destino = next(iter(
+                                supabase.table("historias_clinicas").select("*")
+                                .eq("paciente_documento", _doc_hc)
+                                .lt("fecha", _tope_hc)
+                                .order("fecha", desc=True).limit(1)
+                                .execute().data or []), None)
+                        except Exception:
+                            _hc_destino = None
+
+                    if _hc_destino:
+                        e_sync_hc = st.checkbox(
+                            "🩺 Aplicar también esta fórmula a la historia clínica del "
+                            + hora_co(_hc_destino.get("fecha"), "%d/%m/%Y"),
+                            value=True,
+                            key=f"sync_hc_{venta_e['numero_factura']}",
+                            help="Es la consulta del día de la venta o la más "
+                                 "reciente anterior. Solo se cambian los campos "
+                                 "de fórmula que de verdad sean distintos.")
+                    else:
+                        e_sync_hc = False
+                        st.caption("ℹ️ Este paciente no tiene una consulta de la fecha "
+                                   "de la venta ni anterior, así que la fórmula se "
+                                   "guarda solo en la factura.")
+
                     guardar_edicion = st.form_submit_button("💾 Guardar Cambios", type="primary", use_container_width=True)
 
                 if guardar_edicion:
@@ -4907,8 +5237,53 @@ elif modulo == "🛍️ Óptica y Facturación":
                                     }).eq("documento", doc_final).execute()
                                 except Exception:
                                     pass
+
+                            # La misma fórmula, a la consulta que la originó.
+                            # Solo se escriben los campos que de verdad
+                            # cambiaron: si alguien entra a corregir el
+                            # importe, la historia clínica no se toca.
+                            _msg_hc = ""
+                            if e_sync_hc and _hc_destino:
+                                _nuevos_hc = {
+                                    "rx_final_od": build_rx_string(e_esf_od, e_cil_od, e_eje_od),
+                                    "rx_final_oi": build_rx_string(e_esf_oi, e_cil_oi, e_eje_oi),
+                                    "adicion": f"{e_add:+.2f}" if e_add > 0.0 else "",
+                                    "dp": f"{e_dp_od}/{e_dp_oi}",
+                                }
+                                # Solo se propaga lo que se CAMBIÓ en la
+                                # factura. Comparar contra la historia en vez
+                                # de contra la factura anterior vaciaba datos:
+                                # una factura sin adición le borraba a la
+                                # historia su "+2.75", que nadie había tocado.
+                                _antes_fac = {
+                                    "rx_final_od": venta_e.get("rx_final_od") or "",
+                                    "rx_final_oi": venta_e.get("rx_final_oi") or "",
+                                    "adicion": venta_e.get("adicion") or "",
+                                    "dp": venta_e.get("dp") or "",
+                                }
+                                _cambios_hc = {
+                                    k: v for k, v in _nuevos_hc.items()
+                                    # cambió en la factura...
+                                    if str(_antes_fac.get(k) or "") != str(v or "")
+                                    # ...y la historia no lo tenía ya así
+                                    and str(_hc_destino.get(k) or "") != str(v or "")
+                                }
+                                if _cambios_hc:
+                                    try:
+                                        supabase.table("historias_clinicas").update({
+                                            **_cambios_hc, **sello_auditoria(),
+                                        }).eq("id_consulta", _hc_destino["id_consulta"]).execute()
+                                        _msg_hc = (" Historia clínica del "
+                                                   + hora_co(_hc_destino.get("fecha"), "%d/%m/%Y")
+                                                   + " actualizada ("
+                                                   + ", ".join(sorted(_cambios_hc)) + ").")
+                                    except Exception as _e_hc:
+                                        _msg_hc = (" ⚠️ La factura se guardó, pero la historia "
+                                                   f"clínica no se pudo actualizar: {_e_hc}")
+
                             st.session_state.global_toast = (
                                 f"Factura #{formatear_numero_factura_display(venta_e['numero_factura'])} actualizada."
+                                + _msg_hc
                                 + (f" {msg_doc}" if msg_doc else "")
                             )
                             st.session_state.editar_factura_sel = None
@@ -5092,6 +5467,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 use_container_width=True,
                                 key=f"dl_fac_{venta_r['numero_factura']}"
                             )
+                            st.session_state[f"reimp_html_{venta_r['numero_factura']}"] = [
+                                factura_html(paciente_r, hist_r, venta_r, "COPIA CLIENTE",
+                                             fecha_impresion=fecha_original),
+                                factura_html(paciente_r, hist_r, venta_r, "COPIA ÓPTICA / CAJA",
+                                             fecha_impresion=fecha_original),
+                            ]
                         except Exception as e:
                             st.error(f"Error generando factura: {e}")
 
@@ -5174,6 +5555,17 @@ elif modulo == "🛍️ Óptica y Facturación":
 
                 if not hist_r.get("rx_final_od") and not hist_r.get("rx_final_oi"):
                     st.warning("⚠️ No se encontró historia clínica con Rx para este paciente. La orden de laboratorio y prescripción irán sin datos de fórmula.")
+
+                # Imprimir sin descargar: las dos copias de la factura,
+                # con la fecha original de emisión.
+                _copias_reimp = st.session_state.get(
+                    f"reimp_html_{venta_r['numero_factura']}")
+                if _copias_reimp:
+                    st.divider()
+                    st.markdown("**🖨️ Imprimir la factura directamente**")
+                    st.caption("Sin descargar el PDF. Se abre el diálogo de impresión "
+                               "del navegador con las dos copias.")
+                    panel_impresion(_copias_reimp)
 
     with tab_hist_fact:
         st.markdown("#### 🔍 Buscar Historial de un Paciente")
