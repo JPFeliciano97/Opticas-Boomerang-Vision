@@ -613,6 +613,64 @@ def query_cached(tabla, filtros=None):
             q = q.eq(col, val)
     return q.execute().data or []
 
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _ventas_activas_cacheadas():
+    """Todas las ventas no anuladas, con 60 s de caché.
+
+    Streamlit vuelve a ejecutar el archivo entero en CADA interacción, y
+    esta tabla se releía completa cada vez: 6.420 filas son 7 viajes a
+    la base por cada clic dentro de Analítica. Con la caché, los clics
+    siguientes no tocan la red.
+
+    La caché se vacía en cada escritura (ver limpiar_cache_datos), así
+    que lo más viejo que se puede ver es una venta registrada por OTRA
+    persona en los últimos 60 segundos -- en una pantalla de informes,
+    eso no cambia ninguna decisión.
+    """
+    return traer_todas_las_filas(
+        "ventas_facturacion",
+        filtros_fn=lambda q: q.neq("estado", "ANULADA"),
+        orden_col="fecha_venta", orden_desc=True)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _gastos_cacheados():
+    """Todos los gastos, con 60 s de caché. Mismo motivo que arriba:
+    5.050 filas, 6 viajes a la base por clic."""
+    return traer_todas_las_filas("gastos_caja")
+
+
+@st.cache_data(ttl=45, show_spinner=False)
+def _max_numero_factura_real():
+    """El número de factura más alto que no viene de la migración.
+
+    Se recalculaba en cada interacción del formulario de Nueva Venta
+    --1.300 filas, dos viajes a la base por cada tecla--, solo para
+    sugerir el número siguiente. La sugerencia no necesita estar al
+    segundo: antes de guardar se comprueba en la base, en vivo, que el
+    número no exista, y si existe se bloquea el botón.
+    """
+    filas = traer_todas_las_filas(
+        "ventas_facturacion",
+        filtros_fn=lambda q: q.not_.like("numero_factura", "LEG-%"),
+        columnas="numero_factura")
+    return max((int(c["numero_factura"]) for c in filas
+                if str(c.get("numero_factura", "")).strip().isdigit()),
+               default=0)
+
+
+def limpiar_cache_datos():
+    """Vacía las cachés de lectura. Se llama después de cada escritura
+    para que el cambio se vea de inmediato y no haya que esperar a que
+    expire el minuto."""
+    for _f in (query_cached, _ventas_activas_cacheadas,
+               _gastos_cacheados, _max_numero_factura_real):
+        try:
+            _f.clear()
+        except Exception:
+            pass
+
 # =====================================================================
 # 3. SISTEMA DE AUTENTICACIÓN Y ROLES LOCALES (PERSISTENCIA DIARIA)
 # =====================================================================
@@ -2460,7 +2518,7 @@ def mover_inventario(codigo, delta, motivo, factura=None, permitir_negativo=Fals
     # montura recién vendida se seguiría ofreciendo durante un minuto --
     # y se podría vender dos veces.
     try:
-        query_cached.clear()
+        limpiar_cache_datos()
     except Exception:
         pass
     return True, nueva, aviso
@@ -3899,6 +3957,7 @@ if modulo == "👨‍⚕️ Consultorio":
 
                 st.session_state.global_toast = f"Historia de {nom_up} guardada."
                 st.session_state.trigger_clear_doc = True
+                limpiar_cache_datos()
                 st.rerun()
 
     with tab_hist:
@@ -3994,6 +4053,7 @@ if modulo == "👨‍⚕️ Consultorio":
                     }).eq("paciente_documento", doc_buscar_hist).eq("fecha", hist_e["fecha"]).execute()
                     st.session_state.global_toast = "Historia clínica actualizada."
                     st.session_state.editar_historia_sel = None
+                    limpiar_cache_datos()
                     st.rerun()
 
 # ------------------------------------------
@@ -4089,6 +4149,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                             }).execute()
                             st.success("¡Paciente guardado exitosamente!")
                             st.session_state.trigger_clear_paciente_rapido = True
+                            limpiar_cache_datos()
                             st.rerun()
             else:
                 paciente = res_paciente.data[0]
@@ -4136,16 +4197,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                     # completo (no solo los primeros 1000) para que el número
                     # sugerido siga siendo correcto cuando el negocio acumule
                     # más de 1000 facturas reales.
-                    candidatos_num = traer_todas_las_filas(
-                        "ventas_facturacion",
-                        filtros_fn=lambda q: q.not_.like("numero_factura", "LEG-%"),
-                        columnas="numero_factura",
-                    )
-                    numeros_reales = [int(c["numero_factura"]) for c in candidatos_num
-                                      if str(c.get("numero_factura", "")).strip().isdigit()]
                     BASE_FACTURACION = 5422  # última factura del sistema anterior a esta migración
-                    sugerido = max(numeros_reales, default=BASE_FACTURACION)
-                    sugerido = max(sugerido, BASE_FACTURACION) + 1
+                    sugerido = max(_max_numero_factura_real(), BASE_FACTURACION) + 1
                 except Exception:
                     sugerido = 5423
                 
@@ -4175,10 +4228,26 @@ elif modulo == "🛍️ Óptica y Facturación":
                 opc_rx = ["Fórmula del Sistema"] if historias_data else []
                 opc_rx.extend(["Fórmula Externa", "No aplica"])
                 origen_rx = st.pills("Selecciona la fuente de la Rx:", opc_rx, default=opc_rx[0])
-                
+
+                # st.pills se APAGA al volver a pulsar la opción ya
+                # marcada, y entonces devuelve None. Sin aviso, la venta
+                # se guardaba sin fórmula y sin dejar rastro de por qué:
+                # ya pasó con las facturas 5435, 5436 y 5477.
+                if origen_rx is None:
+                    st.warning("⚠️ Falta elegir de dónde sale la fórmula. Al volver a "
+                               "pulsar la opción que ya estaba marcada, se apaga. "
+                               "Vuelve a marcar una: si no, la factura y la orden de "
+                               "laboratorio saldrían sin Rx.")
+
                 historia = {}
                 if origen_rx == "Fórmula del Sistema" and historias_data:
                     historia = historias_data[0]
+                    if not (str(historia.get("rx_final_od") or "").strip()
+                            or str(historia.get("rx_final_oi") or "").strip()):
+                        st.warning("⚠️ La última historia clínica de este paciente no "
+                                   "tiene fórmula guardada. Tal como está, la factura y "
+                                   "la orden de laboratorio saldrían sin Rx. Usa "
+                                   "«Fórmula Externa» si la tienes en papel.")
                 elif origen_rx == "Fórmula Externa":
                     st.caption("Ingresa cada valor por separado -- se guardan estructurados "
                                "(no como texto libre), para que la receta y las órdenes de "
@@ -4472,7 +4541,11 @@ elif modulo == "🛍️ Óptica y Facturación":
                 
                 st.divider()
                 col_btn1, col_btn2 = st.columns([1, 1])
-                btn_generar_paquete = col_btn1.button("📄 Generar Factura y Órdenes", type="primary", use_container_width=True, disabled=factura_existe)
+                # Sin origen de Rx no se factura: ver el aviso de arriba.
+                btn_generar_paquete = col_btn1.button(
+                    "📄 Generar Factura y Órdenes", type="primary",
+                    use_container_width=True,
+                    disabled=factura_existe or origen_rx is None)
                 btn_generar_rx = col_btn2.button("👁️ Generar Receta Clínica", use_container_width=True)
                 
                 if btn_generar_paquete:
@@ -4876,6 +4949,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                         
                         st.session_state.global_toast = f"Pago registrado. Nuevo saldo: ${format_currency_co(nuevo_saldo)} | Estado: {nuevo_est_recaudo}"
                         st.session_state.trigger_clear_recaudo = True
+                        limpiar_cache_datos()
                         st.rerun()
             else:
                 st.warning("⚠️ No se encontraron facturas para ese número de factura o cédula.")
@@ -4948,6 +5022,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 st.session_state.global_toast = "Factura ANULADA exitosamente."
                             st.session_state.global_toast_icon = "🚨"
                             st.session_state.trigger_clear_anular = True
+                            limpiar_cache_datos()
                             st.rerun()
                     else:
                         st.info("Marca la casilla de confirmación para habilitar el botón de anulación.")
@@ -5035,6 +5110,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                     st.session_state.global_toast = f"Venta menor actualizada: {em_desc}"
                     st.session_state.editar_factura_sel = None
                     st.session_state.trigger_clear_editar = True
+                    limpiar_cache_datos()
                     st.rerun()
 
             else:
@@ -5288,6 +5364,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                             )
                             st.session_state.editar_factura_sel = None
                             st.session_state.trigger_clear_editar = True
+                            limpiar_cache_datos()
                             st.rerun()
 
     with tab_reimprimir:
@@ -5644,6 +5721,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
                     f"Base inicial registrada: ${format_currency_co(int(base_dia_nueva))} "
                     f"a las {momento.strftime('%H:%M')}"
                 )
+                limpiar_cache_datos()
                 st.rerun()
             except Exception:
                 st.error("No se pudo guardar la base inicial. Revisa la conexión "
@@ -5698,9 +5776,50 @@ elif modulo == "📊 Cuadre de Caja Físico":
                        f"por ${format_currency_co(total_men_dia)} -- no incluidos en este cuadre diario, "
                        f"ver pestaña 'Gastos Mensuales'.")
 
-        abono_efectivo = sum(v.get('abono', 0) for v in ventas if str(v.get('metodo_pago') or '').upper() == 'EFECTIVO')
-        abono_bancos = sum(v.get('abono', 0) for v in ventas if str(v.get('metodo_pago') or '').upper() != 'EFECTIVO')
-        
+        # La columna 'abono' NO se queda en lo que entró el día de la
+        # venta: cada recaudo posterior la sube, hasta igualar el total.
+        # Por eso, al reabrir el cuadre de un día pasado, las ventas de
+        # ese día arrastraban también la plata que entró días después --
+        # y esa misma plata ya se contaba otra vez en el día en que de
+        # verdad se recaudó. Medido sobre los datos reales: 81 recaudos
+        # por $18.137.000, repartidos en 55 días de venta; el día peor
+        # quedaba inflado en $1.210.000. Además 27 de esos recaudos
+        # ($6.640.000) cambiaron de efectivo a banco o al revés, así que
+        # también caían en la casilla equivocada.
+        #
+        # El abono inicial se reconstruye sin necesidad de migrar nada:
+        #     abono_inicial = abono - (todos los recaudos de esa factura)
+        # Comprobado contra la base: nunca da negativo ni supera el total.
+        _nums_dia = [v.get("numero_factura") for v in ventas if v.get("numero_factura")]
+        _recaudos_por_factura = {}
+        _fallo_recaudos = False
+        if _nums_dia:
+            try:
+                for _i in range(0, len(_nums_dia), 100):
+                    for _p in (supabase.table("pagos_saldos")
+                               .select("numero_factura,monto_pagado")
+                               .in_("numero_factura", _nums_dia[_i:_i + 100])
+                               .execute().data or []):
+                        _nf = _p.get("numero_factura")
+                        _recaudos_por_factura[_nf] = (
+                            _recaudos_por_factura.get(_nf, 0)
+                            + int(float(_p.get("monto_pagado") or 0)))
+            except Exception as _e_rec:
+                _fallo_recaudos = True
+                st.warning(f"⚠️ No se pudieron consultar los recaudos posteriores "
+                           f"({_e_rec}). Si alguna venta de este día tenía saldo y "
+                           f"ya se cobró, la cifra de abonos de abajo puede estar "
+                           f"de más. Vuelve a cargar la página.")
+
+        def _abono_inicial(v):
+            """Lo que entró el día de la venta: el abono de ese momento,
+            sin los recaudos posteriores (que se cuentan en su día)."""
+            return max(0, int(float(v.get('abono') or 0))
+                       - _recaudos_por_factura.get(v.get('numero_factura'), 0))
+
+        abono_efectivo = sum(_abono_inicial(v) for v in ventas if str(v.get('metodo_pago') or '').upper() == 'EFECTIVO')
+        abono_bancos = sum(_abono_inicial(v) for v in ventas if str(v.get('metodo_pago') or '').upper() != 'EFECTIVO')
+
         recaudo_efectivo = sum(r.get('monto_pagado', 0) for r in recaudos if str(r.get('metodo_pago') or '').upper() == 'EFECTIVO')
         recaudo_bancos = sum(r.get('monto_pagado', 0) for r in recaudos if str(r.get('metodo_pago') or '').upper() != 'EFECTIVO')
         
@@ -5724,13 +5843,17 @@ elif modulo == "📊 Cuadre de Caja Físico":
         hora_apertura = hora_base if fecha_consulta == now_co().date() else "--:--"
         movimientos = [{"Hora": hora_apertura, "Tipo": "BASE", "Detalle": "Apertura de Caja Inicial", "Monto": base_caja_inicial, "Método": "EFECTIVO"}]
         for v in ventas:
-            if v.get('abono', 0) > 0:
+            # Mismo criterio que el resumen de arriba: lo que entró ese
+            # día, no el abono acumulado a día de hoy. Si no, la lista de
+            # movimientos no sumaba lo que decía el total.
+            _mto_venta = _abono_inicial(v)
+            if _mto_venta > 0:
                 # Las ventas menores (cordones, líquidos, etc.) no tienen un
                 # titular real -- mostrar la descripción del producto es más
                 # útil que "Fac #MEN-... - VENTA MENOR".
                 es_venta_menor = str(v.get('numero_factura', '')).startswith('MEN-')
                 detalle_venta = v.get('descripcion', '') if es_venta_menor else f"Fac #{formatear_numero_factura_display(v['numero_factura'])} - {v['titular_nombre']}"
-                movimientos.append({"Hora": hora_co(v['fecha_venta']), "Tipo": "VENTA", "Detalle": detalle_venta, "Monto": v['abono'], "Método": v['metodo_pago']})
+                movimientos.append({"Hora": hora_co(v['fecha_venta']), "Tipo": "VENTA", "Detalle": detalle_venta, "Monto": _mto_venta, "Método": v['metodo_pago']})
         for r in recaudos:
             movimientos.append({"Hora": hora_co(r['fecha_pago']), "Tipo": "RECAUDO", "Detalle": f"Saldo Fac #{formatear_numero_factura_display(r['numero_factura'])}", "Monto": r['monto_pagado'], "Método": r['metodo_pago']})
         for g in gastos:
@@ -5848,6 +5971,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
                 supabase.table("gastos_caja").insert(fila_gasto).execute()
                 st.session_state.global_toast = "Gasto registrado correctamente."
                 st.session_state.trigger_clear_gastos = True
+                limpiar_cache_datos()
                 st.rerun()
 
         st.divider()
@@ -5897,6 +6021,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
                         if gc3.button("➡️ Pasar a Mensual", key=f"a_mensual_{idx}", use_container_width=True):
                             _actualizar_gasto(g, {"tipo_gasto": "MENSUAL"})
                             st.session_state.global_toast = f"'{g.get('descripcion','')}' ahora es un gasto mensual."
+                            limpiar_cache_datos()
                             st.rerun()
                     else:
                         if gc3.button("⬅️ Pasar a Diario", key=f"a_diario_{idx}", use_container_width=True):
@@ -6268,7 +6393,7 @@ elif modulo == "📦 Inventario":
                                 "talla": ep_talla or None})
                         supabase.table("inventario").update(
                             _cambios_prod).eq("codigo", codigo).execute()
-                        query_cached.clear()
+                        limpiar_cache_datos()
                         st.session_state.global_toast = f"Producto '{codigo}' actualizado."
                         st.rerun()
 
@@ -6283,7 +6408,7 @@ elif modulo == "📦 Inventario":
                         supabase.table("inventario").update({
                             "estado": "ACTIVO", **sello_auditoria(),
                         }).eq("codigo", codigo).execute()
-                        query_cached.clear()
+                        limpiar_cache_datos()
                         st.session_state.global_toast = "Producto reactivado."
                         st.rerun()
                 else:
@@ -6301,7 +6426,7 @@ elif modulo == "📦 Inventario":
                             supabase.table("inventario").update({
                                 "estado": "DESCONTINUADO", **sello_auditoria(),
                             }).eq("codigo", codigo).execute()
-                            query_cached.clear()
+                            limpiar_cache_datos()
                             st.session_state.global_toast = "Producto descontinuado."
                             st.rerun()
 
@@ -6681,6 +6806,7 @@ elif modulo == "📦 Inventario":
                                 st.session_state.global_toast = f"{inv_cant} montura(s) registrada(s) correctamente."
                                 st.session_state.ultima_cant_monturas = int(inv_cant)
                                 st.session_state.trigger_clear_montura = True
+                                limpiar_cache_datos()
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"Error al guardar en base de datos: {e}")
@@ -6734,6 +6860,7 @@ elif modulo == "📦 Inventario":
                                                   "Ingreso de producto nuevo")
                                 st.session_state.global_toast = f"Producto '{inv_codigo}' registrado."
                                 st.session_state.trigger_clear_producto = True
+                                limpiar_cache_datos()
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"Error: {e}")
@@ -6831,6 +6958,7 @@ elif modulo == "🔬 Control de Trabajos":
                     supabase.table("laboratorios").insert({"nombre": nuevo_lab}).execute()
                     st.session_state.global_toast = "Laboratorio añadido correctamente."
                     st.session_state.trigger_clear_laboratorio = True
+                    limpiar_cache_datos()
                     st.rerun()
                 except Exception as e:
                     st.error("⚠️ Es posible que este laboratorio ya exista o falte crear la tabla en Supabase.")
@@ -7026,6 +7154,7 @@ elif modulo == "🔬 Control de Trabajos":
                                     **sello_auditoria(),
                                 }).eq("numero_factura", fac_id).execute()
                                 st.session_state.global_toast = f"Trabajo actualizado a: {nuevo_est}"
+                                limpiar_cache_datos()
                                 st.rerun()
 
                         # Botón WhatsApp — aparece solo cuando el estado es "Recibido en Óptica"
@@ -7363,6 +7492,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                             f"{str(f.get('laboratorio') or '').upper()}. "
                                             + ("Factura saldada." if _resta < 0.5 else
                                                f"Queda ${format_currency_co(_resta)}."))
+                                        limpiar_cache_datos()
                                         st.rerun()
 
         # -------------------------------------------------------------
@@ -7447,6 +7577,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                         f"Factura de {_lab_final} por "
                         f"${format_currency_co(_total_f)} registrada.")
                     st.session_state.trigger_clear_factura_lab = True
+                    limpiar_cache_datos()
                     st.rerun()
 
         # -------------------------------------------------------------
@@ -7574,6 +7705,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     f"Abono corregido a ${format_currency_co(_nuevo_monto)}."
                                     + (" El gasto se ajustó igual." if _con_gasto else
                                        " Ojo: no tenía gasto enlazado que ajustar."))
+                                limpiar_cache_datos()
                                 st.rerun()
 
                         if not _pg_anulado and _hay_estado_pago:
@@ -7594,6 +7726,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                         f"{str(_fac_pg.get('laboratorio') or '').upper()} vuelve a subir."
                                         + ("" if _con_gasto else
                                            " Ojo: no tenía gasto enlazado que anular."))
+                                    limpiar_cache_datos()
                                     st.rerun()
                         elif _pg_anulado and _hay_estado_pago:
                             if bc2.button("♻️ Reactivar el abono", use_container_width=True,
@@ -7603,6 +7736,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                 }).eq("id_pago", _pg_id).execute()
                                 _mover_gasto_del_pago(_pg, {"estado": "ACTIVO"})
                                 st.session_state.global_toast = "Abono reactivado."
+                                limpiar_cache_datos()
                                 st.rerun()
 
             st.divider()
@@ -7735,6 +7869,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                             st.session_state.global_toast = (
                                 f"Factura de {_lab_f} actualizada.")
                             st.session_state.trigger_clear_editar_fac_lab = _fid
+                            limpiar_cache_datos()
                             st.rerun()
 
                     st.divider()
@@ -7747,6 +7882,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                             }).eq("id_factura_lab", _fid).execute()
                             st.session_state.global_toast = "Factura reactivada."
                             st.session_state.trigger_clear_editar_fac_lab = _fid
+                            limpiar_cache_datos()
                             st.rerun()
                     elif _ab_f > 0.5:
                         st.caption("🚫 Esta factura no se puede anular: ya tiene "
@@ -7770,6 +7906,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                 }).eq("id_factura_lab", _fid).execute()
                                 st.session_state.global_toast = "Factura anulada."
                                 st.session_state.trigger_clear_editar_fac_lab = _fid
+                                limpiar_cache_datos()
                                 st.rerun()
 
                     if _f.get("modificado_por"):
@@ -8122,10 +8259,7 @@ elif modulo == "📈 Analítica y Estadísticas":
     styled_header("Dashboard Analítico y Respaldo General", "📈")
     
     with st.spinner("Cargando datos de ventas..."):
-        ventas_db = traer_todas_las_filas(
-            "ventas_facturacion",
-            filtros_fn=lambda q: q.neq("estado", "ANULADA"),
-            orden_col="fecha_venta", orden_desc=True)
+        ventas_db = _ventas_activas_cacheadas()
     hoy_an = now_co()
     mes_actual = hoy_an.strftime("%Y-%m")
     # Se compara el mes en hora Colombia real (no el string crudo que
@@ -8137,7 +8271,7 @@ elif modulo == "📈 Analítica y Estadísticas":
     recaudado_mes = sum(int(v.get("abono",0)) for v in ventas_mes)
     pendiente_mes = total_mes - recaudado_mes
     
-    gastos_db = gastos_vigentes(traer_todas_las_filas("gastos_caja"))
+    gastos_db = gastos_vigentes(_gastos_cacheados())
     # Las filas marcadas como 'NO ES UN GASTO' se quedan en la base pero
     # no entran en ningún análisis: no son dinero que salió. Se filtran
     # aquí, en el origen, y no en cada suma -- olvidarlo en una sola de
