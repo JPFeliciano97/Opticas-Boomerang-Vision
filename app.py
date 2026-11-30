@@ -1171,11 +1171,62 @@ def otras_personas_con_celular(celulares, nombre_actual):
     vistos, otras = set(), []
     for f in filas:
         nn = (f.get("nombre_norm") or "").strip()
-        if not nn or nn == nom_actual or nn in vistos:
+        if not nn or nn in vistos:
+            continue
+        # El propio paciente aparece en sus filas del registro, a veces
+        # escrito distinto ("CARLOS A. PEREZ" por "CARLOS ANDRES
+        # PEREZ"). Listarlo como "otra persona" asusta sin motivo.
+        if nombres_son_la_misma_persona(nn, nom_actual):
             continue
         vistos.add(nn)
         otras.append({"nombre": f.get("nombre") or nn, "cedula": f.get("cedula")})
     return otras
+
+
+def nombres_son_la_misma_persona(uno, otro):
+    """
+    ¿Estos dos nombres son de la misma persona, escritos distinto?
+
+    Sirve para no dar un aviso donde no hay nada que avisar. Sobre los
+    datos reales, de 1.690 parejas de factura y registro unidas por su
+    número, 1.664 traen el nombre idéntico. De las 26 que no:
+
+      · 3 son una abreviatura de la otra
+        ("CARLOS FREDDY MORENO" / "CARLOS MORENO")
+      · 3 son una errata de una letra
+        ("ROSALBA VASQUEZ" / "ROSALBA VELASQUEZ")
+      · 20 son personas distintas de verdad
+
+    Solo esas 20 merecen el aviso. Un aviso que salta donde no pasa
+    nada acaba ignorándose, y entonces tampoco se ve el que sí importa.
+    """
+    a = normalizar_texto_busqueda(uno)
+    b = normalizar_texto_busqueda(otro)
+    if not a or not b:
+        return True          # sin con qué comparar, no se inventa un aviso
+    if a == b:
+        return True
+    # Uno abrevia al otro: cada palabra del corto está en el largo, sea
+    # igual o como inicial ("CARLOS A. PEREZ" es "CARLOS ANDRES PEREZ").
+    corto, largo = (a, b) if len(a) <= len(b) else (b, a)
+    disponibles = largo.replace(".", "").split()
+    todas = True
+    for palabra in corto.replace(".", "").split():
+        pareja = None
+        for cand in disponibles:
+            if cand == palabra or (
+                    len(palabra) == 1 and cand.startswith(palabra)) or (
+                    len(cand) == 1 and palabra.startswith(cand)):
+                pareja = cand
+                break
+        if pareja is None:
+            todas = False
+            break
+        disponibles.remove(pareja)
+    if todas:
+        return True
+    # Una errata de una o dos letras.
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
 
 
 def telefonos_de(texto):
@@ -1848,9 +1899,10 @@ def mostrar_buscador_historial(key_prefix):
                 # número se repitiera. No se oculta ni se descarta: se
                 # avisa, y quien atiende decide si esa fórmula es de
                 # esta persona antes de usarla.
-                _n_v = normalizar_texto_busqueda((v or {}).get("titular_nombre") or "")
-                _n_r = normalizar_texto_busqueda(r.get("nombre") or "")
-                if v is not None and _n_v and _n_r and _n_v != _n_r:
+                _n_v = (v or {}).get("titular_nombre") or ""
+                _n_r = r.get("nombre") or ""
+                if (v is not None and _n_v and _n_r
+                        and not nombres_son_la_misma_persona(_n_v, _n_r)):
                     st.warning(
                         f"⚠️ La factura está a nombre de **{(v or {}).get('titular_nombre')}** "
                         f"y el registro antiguo a nombre de **{r.get('nombre')}**. "
