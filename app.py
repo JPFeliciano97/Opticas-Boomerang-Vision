@@ -660,6 +660,53 @@ def _max_numero_factura_real():
                default=0)
 
 
+def tiene_formula(historia):
+    """¿Esta historia clínica trae una fórmula de verdad?
+
+    No basta con mirar si el campo está vacío: cuando se factura con
+    "No aplica", la fórmula se guarda como el TEXTO "N/A", que no está
+    vacío y pasaba por fórmula buena.
+    """
+    for campo in ("rx_final_od", "rx_final_oi"):
+        valor = str((historia or {}).get(campo) or "").strip().upper()
+        if valor and valor not in ("N/A", "NA", "-", "NINGUNA", "SIN RX"):
+            return True
+    return False
+
+
+def recaudos_por_factura(numeros):
+    """Cuánto se ha cobrado DESPUÉS de la venta, factura por factura.
+
+    Hace falta porque la columna 'abono' no se queda en lo que entró el
+    día de la venta: cada recaudo posterior la sube, hasta igualar el
+    total. Para saber qué entró en una fecha concreta hay que descontar
+    esos recaudos, que ya se cuentan en su propio día.
+
+    Devuelve {numero_factura: total recaudado}. Si la consulta falla
+    devuelve (None), y quien llama debe avisar en pantalla en vez de dar
+    una cifra de más por buena.
+    """
+    numeros = [n for n in (numeros or []) if n]
+    if not numeros:
+        return {}
+    acumulado = {}
+    for i in range(0, len(numeros), 100):
+        for p in (supabase.table("pagos_saldos")
+                  .select("numero_factura,monto_pagado")
+                  .in_("numero_factura", numeros[i:i + 100])
+                  .execute().data or []):
+            nf = p.get("numero_factura")
+            acumulado[nf] = acumulado.get(nf, 0) + int(float(p.get("monto_pagado") or 0))
+    return acumulado
+
+
+def abono_inicial(venta, recaudos):
+    """Lo que entró el día de la venta: el abono de ese momento, sin los
+    recaudos posteriores."""
+    return max(0, int(float(venta.get("abono") or 0))
+               - (recaudos or {}).get(venta.get("numero_factura"), 0))
+
+
 def limpiar_cache_datos():
     """Vacía las cachés de lectura. Se llama después de cada escritura
     para que el cambio se vea de inmediato y no haya que esperar a que
@@ -4242,8 +4289,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                 historia = {}
                 if origen_rx == "Fórmula del Sistema" and historias_data:
                     historia = historias_data[0]
-                    if not (str(historia.get("rx_final_od") or "").strip()
-                            or str(historia.get("rx_final_oi") or "").strip()):
+                    if not tiene_formula(historia):
                         st.warning("⚠️ La última historia clínica de este paciente no "
                                    "tiene fórmula guardada. Tal como está, la factura y "
                                    "la orden de laboratorio saldrían sin Rx. Usa "
@@ -4540,6 +4586,29 @@ elif modulo == "🛍️ Óptica y Facturación":
                                     "av_od": av_od, "av_oi": av_oi, "av_cerca_od": av_cerca_od, "av_cerca_oi": av_cerca_oi}
                 
                 st.divider()
+
+                # Lentes formulados facturados sin fórmula: la orden de
+                # laboratorio sale en blanco y toca llamar a preguntar.
+                # Pasó con las facturas 5462, 5507, 5526 y 5538, todas
+                # con "No aplica" marcado y "LENTES ..." en la
+                # descripción. Se avisa pero NO se bloquea: hay trabajos
+                # legítimos sin fórmula (traspasos, monturas sueltas,
+                # soldaduras), y el aviso es para que se vea, no para
+                # frenar la caja.
+                _desc_mayus = str(desc_producto or "").upper()
+                _menciona_lentes = any(p in _desc_mayus for p in
+                                       ("LENTE", "PROGRESIV", "BIFOCAL", "MONOFOCAL"))
+                # "No aplica" no deja la fórmula vacía: la deja en el
+                # texto "N/A". Comprobar solo que no esté vacía daba esa
+                # cadena por fórmula buena.
+                if _menciona_lentes and not tiene_formula(historia) \
+                        and "TRASPASO" not in _desc_mayus:
+                    st.error("⚠️ La descripción habla de lentes, pero esta factura no "
+                             "lleva fórmula: la orden de laboratorio saldría en blanco. "
+                             "Revisa el **Origen de los Lentes** de arriba. Si de verdad "
+                             "no necesita fórmula (un traspaso, una montura suelta), "
+                             "puedes seguir igual.")
+
                 col_btn1, col_btn2 = st.columns([1, 1])
                 # Sin origen de Rx no se factura: ver el aviso de arriba.
                 btn_generar_paquete = col_btn1.button(
@@ -5790,32 +5859,18 @@ elif modulo == "📊 Cuadre de Caja Físico":
         # El abono inicial se reconstruye sin necesidad de migrar nada:
         #     abono_inicial = abono - (todos los recaudos de esa factura)
         # Comprobado contra la base: nunca da negativo ni supera el total.
-        _nums_dia = [v.get("numero_factura") for v in ventas if v.get("numero_factura")]
-        _recaudos_por_factura = {}
-        _fallo_recaudos = False
-        if _nums_dia:
-            try:
-                for _i in range(0, len(_nums_dia), 100):
-                    for _p in (supabase.table("pagos_saldos")
-                               .select("numero_factura,monto_pagado")
-                               .in_("numero_factura", _nums_dia[_i:_i + 100])
-                               .execute().data or []):
-                        _nf = _p.get("numero_factura")
-                        _recaudos_por_factura[_nf] = (
-                            _recaudos_por_factura.get(_nf, 0)
-                            + int(float(_p.get("monto_pagado") or 0)))
-            except Exception as _e_rec:
-                _fallo_recaudos = True
-                st.warning(f"⚠️ No se pudieron consultar los recaudos posteriores "
-                           f"({_e_rec}). Si alguna venta de este día tenía saldo y "
-                           f"ya se cobró, la cifra de abonos de abajo puede estar "
-                           f"de más. Vuelve a cargar la página.")
+        try:
+            _recaudos_dia = recaudos_por_factura(
+                [v.get("numero_factura") for v in ventas])
+        except Exception as _e_rec:
+            _recaudos_dia = {}
+            st.warning(f"⚠️ No se pudieron consultar los recaudos posteriores "
+                       f"({_e_rec}). Si alguna venta de este día tenía saldo y "
+                       f"ya se cobró, la cifra de abonos de abajo puede estar "
+                       f"de más. Vuelve a cargar la página.")
 
         def _abono_inicial(v):
-            """Lo que entró el día de la venta: el abono de ese momento,
-            sin los recaudos posteriores (que se cuentan en su día)."""
-            return max(0, int(float(v.get('abono') or 0))
-                       - _recaudos_por_factura.get(v.get('numero_factura'), 0))
+            return abono_inicial(v, _recaudos_dia)
 
         abono_efectivo = sum(_abono_inicial(v) for v in ventas if str(v.get('metodo_pago') or '').upper() == 'EFECTIVO')
         abono_bancos = sum(_abono_inicial(v) for v in ventas if str(v.get('metodo_pago') or '').upper() != 'EFECTIVO')
@@ -6071,7 +6126,36 @@ elif modulo == "📊 Cuadre de Caja Físico":
             .eq("tipo_gasto", "DIARIO") \
             .gte("fecha_gasto", inicio_mes).lte("fecha_gasto", fin_mes).execute().data or [])
 
-        total_ingresos_mes = sum(v.get("total", 0) for v in ventas_mes_gm)
+        # "Ingresos del Mes" sumaba v["total"]: lo FACTURADO, incluida la
+        # plata que todavía no se ha cobrado. Y abajo se le restaban
+        # gastos realmente pagados, así que el Balance Neto comparaba lo
+        # vendido contra lo gastado -- dos cosas distintas. Un mes con
+        # mucha venta a crédito salía en verde sin que hubiera entrado
+        # esa plata.
+        #
+        # Ahora cuenta lo que de verdad entró dentro del mes:
+        #   · el abono inicial de las ventas del mes, y
+        #   · los saldos cobrados dentro del mes, sean de la venta que
+        #     sean, incluidas ventas de meses anteriores.
+        total_facturado_mes = sum(v.get("total", 0) for v in ventas_mes_gm)
+        _fallo_ingresos = False
+        try:
+            _rec_mes = recaudos_por_factura(
+                [v.get("numero_factura") for v in ventas_mes_gm])
+            total_abonos_mes = sum(abono_inicial(v, _rec_mes) for v in ventas_mes_gm)
+            total_recaudos_mes = sum(
+                int(float(p.get("monto_pagado") or 0))
+                for p in (supabase.table("pagos_saldos").select("monto_pagado")
+                          .gte("fecha_pago", inicio_mes).lte("fecha_pago", fin_mes)
+                          .execute().data or []))
+            total_ingresos_mes = total_abonos_mes + total_recaudos_mes
+        except Exception as _e_ing:
+            _fallo_ingresos = True
+            total_ingresos_mes = 0
+            st.error(f"⚠️ No se pudieron consultar los recaudos del mes ({_e_ing}), "
+                     f"así que no se puede calcular lo que entró en caja. Vuelve a "
+                     f"cargar la página antes de fiarte del balance.")
+
         total_gastos_mensuales = sum(g.get("monto", 0) for g in gastos_mes)
         total_gastos_diarios_mes = sum(g.get("monto", 0) for g in gastos_diarios_mes)
         balance_neto = total_ingresos_mes - total_gastos_mensuales - total_gastos_diarios_mes
@@ -6081,6 +6165,16 @@ elif modulo == "📊 Cuadre de Caja Físico":
         bm2.metric("📅 Gastos Mensuales", f"${format_currency_co(total_gastos_mensuales)}")
         bm3.metric("🗓️ Gastos Diarios (suma del mes)", f"${format_currency_co(total_gastos_diarios_mes)}")
         bm4.metric("✅ Balance Neto del Mes", f"${format_currency_co(balance_neto)}")
+        if not _fallo_ingresos:
+            _pend_mes = total_facturado_mes - total_abonos_mes
+            st.caption(
+                f"«Ingresos» es la plata que **entró en caja** este mes: "
+                f"${format_currency_co(total_abonos_mes)} de abonos de las ventas del mes "
+                f"+ ${format_currency_co(total_recaudos_mes)} de saldos cobrados dentro del mes "
+                f"(de cualquier venta, también de meses anteriores). "
+                f"Facturado en el mes: **${format_currency_co(total_facturado_mes)}**"
+                + (f", de los cuales quedan **${format_currency_co(_pend_mes)}** por cobrar."
+                   if _pend_mes > 0 else "."))
 
         st.divider()
         if gastos_mes:
