@@ -2048,6 +2048,47 @@ def gastos_vigentes(filas):
     return [g for g in filas
             if str(g.get("estado") or "ACTIVO").upper() != "ANULADO"]
 
+
+# Cuánto tiempo atrás se busca un gasto idéntico antes de dar por bueno
+# uno nuevo. Cinco minutos cubre el doble clic y el "no pasó nada, le
+# vuelvo a dar", sin estorbar a las dos nóminas de un mismo día, que se
+# registran con horas de diferencia.
+MINUTOS_GASTO_REPETIDO = 5
+
+
+def gasto_igual_reciente(descripcion, monto, minutos=MINUTOS_GASTO_REPETIDO):
+    """El gasto idéntico que ya se registró hace un momento, o None.
+
+    El doble clic en «Guardar» creaba dos filas iguales. Pasó de verdad:
+    al revisar la base aparecieron 31 grupos de gastos repetidos, y los
+    del sistema nuevo que estaban en el MISMO MINUTO eran justo esto.
+
+    Limpiar el formulario después de guardar no bastaba: los dos clics
+    llegan antes de que la pantalla se recargue, así que la comprobación
+    tiene que hacerse contra la base, que es la que ya tiene la primera
+    fila cuando llega el segundo clic.
+
+    Devuelve None si la consulta falla: ante la duda se deja guardar,
+    porque frenar un gasto bueno es peor que admitir uno repetido, y el
+    repetido se puede anular después.
+    """
+    try:
+        desde = (now_co() - timedelta(minutes=minutos)).isoformat()
+        filas = (supabase.table("gastos_caja")
+                 .select("descripcion,monto,fecha_gasto,estado")
+                 .gte("fecha_gasto", desde).execute().data or [])
+    except Exception:
+        return None
+    objetivo = str(descripcion or "").strip().upper()
+    for f in gastos_vigentes(filas):
+        try:
+            mismo_monto = int(float(f.get("monto") or 0)) == int(float(monto))
+        except (TypeError, ValueError):
+            mismo_monto = False
+        if mismo_monto and str(f.get("descripcion") or "").strip().upper() == objetivo:
+            return f
+    return None
+
 # Las dos horas a las que se entrega casi siempre.
 HORAS_ENTREGA = ["10:00", "17:30"]
 
@@ -6243,6 +6284,21 @@ elif modulo == "📊 Cuadre de Caja Físico":
         if _aviso_desc:
             st.info(f"✏️ {_aviso_desc}")
 
+        def _guardar_gasto():
+            fila_gasto = {
+                "descripcion": desc_gasto, "monto": monto_gasto, "metodo_pago": metodo_gasto,
+                "fecha_gasto": now_co().isoformat(),
+                "tipo_gasto": "MENSUAL" if es_mensual else "DIARIO",
+            }
+            if hay_categoria:
+                fila_gasto["categoria_gasto"] = categoria_gasto
+            supabase.table("gastos_caja").insert(fila_gasto).execute()
+            st.session_state.pop("gasto_repetido", None)
+            st.session_state.global_toast = "Gasto registrado correctamente."
+            st.session_state.trigger_clear_gastos = True
+            limpiar_cache_datos()
+            st.rerun()
+
         if st.button("💾 Guardar Gasto de Caja", type="primary"):
             if not desc_gasto or monto_gasto <= 0:
                 st.warning("⚠️ Ingresa una descripción y valor válidos.")
@@ -6253,18 +6309,34 @@ elif modulo == "📊 Cuadre de Caja Físico":
                 st.error(f"Marca la casilla de confirmación para registrar "
                          f"${format_currency_co(monto_gasto)}.")
             else:
-                fila_gasto = {
-                    "descripcion": desc_gasto, "monto": monto_gasto, "metodo_pago": metodo_gasto,
-                    "fecha_gasto": now_co().isoformat(),
-                    "tipo_gasto": "MENSUAL" if es_mensual else "DIARIO",
-                }
-                if hay_categoria:
-                    fila_gasto["categoria_gasto"] = categoria_gasto
-                supabase.table("gastos_caja").insert(fila_gasto).execute()
-                st.session_state.global_toast = "Gasto registrado correctamente."
+                # Freno al doble clic: si ya hay un gasto idéntico de hace
+                # un momento, no se guarda a ciegas. Se pregunta, porque
+                # dos gastos iguales el mismo día existen de verdad.
+                _ya = gasto_igual_reciente(desc_gasto, monto_gasto)
+                if _ya:
+                    st.session_state.gasto_repetido = {
+                        "hora": hora_co(_ya.get("fecha_gasto"), "%H:%M"),
+                        "desc": desc_gasto, "monto": monto_gasto}
+                    st.rerun()
+                _guardar_gasto()
+
+        _rep = st.session_state.get("gasto_repetido")
+        if _rep:
+            st.error(
+                f"🛑 **Esto ya se registró a las {_rep['hora']}:** "
+                f"«{_rep['desc']}» por ${format_currency_co(_rep['monto'])}.\n\n"
+                f"Si le diste dos veces al botón, **no lo guardes otra vez**: "
+                f"el gasto ya está. Si de verdad son dos gastos distintos del "
+                f"mismo valor, dilo abajo.")
+            _rc1, _rc2 = st.columns(2)
+            if _rc1.button("Fue un doble clic, no lo guardes",
+                           use_container_width=True, key="dup_no"):
+                st.session_state.pop("gasto_repetido", None)
                 st.session_state.trigger_clear_gastos = True
-                limpiar_cache_datos()
                 st.rerun()
+            if _rc2.button("Sí, son dos gastos distintos", type="primary",
+                           use_container_width=True, key="dup_si"):
+                _guardar_gasto()
 
         st.divider()
         st.markdown("#### 🔄 Reclasificar Gastos Recientes")
@@ -7893,6 +7965,27 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                              f"es mayor que el saldo "
                                              f"(${format_currency_co(_saldo)}). "
                                              f"Corrige el monto.")
+                                elif gasto_igual_reciente(
+                                        f"LABORATORIO {str(f.get('laboratorio') or '').upper()}"
+                                        + (f" FACT {f.get('numero_factura_lab')}"
+                                           if f.get("numero_factura_lab") else ""),
+                                        _monto) and not st.session_state.get(
+                                            f"dup_pago_ok_{_id}"):
+                                    # Mismo freno que en los gastos: el doble
+                                    # clic aquí crea DOS abonos y DOS gastos, y
+                                    # la deuda con el laboratorio baja el doble
+                                    # de lo que se pagó. Ya hay un caso así en
+                                    # la base (QARZO, 25/09, dos abonos de
+                                    # 78.400 en el mismo minuto).
+                                    st.error(
+                                        f"🛑 **Acabas de registrar este mismo abono** de "
+                                        f"${format_currency_co(_monto)} a esta factura, hace "
+                                        f"menos de {MINUTOS_GASTO_REPETIDO} minutos. Si le "
+                                        f"diste dos veces al botón, el abono ya está: no lo "
+                                        f"repitas o la deuda bajará el doble.")
+                                    st.checkbox(
+                                        "Sí, son dos abonos distintos del mismo valor",
+                                        key=f"dup_pago_ok_{_id}")
                                 else:
                                     # El gasto se crea aquí y no se deja para
                                     # después: si el abono queda registrado y
