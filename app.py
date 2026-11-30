@@ -635,6 +635,33 @@ def _ventas_activas_cacheadas():
 
 
 @st.cache_data(ttl=60, show_spinner=False)
+def _trabajos_cacheados(filtro_estado, numero_factura):
+    """Los trabajos del Control de Trabajos, con 60 s de caché. Mismo
+    motivo que arriba: se releía la tabla de ventas entera en cada
+    interacción de la pantalla (cambiar un filtro, pasar de página)."""
+    def _filtros(q):
+        q = q.neq("estado", "ANULADA")
+        # Las ventas menores (cordones, líquidos, etc.) no tienen
+        # seguimiento de laboratorio -- no pertenecen a esta vista.
+        q = q.not_.like("numero_factura", "MEN-%")
+        if filtro_estado != "Todos los Activos":
+            q = q.eq("estado_lab", filtro_estado)
+        if numero_factura:
+            q = q.eq("numero_factura", numero_factura)
+        return q
+    return traer_todas_las_filas("ventas_facturacion", filtros_fn=_filtros)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _indice_historias_cacheado():
+    """Índice de historias para el CRM (3.540 filas), con 60 s de caché.
+    Solo las cuatro columnas que esa pantalla necesita."""
+    return traer_todas_las_filas(
+        "historias_clinicas",
+        columnas="paciente_documento,nombre_legado,celular_legado,fecha")
+
+
+@st.cache_data(ttl=60, show_spinner=False)
 def _gastos_cacheados():
     """Todos los gastos, con 60 s de caché. Mismo motivo que arriba:
     5.050 filas, 6 viajes a la base por clic."""
@@ -712,7 +739,8 @@ def limpiar_cache_datos():
     para que el cambio se vea de inmediato y no haya que esperar a que
     expire el minuto."""
     for _f in (query_cached, _ventas_activas_cacheadas,
-               _gastos_cacheados, _max_numero_factura_real):
+               _gastos_cacheados, _max_numero_factura_real,
+               _trabajos_cacheados, _indice_historias_cacheado):
         try:
             _f.clear()
         except Exception:
@@ -996,26 +1024,6 @@ def filtro_busqueda_factura(termino):
     if t.startswith("TR") and t[2:].isdigit():
         condiciones.append(f"numero_factura.eq.LEG-TR{t[2:].zfill(5)}")
     return condiciones
-
-
-def _fecha_gasto_seguro(fecha_str):
-    """
-    Parsea fecha_gasto (formato ISO8601, mezcla de precisiones entre
-    gastos nuevos y migrados) a 'YYYY-MM' EN HORA COLOMBIA. Postgres
-    normaliza timestamptz a UTC al devolverlo -- sin esta conversión,
-    un gasto registrado de noche cerca de fin de mes podía agruparse
-    en el mes siguiente por error. Nunca lanza excepción: devuelve
-    None ante un valor vacío o corrupto en vez de tumbar Analítica.
-    """
-    if not fecha_str:
-        return None
-    try:
-        dt = datetime.fromisoformat(str(fecha_str).replace("Z", "+00:00"))
-        if dt.tzinfo is not None:
-            dt = dt.astimezone(timezone(timedelta(hours=-5)))
-        return dt.strftime('%Y-%m')
-    except (ValueError, TypeError):
-        return None
 
 
 def traer_todas_las_filas(tabla, filtros_fn=None, orden_col=None, orden_desc=True, columnas="*"):
@@ -7138,19 +7146,7 @@ elif modulo == "🔬 Control de Trabajos":
             key="orden_trab_sel")
         col_b3.caption("Los ya entregados no cuentan como atrasados.")
         
-        def _filtros_trabajos(q):
-            q = q.neq("estado", "ANULADA")
-            # Las ventas menores (cordones, líquidos, etc.) no tienen
-            # seguimiento de laboratorio -- no pertenecen a esta vista.
-            q = q.not_.like("numero_factura", "MEN-%")
-            if filtro_estado != "Todos los Activos":
-                q = q.eq("estado_lab", filtro_estado)
-            if search_fac_lab:
-                q = q.eq("numero_factura", search_fac_lab)
-            return q
-
-        trabajos_todos = traer_todas_las_filas(
-            "ventas_facturacion", filtros_fn=_filtros_trabajos)
+        trabajos_todos = list(_trabajos_cacheados(filtro_estado, search_fac_lab))
         # Se ordena en Python por el valor numérico real de la factura
         # (no por fecha_venta como texto, que puede tener inconsistencias
         # de formato entre facturas nuevas y migradas). Como TRABAJOS.xlsx
@@ -8135,9 +8131,7 @@ elif modulo == "📅 CRM y Fidelización":
 
     with tab_anual:
         with st.spinner("Cargando historial de pacientes..."):
-            historias_todas = traer_todas_las_filas(
-                "historias_clinicas",
-                columnas="paciente_documento,nombre_legado,celular_legado,fecha")
+            historias_todas = _indice_historias_cacheado()
             # Se trae UNA sola vez, como índice, en vez de consultar pacientes
             # individualmente por cada historia (evita el patrón N+1: con
             # miles de historias migradas, eso podía disparar cientos de
