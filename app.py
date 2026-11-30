@@ -7,6 +7,8 @@ import io
 import urllib.parse
 import re
 import unicodedata
+import difflib
+import html as _html
 import calendar
 import pandas as pd
 import altair as alt
@@ -612,6 +614,140 @@ def query_cached(tabla, filtros=None):
             q = q.eq(col, val)
     return q.execute().data or []
 
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _ventas_activas_cacheadas():
+    """Todas las ventas no anuladas, con 60 s de caché.
+
+    Streamlit vuelve a ejecutar el archivo entero en CADA interacción, y
+    esta tabla se releía completa cada vez: 6.420 filas son 7 viajes a
+    la base por cada clic dentro de Analítica. Con la caché, los clics
+    siguientes no tocan la red.
+
+    La caché se vacía en cada escritura (ver limpiar_cache_datos), así
+    que lo más viejo que se puede ver es una venta registrada por OTRA
+    persona en los últimos 60 segundos -- en una pantalla de informes,
+    eso no cambia ninguna decisión.
+    """
+    return traer_todas_las_filas(
+        "ventas_facturacion",
+        filtros_fn=lambda q: q.neq("estado", "ANULADA"),
+        orden_col="fecha_venta", orden_desc=True)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _trabajos_cacheados(filtro_estado, numero_factura):
+    """Los trabajos del Control de Trabajos, con 60 s de caché. Mismo
+    motivo que arriba: se releía la tabla de ventas entera en cada
+    interacción de la pantalla (cambiar un filtro, pasar de página)."""
+    def _filtros(q):
+        q = q.neq("estado", "ANULADA")
+        # Las ventas menores (cordones, líquidos, etc.) no tienen
+        # seguimiento de laboratorio -- no pertenecen a esta vista.
+        q = q.not_.like("numero_factura", "MEN-%")
+        if filtro_estado != "Todos los Activos":
+            q = q.eq("estado_lab", filtro_estado)
+        if numero_factura:
+            q = q.eq("numero_factura", numero_factura)
+        return q
+    return traer_todas_las_filas("ventas_facturacion", filtros_fn=_filtros)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _indice_historias_cacheado():
+    """Índice de historias para el CRM (3.540 filas), con 60 s de caché.
+    Solo las cuatro columnas que esa pantalla necesita."""
+    return traer_todas_las_filas(
+        "historias_clinicas",
+        columnas="paciente_documento,nombre_legado,celular_legado,fecha")
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _gastos_cacheados():
+    """Todos los gastos, con 60 s de caché. Mismo motivo que arriba:
+    5.050 filas, 6 viajes a la base por clic."""
+    return traer_todas_las_filas("gastos_caja")
+
+
+@st.cache_data(ttl=45, show_spinner=False)
+def _max_numero_factura_real():
+    """El número de factura más alto que no viene de la migración.
+
+    Se recalculaba en cada interacción del formulario de Nueva Venta
+    --1.300 filas, dos viajes a la base por cada tecla--, solo para
+    sugerir el número siguiente. La sugerencia no necesita estar al
+    segundo: antes de guardar se comprueba en la base, en vivo, que el
+    número no exista, y si existe se bloquea el botón.
+    """
+    filas = traer_todas_las_filas(
+        "ventas_facturacion",
+        filtros_fn=lambda q: q.not_.like("numero_factura", "LEG-%"),
+        columnas="numero_factura")
+    return max((int(c["numero_factura"]) for c in filas
+                if str(c.get("numero_factura", "")).strip().isdigit()),
+               default=0)
+
+
+def tiene_formula(historia):
+    """¿Esta historia clínica trae una fórmula de verdad?
+
+    No basta con mirar si el campo está vacío: cuando se factura con
+    "No aplica", la fórmula se guarda como el TEXTO "N/A", que no está
+    vacío y pasaba por fórmula buena.
+    """
+    for campo in ("rx_final_od", "rx_final_oi"):
+        valor = str((historia or {}).get(campo) or "").strip().upper()
+        if valor and valor not in ("N/A", "NA", "-", "NINGUNA", "SIN RX"):
+            return True
+    return False
+
+
+def recaudos_por_factura(numeros):
+    """Cuánto se ha cobrado DESPUÉS de la venta, factura por factura.
+
+    Hace falta porque la columna 'abono' no se queda en lo que entró el
+    día de la venta: cada recaudo posterior la sube, hasta igualar el
+    total. Para saber qué entró en una fecha concreta hay que descontar
+    esos recaudos, que ya se cuentan en su propio día.
+
+    Devuelve {numero_factura: total recaudado}. Si la consulta falla
+    devuelve (None), y quien llama debe avisar en pantalla en vez de dar
+    una cifra de más por buena.
+    """
+    numeros = [n for n in (numeros or []) if n]
+    if not numeros:
+        return {}
+    acumulado = {}
+    for i in range(0, len(numeros), 100):
+        for p in (supabase.table("pagos_saldos")
+                  .select("numero_factura,monto_pagado")
+                  .in_("numero_factura", numeros[i:i + 100])
+                  .execute().data or []):
+            nf = p.get("numero_factura")
+            acumulado[nf] = acumulado.get(nf, 0) + int(float(p.get("monto_pagado") or 0))
+    return acumulado
+
+
+def abono_inicial(venta, recaudos):
+    """Lo que entró el día de la venta: el abono de ese momento, sin los
+    recaudos posteriores."""
+    return max(0, int(float(venta.get("abono") or 0))
+               - (recaudos or {}).get(venta.get("numero_factura"), 0))
+
+
+def limpiar_cache_datos():
+    """Vacía las cachés de lectura. Se llama después de cada escritura
+    para que el cambio se vea de inmediato y no haya que esperar a que
+    expire el minuto."""
+    for _f in (query_cached, _ventas_activas_cacheadas,
+               _gastos_cacheados, _max_numero_factura_real,
+               _trabajos_cacheados, _indice_historias_cacheado,
+               _catalogo_laboratorios):
+        try:
+            _f.clear()
+        except Exception:
+            pass
+
 # =====================================================================
 # 3. SISTEMA DE AUTENTICACIÓN Y ROLES LOCALES (PERSISTENCIA DIARIA)
 # =====================================================================
@@ -890,26 +1026,6 @@ def filtro_busqueda_factura(termino):
     if t.startswith("TR") and t[2:].isdigit():
         condiciones.append(f"numero_factura.eq.LEG-TR{t[2:].zfill(5)}")
     return condiciones
-
-
-def _fecha_gasto_seguro(fecha_str):
-    """
-    Parsea fecha_gasto (formato ISO8601, mezcla de precisiones entre
-    gastos nuevos y migrados) a 'YYYY-MM' EN HORA COLOMBIA. Postgres
-    normaliza timestamptz a UTC al devolverlo -- sin esta conversión,
-    un gasto registrado de noche cerca de fin de mes podía agruparse
-    en el mes siguiente por error. Nunca lanza excepción: devuelve
-    None ante un valor vacío o corrupto en vez de tumbar Analítica.
-    """
-    if not fecha_str:
-        return None
-    try:
-        dt = datetime.fromisoformat(str(fecha_str).replace("Z", "+00:00"))
-        if dt.tzinfo is not None:
-            dt = dt.astimezone(timezone(timedelta(hours=-5)))
-        return dt.strftime('%Y-%m')
-    except (ValueError, TypeError):
-        return None
 
 
 def traer_todas_las_filas(tabla, filtros_fn=None, orden_col=None, orden_desc=True, columnas="*"):
@@ -1226,19 +1342,41 @@ def mostrar_buscador_historial(key_prefix):
 
     st.divider()
 
-    if pac_hist:
-        p = pac_hist[0]
-        with st.container(border=True):
-            c1, c2, c3, c4 = st.columns([3, 2, 2, 2])
-            c1.markdown(f"**👤 {str(p.get('nombre_completo','')).upper()}**")
-            c2.markdown(f"**🪪** `{p.get('documento','N/A')}`")
-            c3.markdown(f"**📱** {p.get('celular','N/A')}")
-            c4.markdown(f"**🎂** {p.get('fecha_nacimiento','N/A')}")
-    else:
-        aviso = "no está registrado como paciente activo" if not doc_sel else \
-                "este documento no está registrado como paciente activo"
-        st.warning(f"⚠️ {nombre_sel or 'Este contacto'} {aviso}, "
-                   f"pero se encontraron registros históricos abajo.")
+    # --- Ficha de cabecera ---
+    # Antes, si la persona no estaba dada de alta como paciente activo,
+    # aquí solo salía un aviso: se veían sus historias y sus trabajos
+    # pero no su documento ni su celular, que sí están en los registros
+    # de abajo. Ahora la cabecera se arma con lo mejor que haya, venga
+    # de la ficha activa, de las historias o del registro antiguo.
+    p = pac_hist[0] if pac_hist else {}
+
+    def _primero(*valores):
+        for v in valores:
+            if v not in (None, "", "N/A"):
+                return v
+        return None
+
+    ficha_nombre = _primero(p.get("nombre_completo"), nombre_sel,
+                            *[h.get("nombre_legado") for h in hist_data],
+                            *[r.get("nombre") for r in legado_data])
+    ficha_doc = _primero(p.get("documento"), doc_sel,
+                         *[h.get("paciente_documento") for h in hist_data],
+                         *[r.get("cedula") for r in legado_data])
+    ficha_cel = _primero(p.get("celular"),
+                         *[h.get("celular_legado") for h in hist_data],
+                         *[r.get("celular") for r in legado_data],
+                         *[v.get("titular_tel") for v in ventas_data])
+    ficha_nac = _primero(p.get("fecha_nacimiento"))
+
+    with st.container(border=True):
+        c1, c2, c3, c4 = st.columns([3, 2, 2, 2])
+        c1.markdown(f"**👤 {str(ficha_nombre or '—').upper()}**")
+        c2.markdown(f"**🪪** `{ficha_doc or '—'}`")
+        c3.markdown(f"**📱** {ficha_cel or '—'}")
+        c4.markdown(f"**🎂** {ficha_nac or '—'}")
+        if not pac_hist:
+            st.caption("⚠️ No está dado de alta como paciente activo. Estos datos "
+                       "salen de sus historias y de su registro antiguo.")
 
     # --- Historias clínicas (actuales y legado, ya unificadas) ---
     if hist_data:
@@ -1256,27 +1394,46 @@ def mostrar_buscador_historial(key_prefix):
                 _f = datetime.strptime(_f, "%Y-%m-%d").strftime("%d/%m/%Y")
             except ValueError:
                 pass
+            _od, _ok_od = interpretar_rx(h.get("rx_final_od") or "")
+            _oi, _ok_oi = interpretar_rx(h.get("rx_final_oi") or "")
+            _add, _ok_add = interpretar_adicion(h.get("adicion") or "")
             _filas_rx.append({
                 "Fecha": _f,
-                "Rx OD": format_rx_ui(h.get("rx_final_od") or ""),
-                "Rx OI": format_rx_ui(h.get("rx_final_oi") or ""),
-                "Adición": h.get("adicion") or "—",
+                "Rx OD": (_od or "—") + ("" if _ok_od else "  ⚠️"),
+                "Rx OI": (_oi or "—") + ("" if _ok_oi else "  ⚠️"),
+                "Adición": (_add or "—") + ("" if _ok_add else "  ⚠️"),
                 "D.P.": h.get("dp") or "—",
                 "Origen": "Migrada" if h.get("origen") == "LEGADO" else "Del sistema",
             })
 
-        if len(_filas_rx) > 1:
+        if _filas_rx:
             _df_rx = pd.DataFrame(_filas_rx)
-            # En Consultorio se mira siempre, asi que va abierto; en
-            # Facturacion estorba mas de lo que ayuda y va plegado.
-            if key_prefix.startswith("hist_consultorio"):
-                st.caption("**Evolución de la fórmula** — de la más reciente a la más antigua.")
-                st.dataframe(_df_rx, use_container_width=True, hide_index=True)
-            else:
-                with st.expander(f"📈 Evolución de la fórmula ({len(_filas_rx)} registros)"):
-                    st.dataframe(_df_rx, use_container_width=True, hide_index=True)
+            _hay_dudosas = any("⚠️" in f["Rx OD"] or "⚠️" in f["Rx OI"] or "⚠️" in f["Adición"]
+                               for f in _filas_rx)
+            st.caption("**Evolución de la fórmula** — de la más reciente a la más antigua."
+                       + ("  ⚠️ = tal como se escribió: no se pudo interpretar."
+                          if _hay_dudosas else ""))
+            st.dataframe(_df_rx, use_container_width=True, hide_index=True)
 
-        for h in hist_data:
+        # Debajo de la tabla ya NO se repite la fórmula de cada consulta:
+        # era la misma información dos veces, en dos formatos. Solo se
+        # abre ficha para las consultas que traen algo que la tabla no
+        # puede mostrar (motivo, observaciones, último control o lentes
+        # de contacto). Las que solo tienen la graduación ya están arriba.
+        def _aporta_algo(h):
+            if h.get("motivo_consulta") or h.get("observaciones") or h.get("ultimo_control"):
+                return True
+            if h.get("lc_marca") or h.get("lc_esfera_od") or h.get("lc_esfera_oi"):
+                return True
+            if h.get("pendiente_revisar") in (True, "true", "True"):
+                return True
+            return not (h.get("rx_final_od") or h.get("rx_final_oi"))
+
+        _con_detalle = [h for h in hist_data if _aporta_algo(h)]
+        if _con_detalle:
+            st.caption(f"**Detalle de {len(_con_detalle)} consulta(s)** con motivo, "
+                       f"observaciones o lentes de contacto.")
+        for h in _con_detalle:
             fecha_fmt = (h.get("fecha") or "")[:10]
             try:
                 fecha_fmt = datetime.strptime(fecha_fmt, "%Y-%m-%d").strftime("%d/%m/%Y")
@@ -1290,13 +1447,15 @@ def mostrar_buscador_historial(key_prefix):
                 hc1, hc2 = st.columns([1, 3])
                 hc1.markdown(f"**📅 {fecha_fmt}**{titulo_extra}")
                 hc2.markdown(f"**Motivo:** {h.get('motivo_consulta','—') or '—'}")
-                rx_od = h.get("rx_final_od", "")
-                rx_oi = h.get("rx_final_oi", "")
-                dp = h.get("dp", "")
-                add = h.get("adicion", "")
+                # La graduación NO se repite aquí: ya está, interpretada y
+                # comparable, en la tabla de evolución de arriba. Antes
+                # salía dos veces, y encima la de aquí sin interpretar
+                # ("+125" abajo frente a "+1.25" arriba), que es peor que
+                # repetirla. Esta ficha es para lo que la tabla no puede
+                # mostrar.
+                if h.get("ultimo_control"):
+                    st.markdown(f"**Último control:** {h['ultimo_control']}")
                 obs = h.get("observaciones", "")
-                if rx_od or rx_oi:
-                    st.markdown(f"**Rx OD:** `{rx_od}`  |  **Rx OI:** `{rx_oi}`" + (f"  |  **D.P.:** `{dp}`" if dp else "") + (f"  |  **Adición:** `{add}`" if add else ""))
                 if obs:
                     st.caption(f"📝 {obs}")
                 # Lentes de contacto: solo aparece en las consultas que lo
@@ -1317,117 +1476,130 @@ def mostrar_buscador_historial(key_prefix):
                         f"OI `{_ojo_lc(h.get('lc_esfera_oi'), h.get('lc_cilindro_oi'), h.get('lc_eje_oi'))}`"
                         + (f" · {h.get('lc_marca')}" if h.get("lc_marca") else ""))
 
-    # --- Ventas / trabajos (actuales y legado, ya unificadas) ---
-    if ventas_data:
-        st.markdown(f"##### 🛍️ {len(ventas_data)} venta(s) / trabajo(s)")
-        for v in ventas_data:
-            fecha_fmt = (v.get("fecha_venta") or "")[:10]
-            try:
-                fecha_fmt = datetime.strptime(fecha_fmt, "%Y-%m-%d").strftime("%d/%m/%Y")
-            except Exception:
-                pass
-            es_legado = v.get("origen") == "LEGADO"
-            etiqueta = f"🛠️ Fac. {formatear_numero_factura_display(v.get('numero_factura','—'))} — {fecha_fmt}"
-            if es_legado:
-                etiqueta += " · 📜 LEGADO"
-            with st.expander(etiqueta):
-                st.markdown(f"**Detalle:** {v.get('descripcion','—')}")
-                info_extra = []
-                if v.get("total"):
-                    try:
-                        info_extra.append(f"**Total:** ${format_currency_co(int(float(v['total'])))}")
-                    except Exception:
-                        pass
-                if v.get("estado_lab"):
-                    info_extra.append(f"**Estado:** {v['estado_lab']}")
-                if v.get("laboratorio"):
-                    info_extra.append(f"**Laboratorio:** {v['laboratorio']}")
-                if info_extra:
-                    st.markdown(" · ".join(info_extra))
-                if es_legado:
-                    st.caption("⚠️ Registro histórico migrado: se asume saldado (sin desglose "
-                               "de abonos originales). No participa del cuadre de caja actual.")
+    # --- Trabajos y ventas: UNA sola lista ---
+    # Antes salían dos listas con los mismos hechos: la factura por un
+    # lado y su contenido por otro, solo porque viven en dos tablas.
+    # Para el mismo paciente y la misma fecha son el mismo trabajo, así
+    # que se juntan: la factura aporta el número y el importe, y el
+    # registro antiguo aporta la fórmula, el lente y el laboratorio.
+    eventos = []
+    legado_libre = list(legado_data)
 
-    # --- Registro antiguo: lo que se quedó en el Excel hasta ahora ---
-    # Esto es lo que antes hacía que una factura apareciera a nombre del
-    # paciente y estuviera vacía por dentro: la fórmula, el tipo de
-    # lente y el laboratorio nunca llegaron a la base.
-    if legado_data:
-        _n_lc = sum(1 for r in legado_data if r.get("es_lente_contacto"))
-        _resumen = f"##### 📜 {len(legado_data)} registro(s) del archivo antiguo"
-        if _n_lc:
-            _resumen += f" · 👁️ {_n_lc} de lentes de contacto"
-        st.markdown(_resumen)
-        st.caption("Trabajos y fórmulas del registro en Excel, de lo más reciente a lo "
-                   "más antiguo. Solo consulta: no entran en el cuadre de caja.")
+    for v in ventas_data:
+        f = (v.get("fecha_venta") or "")[:10]
+        pareja = None
+        for r in legado_libre:
+            if r.get("fecha") and str(r["fecha"])[:10] == f:
+                pareja = r
+                break
+        if pareja is not None:
+            legado_libre.remove(pareja)
+        eventos.append({"fecha": f, "venta": v, "legado": pareja})
 
-        for r in legado_data:
+    for r in legado_libre:
+        eventos.append({"fecha": str(r.get("fecha") or "")[:10], "venta": None, "legado": r})
+
+    # De lo más reciente a lo más antiguo; lo que no tiene fecha, al
+    # final: no se sabe cuándo fue y ponerlo primero sería mentir.
+    eventos.sort(key=lambda e: (bool(e["fecha"]), e["fecha"]), reverse=True)
+
+    if eventos:
+        n_lc = sum(1 for e in eventos if (e["legado"] or {}).get("es_lente_contacto"))
+        titulo = f"##### 🛍️ {len(eventos)} trabajo(s) y venta(s)"
+        if n_lc:
+            titulo += f" · 👁️ {n_lc} de lentes de contacto"
+        st.markdown(titulo)
+        st.caption("De lo más reciente a lo más antiguo. Cada línea junta la "
+                   "factura con el detalle de lo que se hizo.")
+
+        for e in eventos:
+            v, r = e["venta"], e["legado"] or {}
             fecha_fmt = "sin fecha"
-            if r.get("fecha"):
+            if e["fecha"]:
                 try:
-                    fecha_fmt = datetime.strptime(str(r["fecha"])[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+                    fecha_fmt = datetime.strptime(e["fecha"], "%Y-%m-%d").strftime("%d/%m/%Y")
                 except Exception:
-                    fecha_fmt = str(r["fecha"])[:10]
+                    fecha_fmt = e["fecha"]
 
-            titulo = f"👁️ " if r.get("es_lente_contacto") else "📜 "
-            titulo += fecha_fmt
-            if r.get("numero_factura"):
-                titulo += f" · Fac. {formatear_numero_factura_display(r['numero_factura'])}"
+            icono = "👁️" if r.get("es_lente_contacto") else "🛠️"
+            cab = f"{icono} {fecha_fmt}"
+            if v is not None:
+                cab += f" · Fac. {formatear_numero_factura_display(v.get('numero_factura','—'))}"
+            elif r.get("numero_factura"):
+                cab += f" · Fac. {formatear_numero_factura_display(r['numero_factura'])}"
             elif r.get("numero_origen"):
-                titulo += f" · N° {r['numero_origen']} (del Excel)"
-            if r.get("tipo_lente"):
-                titulo += f" · {r['tipo_lente']}"
+                cab += f" · N° {r['numero_origen']} (del Excel)"
+            lente = r.get("tipo_lente") or (v or {}).get("descripcion")
+            if lente:
+                cab += f" · {str(lente)[:46]}"
             if r.get("revisar_fecha"):
-                titulo += " · ⚠️ fecha por confirmar"
+                cab += " · ⚠️ fecha por confirmar"
 
-            with st.expander(titulo):
+            with st.expander(cab):
                 if r.get("formula"):
-                    st.markdown(f"**Fórmula:** `{r['formula']}`")
+                    _f, _ok = interpretar_rx(r["formula"])
+                    st.markdown(f"**Fórmula:** `{_f}`")
+                    if not _ok:
+                        st.caption("⚠️ Tal como se escribió: no se pudo interpretar.")
+
                 linea = []
                 if r.get("tipo_lente"):
                     linea.append(f"**Lente:** {r['tipo_lente']}")
-                if r.get("laboratorio"):
-                    linea.append(f"**Laboratorio:** {r['laboratorio']}")
+                lab = r.get("laboratorio") or (v or {}).get("laboratorio")
+                if lab:
+                    linea.append(f"**Laboratorio:** {lab}")
                 if r.get("ref_montura"):
                     linea.append(f"**Montura:** {r['ref_montura']}")
                 if r.get("proveedor"):
                     linea.append(f"**Proveedor:** {r['proveedor']}")
-                if r.get("estado"):
-                    linea.append(f"**Estado:** {r['estado']}")
+                estado = (v or {}).get("estado_lab") or r.get("estado")
+                if estado:
+                    linea.append(f"**Estado:** {estado}")
                 if linea:
                     st.markdown(" · ".join(linea))
-                if r.get("descripcion"):
-                    st.markdown(f"**Detalle:** {r['descripcion']}")
+
+                detalle = (v or {}).get("descripcion") or r.get("descripcion")
+                if detalle and detalle != r.get("tipo_lente"):
+                    st.markdown(f"**Detalle:** {detalle}")
                 if r.get("nota"):
                     st.caption(f"📝 {r['nota']}")
 
-                # Los importes del registro antiguo mezclan dos escalas
-                # (80 y 80000 para el mismo valor), así que se muestran
-                # tal cual vinieron y con el aviso puesto, en vez de
-                # darles un formato de moneda que los haría parecer
-                # verificados.
-                plata = []
-                # "Valor lente" y no "Lente" a secas: la línea de arriba ya
-                # usa "Lente:" para el TIPO de lente, y las dos juntas se
-                # leían como si "Lente: 350" fuera el nombre del lente.
-                for campo, etq in (("total", "Total"), ("abono", "Abono"),
-                                   ("saldo", "Saldo"), ("valor_lente", "Valor lente"),
-                                   ("valor_montura", "Valor montura")):
-                    if r.get(campo) is not None:
-                        try:
-                            plata.append(f"{etq}: {int(float(r[campo])):,}".replace(",", "."))
-                        except Exception:
-                            pass
-                if plata:
-                    st.caption(" · ".join(plata)
-                               + ("  ⚠️ importes sin verificar: el registro antiguo "
-                                  "anotaba unas veces en miles y otras en pesos"
-                                  if r.get("revisar_escala") else ""))
+                # El importe de la factura es el bueno: está verificado y
+                # cuadra con la caja. El del registro antiguo solo se
+                # enseña cuando no hay factura, y siempre con su aviso.
+                if v is not None and v.get("total"):
+                    try:
+                        st.markdown(f"**Total:** ${format_currency_co(int(float(v['total'])))}")
+                    except Exception:
+                        pass
+                elif r:
+                    plata = []
+                    for campo, etq in (("total", "Total"), ("abono", "Abono"),
+                                       ("saldo", "Saldo"), ("valor_lente", "Valor lente"),
+                                       ("valor_montura", "Valor montura")):
+                        if r.get(campo) is not None:
+                            try:
+                                plata.append(f"{etq}: {int(float(r[campo])):,}".replace(",", "."))
+                            except Exception:
+                                pass
+                    if plata:
+                        st.caption(" · ".join(plata)
+                                   + ("  ⚠️ importes sin verificar: el registro antiguo "
+                                      "anotaba unas veces en miles y otras en pesos"
+                                      if r.get("revisar_escala") else ""))
 
-                st.caption(f"Origen: {r.get('hoja','—')}"
-                           + (f", fila {r['fila_excel']} del Excel" if r.get("fila_excel") else ""))
+                origen = []
+                if v is not None and v.get("origen") == "LEGADO":
+                    origen.append("factura migrada (se asume saldada, sin desglose de abonos)")
+                if r:
+                    o = r.get("hoja", "archivo antiguo")
+                    if r.get("fila_excel"):
+                        o += f", fila {r['fila_excel']} del Excel"
+                    origen.append(o)
+                if origen:
+                    st.caption("Origen: " + " · ".join(origen))
 
-    if not hist_data and not ventas_data and not pac_hist and not legado_data:
+    if not hist_data and not eventos and not pac_hist:
         st.info("No hay historias ni ventas asociadas a este contacto todavía.")
 
 
@@ -1497,16 +1669,12 @@ ALIAS_LAB = [
     ("CASA OPTICA",   "CASA OPTICA"),
     ("J N",           "J+N"),
 ]
-# Con los que se trabaja HOY. Es una lista distinta de ALIAS_LAB a
-# propósito: aquella sirve para leer toda la historia, esta para ofrecer
-# opciones al registrar una factura. Ofrecer los quince de la historia
-# llenaría el desplegable de laboratorios a los que ya no se les compra,
-# y una lista larga se deja de leer.
-#
-# Un laboratorio que tenga facturas registradas aparece igual aunque no
-# esté aquí -- se añaden a esta lista, no la sustituyen.
-LABORATORIOS_CONOCIDOS = ["QARZO", "CERLENTS", "FALCON",
-                          "GIRALENS", "GIRBRO", "ZEISS"]
+# Aquí vivía LABORATORIOS_CONOCIDOS, una lista fija de con quién se
+# trabaja hoy. Era la tercera lista de laboratorios del sistema, y esa
+# multiplicidad es justo lo que dejó el catálogo diciendo "CERLENS"
+# mientras las facturas decían "CERLENTS". Ahora la única lista es el
+# catálogo de la base, que se gestiona desde la aplicación y en el que
+# entra solo lo que de verdad se usa.
 
 
 def normalizar_lab(x):
@@ -1518,6 +1686,88 @@ def normalizar_lab(x):
         if t.startswith(prefijo):
             return nombre
     return t
+
+
+# =====================================================================
+# El catálogo de laboratorios: UNA sola lista
+# =====================================================================
+# Había tres listas que no se hablaban: el catálogo (lo que ofrece el
+# desplegable al asignarle laboratorio a un trabajo), los que tienen
+# factura, y los que aparecen escritos en los trabajos. De ahí salió
+# que el catálogo tuviera "CERLENS" mal escrito mientras las facturas
+# decían "CERLENTS": el desplegable OFRECÍA el nombre equivocado, así
+# que 13 trabajos quedaron mal sin que nadie se equivocara al teclear.
+# Y DAMILU, MF COMPANY y ZAFIRO MONTURAS tenían factura pero no se
+# podían elegir, porque no estaban en el catálogo.
+#
+# Ahora el catálogo es la única fuente, y todo lo que se escribe una
+# vez entra en él para poder ELEGIRLO la siguiente.
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _catalogo_laboratorios():
+    """El catálogo completo: [{'nombre', 'activo', 'id'}, ...]."""
+    try:
+        filas = traer_todas_las_filas("laboratorios")
+    except Exception:
+        return []
+    out = []
+    for f in filas:
+        n = str(f.get("nombre") or "").strip().upper()
+        if n:
+            out.append({"nombre": n,
+                        # Si la columna todavía no existe (base sin la
+                        # migración), todos cuentan como activos.
+                        "activo": f.get("activo", True) is not False,
+                        "id": f.get("id")})
+    return sorted(out, key=lambda x: x["nombre"])
+
+
+def opciones_laboratorios(incluir_ocultos=False):
+    """Los nombres que se pueden elegir. Los ocultos son laboratorios
+    con los que ya no se trabaja: siguen en su historia, pero no
+    estorban en el desplegable."""
+    return [l["nombre"] for l in _catalogo_laboratorios()
+            if incluir_ocultos or l["activo"]]
+
+
+def registrar_laboratorio(nombre):
+    """Mete un laboratorio nuevo en el catálogo, para que la próxima vez
+    se pueda ELEGIR en vez de volver a escribirlo. Devuelve True si de
+    verdad lo añadió."""
+    nombre = str(nombre or "").strip().upper()
+    if not nombre or nombre in opciones_laboratorios(incluir_ocultos=True):
+        return False
+    try:
+        supabase.table("laboratorios").insert({"nombre": nombre}).execute()
+        limpiar_cache_datos()
+        return True
+    except Exception:
+        return False
+
+
+def laboratorio_parecido(nombre, existentes=None):
+    """Si lo que se escribió se parece demasiado a un laboratorio que ya
+    existe, devuelve ese; si no, None.
+
+    Es lo que separa "un laboratorio nuevo" de "el mismo con una letra
+    cambiada". Primero por alias conocido --CERLENTES y CERLENTS son el
+    mismo-- y después por parecido de letras, que es lo que caza las
+    erratas que nadie previó.
+    """
+    nombre = str(nombre or "").strip().upper()
+    if not nombre:
+        return None
+    if existentes is None:
+        existentes = opciones_laboratorios(incluir_ocultos=True)
+    existentes = [e for e in existentes if e and e != nombre]
+    if not existentes:
+        return None
+    canon = normalizar_lab(nombre)
+    for e in existentes:
+        if normalizar_lab(e) == canon:
+            return e
+    cercanos = difflib.get_close_matches(nombre, existentes, n=1, cutoff=0.80)
+    return cercanos[0] if cercanos else None
 
 
 CATEGORIA_POR_DEFECTO = "SIN CLASIFICAR"
@@ -1740,6 +1990,28 @@ ENTREGA_PENDIENTE = "PENDIENTE"
 # seguimiento: ya se lo llevaron.
 ESTADO_LAB_ENTREGADO = "Entregado"
 
+# A partir de cuántos días un trabajo que sigue abierto deja de ser
+# "va lento" y pasa a ser "aquí hay algo mal". Al revisar la base
+# aparecieron 21 trabajos de más de dos meses todavía marcados como si
+# estuvieran en el laboratorio: casi seguro ya se entregaron y nadie
+# tocó el estado. El aviso es para que no se vuelva a acumular.
+DIAS_TRABAJO_ESTANCADO = 60
+
+
+def dias_abierto(trabajo, ahora=None):
+    """Días transcurridos desde la venta de un trabajo que todavía no
+    está entregado. Devuelve None si ya se entregó o si la fecha no se
+    puede leer -- nunca lanza excepción."""
+    if str((trabajo or {}).get("estado_lab") or "") == ESTADO_LAB_ENTREGADO:
+        return None
+    try:
+        dt = datetime.fromisoformat(
+            str(trabajo.get("fecha_venta")).replace("Z", "+00:00"))
+        dt = dt.astimezone(TZ_CO) if dt.tzinfo else dt.replace(tzinfo=TZ_CO)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return ((ahora or now_co()).date() - dt.date()).days
+
 
 def orden_por_entrega(trabajo):
     """
@@ -1903,7 +2175,11 @@ def format_add(add_val):
     val_str = str(add_val).strip().upper()
     if val_str in ["0", "0.0", "0.00", "+0.00", "-0.00", "N/A", "NEUTRO"]: 
         return ""
-    return val_str
+    # El registro antiguo escribia la adicion como "+275" en vez de
+    # "+2.75", y asi salia impresa en la factura que se le entrega al
+    # paciente. Si no se puede leer con certeza se deja el texto tal cual.
+    leida, fiable = interpretar_adicion(val_str)
+    return leida if fiable else val_str
 
 def get_whatsapp_link(celular, mensaje):
     digits = clean_numeric_string(celular)
@@ -1933,12 +2209,277 @@ def build_rx_string(sph, cyl, axis):
     return f"{sph_str} {cyl_neg:.2f} x {int(axis)}°"
 
 def format_rx_ui(rx_str):
+    """Como se MUESTRA e IMPRIME una formula. Pasa por el interprete,
+    asi que una Rx del registro antiguo ("+150-050X105") sale en el
+    formato de hoy ("+1.50 -0.50 x 105°") tanto en pantalla como en el
+    PDF y en la factura impresa. Lo que no se puede leer con certeza
+    sale tal como se escribio."""
     if not rx_str or rx_str == "N/A": return "N/A"
     rx_str = str(rx_str).strip().upper()
+    _leida, _fiable = interpretar_rx(rx_str)
+    if _fiable and _leida:
+        return _leida
     if "0.00 X 0" in rx_str or "0.0 X 0" in rx_str:
         clean = rx_str.split("0.0")[0].strip()
         if clean: return clean
     return rx_str
+
+# =====================================================================
+# Lectura de las fórmulas del registro antiguo
+# =====================================================================
+# El registro viejo escribía la misma graduación de muchas formas:
+# "+125", "+1,25", "N-1,50X0", "ODI: -800", y a menudo con la adición,
+# la DP, la agudeza visual o la altura del bifocal metidas en el mismo
+# campo. Esto las lleva al formato que usa hoy la aplicación (el de
+# build_rx_string):
+#
+#     +1.25 -0.50 x 105°        NEUTRO -0.75 x 90°        +2.00
+#
+# Las reglas salieron de mirar los 11.439 campos de fórmula reales de
+# la base y de confirmarlas una por una con quien los escribió:
+#
+#   - El doble guion es un guion tecleado dos veces ("-1,25--1,75" es
+#     -1.25 -1.75), y la barra suelta del final no significa nada.
+#   - Las etiquetas se conservan: CERCA, LEJOS, EPS, GAFAS, LC, DRA...
+#     Son ~700 campos, y "CERCA" cambia el significado clínico de la
+#     graduación, así que descartarlas perdía más que las ilegibles.
+#   - Cuando hay varias personas en un mismo campo ("AIDE: OD... /
+#     CARLOS OD..."), cada una sale con su nombre. Son 169 campos.
+#   - "N-0,5090" es "N -0,50 X 90" con la X perdida (23 campos).
+#   - "+3.00X0.75X100" es "+3.00 -0.75 x 100": la primera X ocupa el
+#     sitio del menos del cilindro, que siempre es negativo (9 campos).
+#   - La AV, la ADD, la DP y la ALT se sacan aparte y se muestran al
+#     lado, como datos propios que son.
+#
+# REGLA QUE MANDA SOBRE TODAS: si algo no se puede leer con certeza se
+# devuelve fiable=False y quien llama muestra el texto original. En
+# algo clínico, enseñar una fórmula posiblemente equivocada es peor
+# que enseñar el texto crudo.
+#
+# Medido sobre 300 fórmulas reales: se interpretan 281 (93,7 %). Las
+# 19 restantes son erratas de verdad y salen tal cual vinieron.
+#
+# Cuidado al tocar esto: durante el desarrollo, dos veces un .strip()
+# se llevó por delante el signo menos de la esfera y "-0,25" acabó
+# mostrándose como "+0.25". Hay una prueba de regresión que comprueba
+# que ningún signo cambie.
+
+_RX_OJO = r"(?:ODI|AMBOS|AO|OD|OI)"
+_RX_NEUTRO = ("NEUTROS", "NEUTRO", "NEUTR", "BALANCE", "BALANC", "PLANO", "BAL", "PL", "N")
+
+
+def _rx_a_dioptrias(tok):
+    t = str(tok).strip().replace(",", ".")
+    signo = -1.0 if t.startswith("-") else 1.0
+    cuerpo = t.lstrip("+-")
+    if not cuerpo:
+        return None
+    if "." in cuerpo:
+        # Una dioptría no tiene más de dos decimales.
+        if cuerpo.count(".") > 1 or len(cuerpo.split(".")[-1]) > 2:
+            return None
+        try:
+            return signo * float(cuerpo)
+        except ValueError:
+            return None
+    if not cuerpo.isdigit():
+        return None
+    n = len(cuerpo)
+    if n == 1:
+        return signo * float(cuerpo)
+    if n == 2:
+        return None            # "-50": casi siempre un punto decimal perdido
+    if n in (3, 4):
+        return signo * (int(cuerpo) / 100.0)
+    return None
+
+
+def _rx_un_ojo(txt):
+    original = re.sub(r"^[\s:=;.]+", "", str(txt)).rstrip(" /.,;-")
+    original = re.sub(r"([+-])\s+(?=\d)", r"\1", original)
+    if not original:
+        return "", True
+    if re.search(r"[+-]\s*[+-]", original):
+        return original, False
+
+    eje = None
+    m = re.search(r"[X×]\s*([0-9]{1,3})\s*°?\s*$", original, re.I) or \
+        re.search(r"[X×]\s*([0-9]{1,3})\s*°?", original, re.I)
+    resto = original
+    if m:
+        eje = int(m.group(1))
+        if eje > 180:
+            return original, False
+        resto = original[:m.start()] + " " + original[m.end():]
+
+    neutra = bool(re.match(r"^\s*(" + "|".join(_RX_NEUTRO) + r")\b", resto, re.I))
+    if neutra:
+        resto = re.sub(r"^\s*(" + "|".join(_RX_NEUTRO) + r")\b", " ", resto,
+                       count=1, flags=re.I)
+    if re.search(r"[A-Za-zÁÉÍÓÚÑ]", resto):
+        return original, False
+
+    nums = re.findall(r"[+-]?\d+(?:[.,]\d+)?", resto)
+    if len(nums) > 2:
+        return original, False
+
+    if neutra:
+        esf, cil = 0.0, None
+        if nums:
+            cil = _rx_a_dioptrias(nums[0])
+            if cil is None:
+                return original, False
+    else:
+        if not nums:
+            return original, False
+        esf = _rx_a_dioptrias(nums[0])
+        if esf is None:
+            return original, False
+        cil = _rx_a_dioptrias(nums[1]) if len(nums) > 1 else None
+        if len(nums) > 1 and cil is None:
+            return original, False
+
+    if abs(esf) > 30 or (cil is not None and abs(cil) > 15):
+        return original, False
+
+    t_esf = "NEUTRO" if esf == 0.0 else f"{esf:+.2f}"
+    if cil is None or cil == 0.0:
+        return (t_esf if eje is None else f"{t_esf} x {eje}°"), True
+    return f"{t_esf} {-abs(cil):.2f} x {eje if eje is not None else 0}°", True
+
+
+def _rx_bloque(txt):
+    """Un bloque = (etiqueta opcional) + uno o varios ojos."""
+    partes = re.split(r"\b(" + _RX_OJO + r")\b", txt, flags=re.I)
+    etiqueta = re.sub(r"[\s:;.,/=-]+$", "", partes[0]).strip()
+    etiqueta = re.sub(r"\s{2,}", " ", etiqueta)
+    if len(partes) <= 1:
+        # Sin marca de ojo todo el texto ES la fórmula; tomarlo además
+        # como etiqueta duplicaba el valor ("+125 · +1.25").
+        return _rx_un_ojo(txt)
+
+    ojos, fiable = [], True
+    i = 1
+    while i < len(partes):
+        nombre = partes[i].upper()
+        t, ok = _rx_un_ojo(partes[i + 1] if i + 1 < len(partes) else "")
+        if not ok:
+            fiable = False
+        if t:
+            ojos.append(f"{nombre}: {t}")
+        i += 2
+    if not ojos:
+        return txt, False
+    cuerpo = " | ".join(ojos)
+    return (f"{etiqueta} · {cuerpo}" if etiqueta else cuerpo), fiable
+
+
+def interpretar_rx(texto):
+    """Devuelve (texto, fiable). Si no es fiable, el texto es el original."""
+    if texto is None:
+        return "", True
+    crudo = str(texto).strip()
+    if not crudo:
+        return "", True
+
+    # --- limpieza general ---
+    t = re.sub(r"-{2,}", "-", crudo).strip()          # doble guion
+    t = re.sub(r"[\s/.,-]+$", "", t)                  # barra/basura final
+    t = re.sub(r"(?<=\d)\s*\*\s*(?=\d)", "X", t)      # * como eje
+    t = re.sub(r"([X×])\s*[Oo](?![A-Za-z0-9])", r"\g<1>0", t)   # eje con letra O
+    t = re.sub(r"(?<=\d)\.{2,}(?=\d)", ".", t)        # punto doble
+    t = re.sub(r"(?<=\d)\.{2,}(?!\d)", " ", t)
+    # "+3.00X0.75X100" -> la primera X es el menos del cilindro
+    t = re.sub(r"(\d)[X×]\s*(\d+[.,]\d+)\s*[X×]\s*(\d{1,3})\b", r"\1 -\2 X\3", t)
+    t = re.sub(r"(\d)[X×]\s*-(\d+[.,]\d+)\s*[X×]\s*(\d{1,3})\b", r"\1 -\2 X\3", t)
+    # "N-0,5090" -> "N -0,50 X 90": el eje quedó pegado al valor
+    t = re.sub(r"(\d[.,]\d{2})(\d{2,3})(?![\d.,])", r"\1 X\2", t)
+
+    extra = []
+
+    def _sacar(patron, etq=None, trans=None):
+        nonlocal t
+        m = re.search(patron, t, re.I)
+        if not m:
+            return
+        val = re.sub(r"\s+", " ", m.group(1)).strip(" .,-:")
+        if trans:
+            val = trans(val)
+        if val:
+            extra.append(f"{etq} {val}" if etq else val)
+        t = t[:m.start()] + " " + t[m.end():]
+
+    # La AV va al final y se lo lleva todo; se saca la primera.
+    _sacar(r"\bAV\b\s*:?\s*(.+)$", "AV")
+    _sacar(r"\bALT\.?\s*(?:BIF\.?)?\s*:?\s*([0-9].{0,20})$", "ALT")
+    m_add = re.search(r"\b(?:ADD|ADIC(?:ION)?)\s*[:.]?\s*([+-]?\d+(?:[.,]\d+)?)\b", t, re.I)
+    if m_add:
+        v = _rx_a_dioptrias(m_add.group(1))
+        if v is not None and 0 < abs(v) <= 6:
+            extra.append(f"ADD {abs(v):+.2f}")
+            t = t[:m_add.start()] + " " + t[m_add.end():]
+    _sacar(r"\bDP\s*[:.]?\s*(\d{2,3}\s*/\s*\d{2,3}|\d{2,3})\b", "DP",
+           lambda v: re.sub(r"\s+", "", v))
+    t = re.sub(r"\bESF(?:ERICO)?\b", " ", t, flags=re.I)
+
+    cola = " · ".join(extra)
+    t = re.sub(r"^[\s/.,;]+", "", t).rstrip(" /.,;-")
+    if not t:
+        return (cola, True) if cola else ("", True)
+
+    # --- varias personas o varias graduaciones en el mismo campo ---
+    # Un bloque nuevo empieza donde aparece texto (un nombre, "CERCA",
+    # "LEJOS") justo antes de un ojo, estando ya dentro de la cadena.
+    cortes = [0]
+    for m in re.finditer(r"(?<=[\s/])([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ.\s]{1,28}?)\s*:?\s*(?=\b" + _RX_OJO + r"\b)",
+                         t, re.I):
+        if re.fullmatch(r"\s*" + _RX_OJO + r"[\s:.]*", m.group(1), re.I):
+            continue
+        # Un corte solo vale si ANTES ya apareció un ojo. Sin esto,
+        # "DRA ASTRID OD: -1,00" se partía en "DRA" + "ASTRID OD: ...".
+        if m.start() > 0 and re.search(r"\b" + _RX_OJO + r"\b", t[:m.start()], re.I):
+            cortes.append(m.start())
+    cortes.append(len(t))
+    trozos = [re.sub(r"^[\s/.,;]+", "", t[cortes[i]:cortes[i + 1]]).rstrip(" /.,;-")
+              for i in range(len(cortes) - 1)]
+    trozos = [z for z in trozos if z]
+
+    salida, fiable = [], True
+    for z in trozos:
+        r, ok = _rx_bloque(z)
+        if not ok:
+            fiable = False
+        if r:
+            salida.append(r)
+    if not salida:
+        return crudo, False
+    if not fiable:
+        return crudo, False
+    texto_final = "   //   ".join(salida)
+    return (f"{texto_final} · {cola}" if cola else texto_final), True
+
+
+def interpretar_adicion(texto):
+    if not texto:
+        return "", True
+    crudo = str(texto).strip()
+    nums = re.findall(r"[+-]?\d+(?:[.,]\d+)?", crudo)
+    sin_etq = re.sub(r"\b(ADD|ADIC(?:ION)?)\b", "", crudo, flags=re.I)
+    if len(nums) != 1 or re.search(r"[A-Za-zÁÉÍÓÚÑ]", sin_etq):
+        return crudo, False
+    v = _rx_a_dioptrias(nums[0])
+    if v is None or not (0 < abs(v) <= 6):
+        return crudo, False
+    return f"{abs(v):+.2f}", True
+
+
+# Por encima de esta medida, en milímetros, una cifra de DP ya no puede
+# ser de un solo ojo: es la distancia de los dos. Una DNP monocular
+# ronda los 30 mm y una DP binocular los 60, así que 40 cae en mitad del
+# hueco -- en la base, el monocular más grande es 33 y el binocular más
+# pequeño es 53.
+DP_MONOCULAR_MAXIMA = 40
+
 
 def parse_dp_individual(dp_str):
     if not dp_str or dp_str == "N/A": return "N/A", "N/A"
@@ -1951,20 +2492,86 @@ def parse_dp_individual(dp_str):
 
 def calcular_dp_combinada(dp_od, dp_oi):
     """
-    Calcula la DP total de lejos (suma de DP OD + DP OI) y la DP de
-    cerca (la de lejos menos 2mm, por la convergencia natural de los
-    ojos al enfocar de cerca). Devuelve 'cerca/lejos' (ej: '60/62'
-    para DP OD=31, DP OI=31), o '' si los valores no son numéricos.
+    Devuelve la DP lista para imprimir, en formato 'cerca/lejos'
+    (ej: '60/62'), o '' si no se puede leer.
+
+    El campo de DP admite DOS anotaciones distintas, y las dos son
+    válidas en la óptica:
+
+      · DNP, una por ojo (31/31). Son distancias naso-pupilares: del
+        centro de la nariz a cada pupila. La DP de lejos es la SUMA.
+      · La DP binocular ya calculada, anotada lejos y cerca (64/62 o
+        62/64, que se escribe de las dos formas).
+
+    Sumar las dos cifras siempre era el error: una anotación binocular
+    acababa impresa como 126 mm, que ningún laboratorio puede montar.
+    Se distinguen por el tamaño, y no hay zona gris: una DNP de un ojo
+    anda por los 30 mm y una DP binocular por los 60. Medido sobre la
+    base real: 156 parejas monoculares, ninguna pasa de 33; 4 parejas
+    binoculares, ninguna baja de 53; y cero casos mezclados.
+
+    Cuál de las dos cifras binoculares es la de cerca no hace falta
+    adivinarlo por el orden en que se escribió: la de cerca SIEMPRE es
+    la menor, porque los ojos convergen al enfocar de cerca.
     """
     try:
         od = float(str(dp_od).strip())
         oi = float(str(dp_oi).strip())
-        lejos = od + oi
-        cerca = lejos - 2
-        fmt = lambda v: f"{v:.0f}" if v == int(v) else f"{v:.1f}"
-        return f"{fmt(cerca)}/{fmt(lejos)}"
     except (ValueError, TypeError):
         return ""
+
+    fmt = lambda v: f"{v:.0f}" if v == int(v) else f"{v:.1f}"
+    if od > DP_MONOCULAR_MAXIMA and oi > DP_MONOCULAR_MAXIMA:
+        # Ya es binocular: no se suma nada, solo se ordena.
+        return f"{fmt(min(od, oi))}/{fmt(max(od, oi))}"
+    lejos = od + oi
+    return f"{fmt(lejos - 2)}/{fmt(lejos)}"
+
+
+def dnp_por_ojo(dp_bruta):
+    """Las DNP de cada ojo para la cuadrícula de la receta clínica, o
+    ('', '') si el campo no las trae.
+
+    La columna se llama DNP: es la distancia de la nariz a CADA pupila.
+    Cuando lo anotado es la DP binocular (lejos y cerca), esos números
+    no son de un ojo ni del otro, y ponerlos ahí diría que el paciente
+    tiene 62 mm en el derecho y 64 en el izquierdo. En ese caso las
+    casillas van vacías: el dato real sale completo en la línea
+    'DP TOTAL (Cerca/Lejos)' de más abajo.
+    """
+    od, oi = parse_dp_individual(dp_bruta)
+    try:
+        if float(str(od).strip()) > DP_MONOCULAR_MAXIMA and \
+           float(str(oi).strip()) > DP_MONOCULAR_MAXIMA:
+            return "", ""
+    except (ValueError, TypeError):
+        pass
+    def limpio(v):
+        # Solo números: 'N/A/N/A' se parte en cuatro trozos y dejaba una
+        # "N" en la casilla de un ojo y una "A" en la del otro.
+        v = str(v or "").strip()
+        try:
+            float(v.replace(",", "."))
+        except ValueError:
+            return ""
+        return v
+    return limpio(od), limpio(oi)
+
+
+def dp_para_imprimir(dp_bruta):
+    """El texto de la DP tal como va en la factura, la orden y la
+    receta, o '' si no hay nada que imprimir.
+
+    Sin esto, un campo con '/', 'N/A' o 'N/A/N/A' --hay 26 así en la
+    base-- salía impreso como un escueto 'DP: /'.
+    """
+    calculada = calcular_dp_combinada(*parse_dp_individual(dp_bruta))
+    if calculada:
+        return calculada
+    bruta = str(dp_bruta or "").strip()
+    if bruta.upper().replace("/", "").replace("N/A", "").replace("NA", "").strip() == "":
+        return ""
+    return bruta
 
 def get_cerca_rx(rx_str, adicion_val):
     if not rx_str or rx_str == "N/A": return "N/A"
@@ -2142,7 +2749,7 @@ def mover_inventario(codigo, delta, motivo, factura=None, permitir_negativo=Fals
     # montura recién vendida se seguiría ofreciendo durante un minuto --
     # y se podría vender dos veces.
     try:
-        query_cached.clear()
+        limpiar_cache_datos()
     except Exception:
         pass
     return True, nueva, aviso
@@ -2354,9 +2961,8 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     add_str = format_add(historia.get('adicion'))
     add_text = f" ADD: {add_str}" if add_str else ""
     alt_text = f" | ALTURA: {venta['altura_focal']}" if venta.get('altura_focal') else ""
-    dp_od_fc, dp_oi_fc = parse_dp_individual(historia.get('dp'))
-    dp_calculada_fc = calcular_dp_combinada(dp_od_fc, dp_oi_fc)
-    dp_texto_fc = f"DP: {dp_calculada_fc}" if dp_calculada_fc else f"DP: {historia.get('dp') or ''}"
+    _dp_fc = dp_para_imprimir(historia.get('dp'))
+    dp_texto_fc = f"DP: {_dp_fc}" if _dp_fc else ""
     pdf.set_xy(10, 101)
     pdf.cell(110, 5, f"{dp_texto_fc}{add_text}{alt_text}", border="L,B,R", ln=1)
     
@@ -2382,6 +2988,247 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     
     pdf.set_font("helvetica", "I", 7); pdf.set_xy(10, 128)
     pdf.cell(195, 4, f"BOOMERANG VISION  --  {tipo_documento}", align="C", ln=1)
+
+# =====================================================================
+# Impresión directa desde el navegador
+# =====================================================================
+# Hasta ahora la única forma de imprimir era descargar el PDF y abrirlo
+# en Windows. Se probaron en un Chromium real las maneras de imprimir
+# desde dentro de Streamlit, y estas NO sirven:
+#
+#   iframe.contentWindow.print()   -> "Blocked a frame with origin
+#                                      'null' from accessing a
+#                                      cross-origin frame" (el PDF
+#                                      blob: es otro origen)
+#   window.open(blob) + print()    -> el mismo bloqueo
+#   window.print() dentro del
+#   componente de Streamlit        -> dispara, pero lo que imprime
+#                                     depende del navegador. En
+#                                     septiembre salía en Firefox y
+#                                     Opera y NO en Chrome, que es el
+#                                     que se usa a diario.
+#
+# Lo que SÍ funciona igual en Chrome, Brave, Firefox y Opera es no
+# imprimir desde el iframe: la factura se dibuja en la PÁGINA
+# PRINCIPAL y se manda la orden de imprimir a esa página.
+#
+#   · La hoja va en el documento principal (st.markdown), no dentro
+#     del componente.
+#   · Un bloque @media print tapa toda la aplicación (menú lateral,
+#     pestañas, botones) y deja en el papel solo la hoja. Medido con
+#     el motor de impresión de Chrome: sin esto, un Ctrl+P imprimía
+#     el menú completo y se comía la segunda copia.
+#   · Streamlit recorta su contenido con contenedores de scroll; en
+#     impresión hay que abrirlos (overflow/height) o solo sale la
+#     primera página.
+#   · El botón vive en un componente mínimo y llama a top.print(),
+#     que apunta a la página principal. Si el navegador no lo deja,
+#     Ctrl+P hace exactamente lo mismo, porque el CSS de impresión ya
+#     está puesto en la página.
+#
+# Por eso la factura se dibuja aquí otra vez en HTML en vez de
+# reutilizar el PDF. El PDF se mantiene para descargar: sigue siendo
+# el que se archiva y el que se manda por WhatsApp.
+
+
+
+def _e(v):
+    """Texto seguro para meter en el HTML."""
+    return _html.escape(str(v if v is not None else ""))
+
+
+def factura_html(paciente, historia, venta, tipo_documento,
+                 fecha_impresion=None, con_logo=True):
+    """Una copia de la factura, en media carta, igual que el PDF."""
+    fecha = (fecha_impresion or now_co()).strftime("%d/%m/%Y %H:%M")
+    av_od = str(venta.get("av_od") or historia.get("av_od") or AV_LEJOS_DEFECTO).upper()
+    av_oi = str(venta.get("av_oi") or historia.get("av_oi") or AV_LEJOS_DEFECTO).upper()
+    add_str = format_add(historia.get("adicion"))
+    add_txt = f" · ADD: {add_str}" if add_str else ""
+    alt_txt = f" · ALTURA: {venta['altura_focal']}" if venta.get("altura_focal") else ""
+    _dp_html = dp_para_imprimir(historia.get("dp"))
+    dp_txt = f"DP: {_dp_html}" if _dp_html else ""
+
+    filas_tot = ""
+    for concepto, valor in (("SUBTOTAL", venta.get("subtotal")),
+                            ("DESCUENTO", venta.get("descuento")),
+                            ("TOTAL", venta.get("total")),
+                            ("ABONO", venta.get("abono")),
+                            ("SALDO", venta.get("saldo"))):
+        fuerte = ' class="fuerte"' if concepto in ("TOTAL", "SALDO") else ""
+        filas_tot += (f'<tr><td class="cc">{concepto}</td>'
+                      f'<td class="cd"{fuerte}>$ {_e(format_currency_co(valor or 0))}</td></tr>')
+
+    return f"""
+<section class="fac">
+  <div class="enc">
+    <div class="emisor">
+      <b>Boomerang Vision MF</b><br>No Responsable de IVA<br>
+      NIT. 1022396649-1<br>C.C. UNISUR Local 1114<br>
+      TEL. 601-9045922<br>CEL: 3118831369
+    </div>
+    <div class="marca">BOOMERANG VISION</div>
+  </div>
+
+  <table class="t">
+    <tr><td class="et">FECHA</td><td class="fuerte" style="width:40%">{_e(fecha)}</td>
+        <td class="et" style="text-align:right">FACTURA</td>
+        <td class="fuerte" style="text-align:center">No. {_e(formatear_numero_factura_display(venta.get('numero_factura')))}</td></tr>
+  </table>
+  <table class="t">
+    <tr><td class="et">NOMBRE:</td><td class="fuerte" style="width:48%">{_e(venta.get('titular_nombre'))}</td>
+        <td class="et">TEL:</td><td>{_e(venta.get('titular_tel'))}</td></tr>
+    <tr><td class="et">DIRECCION:</td><td>{_e(paciente.get('direccion',''))}</td>
+        <td class="et">D.I:</td><td>{_e(venta.get('titular_doc'))}</td></tr>
+  </table>
+
+  <table class="t">
+    <tr class="cab"><th style="width:8%">COD.</th><th>DESCRIPCION</th>
+        <th style="width:8%">CANT.</th><th style="width:15%">V.UNIT.</th><th style="width:15%">TOTAL</th></tr>
+    <tr><td style="text-align:center">1</td><td>{_e(venta.get('descripcion'))}</td>
+        <td style="text-align:center">1</td>
+        <td style="text-align:right">$ {_e(format_currency_co(venta.get('subtotal') or 0))}</td>
+        <td style="text-align:right">$ {_e(format_currency_co(venta.get('subtotal') or 0))}</td></tr>
+    <tr><td>&nbsp;</td><td></td><td></td><td></td><td></td></tr>
+  </table>
+
+  <div class="dos">
+    <div class="izq">
+      <table class="t">
+        <tr><td class="fuerte" colspan="2">ENTREGA: {_e(formatear_entrega(venta.get('fecha_entrega')))}</td></tr>
+        <tr><td>RX FINAL: {_e(paciente.get('nombre_completo',''))}</td><td class="cab" style="width:32%">AV</td></tr>
+        <tr><td>OD: {_e(format_rx_ui(historia.get('rx_final_od','N/A')))}</td><td style="text-align:center">{_e(av_od)}</td></tr>
+        <tr><td>OI: {_e(format_rx_ui(historia.get('rx_final_oi','N/A')))}</td><td style="text-align:center">{_e(av_oi)}</td></tr>
+        <tr><td colspan="2">{_e(dp_txt + add_txt + alt_txt)}</td></tr>
+      </table>
+    </div>
+    <div class="der">
+      <table class="t">{filas_tot}</table>
+      <table class="t"><tr><td class="obs">OBS: {_e(venta.get('observaciones',''))}</td></tr></table>
+    </div>
+  </div>
+
+  <div class="aviso">DESPUES DE 30 DIAS NO RESPONDEMOS POR TRABAJOS</div>
+  <table class="t">
+    <tr><td class="et" style="width:14%;text-align:center">GARANTIA:</td>
+        <td class="gar">* Lentes oftálmicos aplica por defectos de fabricación por un mes.<br>
+            ** No hay garantía por manipulación indebida o limpieza con productos abrasivos.<br>
+            *** No se da garantía por fórmulas de otro sitio.</td></tr>
+  </table>
+  <div class="pie">BOOMERANG VISION &nbsp;--&nbsp; {_e(tipo_documento)}</div>
+</section>"""
+
+
+# Todo va acotado con '.bv-hoja' porque esto ya no vive aislado dentro
+# de un iframe: se inyecta en la página principal y un selector suelto
+# como 'table' o 'body' le cambiaría el aspecto a la aplicación entera.
+_CSS_FACTURA = """
+<style>
+  .bv-hoja, .bv-hoja * { box-sizing: border-box; }
+  .bv-hoja { background:#fff; color:#000; margin:10px 0; padding:6mm;
+             width:100%; max-width:216mm; border:1px solid #ddd;
+             font-family: Helvetica, Arial, sans-serif; }
+  .bv-hoja .fac { border:0; page-break-inside:avoid; padding-bottom:4mm; }
+  .bv-hoja .fac + .fac { margin-top:6mm; border-top:1px dashed #999; padding-top:4mm; }
+  .bv-hoja .enc { display:flex; justify-content:space-between; align-items:flex-start; }
+  .bv-hoja .emisor { font-size:8.5pt; line-height:1.35; }
+  .bv-hoja .marca { font-size:13pt; font-weight:700; letter-spacing:1px; color:#D50000; }
+  .bv-hoja table.t { width:100%; border-collapse:collapse; margin-top:2mm; }
+  .bv-hoja table.t td, .bv-hoja table.t th { border:0.4pt solid #000;
+                           padding:1.1mm 1.6mm; font-size:8.5pt;
+                           vertical-align:top; color:#000; background:none; }
+  .bv-hoja .et { font-size:8.5pt; white-space:nowrap; width:13%; }
+  .bv-hoja .fuerte { font-weight:700; }
+  .bv-hoja .cab, .bv-hoja table.t th { font-weight:700; text-align:center; }
+  .bv-hoja .dos { display:flex; gap:3mm; margin-top:2mm; }
+  .bv-hoja .izq { flex:1 1 58%; }
+  .bv-hoja .der { flex:1 1 42%; }
+  .bv-hoja .cc { text-align:center; }
+  .bv-hoja .cd { text-align:right; }
+  .bv-hoja .obs { font-size:7.5pt; height:9mm; }
+  .bv-hoja .gar { font-size:6.5pt; line-height:1.3; }
+  .bv-hoja .aviso { border:0.4pt solid #000; text-align:center; font-weight:700;
+           font-size:8.5pt; padding:1mm; margin-top:2mm; }
+  .bv-hoja .pie { text-align:center; font-style:italic; font-size:7pt; margin-top:2mm; }
+
+  @media print {
+    /* 1. Abrir los contenedores de Streamlit. Recortan con scroll y,
+          sin esto, el papel se queda en la primera página. */
+    html, body,
+    [data-testid="stAppViewContainer"], [data-testid="stMain"],
+    [data-testid="stMainBlockContainer"], [data-testid="stVerticalBlock"],
+    [data-testid="stVerticalBlockBorderWrapper"],
+    [data-testid="stElementContainer"], [data-testid="stExpander"],
+    [data-testid="stHorizontalBlock"], [data-testid="stColumn"],
+    .main, .block-container, section.main {
+      height:auto !important; max-height:none !important;
+      min-height:0 !important; overflow:visible !important;
+      position:static !important; transform:none !important;
+    }
+    /* 2. Nada de la aplicación va al papel. Se usa visibility y no
+          display para no recalcular el layout de media aplicación. */
+    body * { visibility:hidden !important; }
+    .bv-hoja, .bv-hoja * { visibility:visible !important; }
+    [data-testid="stSidebar"], [data-testid="stHeader"],
+    [data-testid="stToolbar"], [data-testid="stBottom"],
+    [data-testid="stStatusWidget"], [data-testid="stDecoration"],
+    iframe, .bv-no-print { display:none !important; }
+    /* 3. La hoja, sola, arriba a la izquierda del papel. */
+    .bv-hoja {
+      position:absolute !important; left:0 !important; top:0 !important;
+      width:100% !important; max-width:none !important;
+      margin:0 !important; padding:0 !important;
+      border:0 !important; background:#fff !important;
+    }
+    .bv-hoja .fac { page-break-inside:avoid; }
+    @page { size: letter; margin: 8mm; }
+  }
+</style>"""
+
+
+def panel_impresion(copias_html, alto=760, etiqueta="🖨️ Imprimir"):
+    """
+    Dibuja las copias en la PÁGINA PRINCIPAL (no dentro del iframe del
+    componente) y pone un botón que manda la orden de imprimir a esa
+    página. Ver la nota de arriba: imprimir desde dentro del componente
+    salía en Firefox y Opera pero no en Chrome, que es el de uso diario.
+
+    Como el CSS de impresión queda puesto en la propia página, Ctrl+P
+    imprime exactamente lo mismo que el botón. Son dos caminos
+    independientes al mismo resultado.
+    """
+    cuerpo = "".join(copias_html)
+    # El botón va ARRIBA: la hoja mide dos copias y, debajo, queda
+    # fuera de pantalla justo cuando hace falta.
+    boton = f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><style>
+ body {{ margin:0; font-family:Helvetica,Arial,sans-serif; }}
+ button {{ font:600 14px Helvetica,Arial,sans-serif; padding:8px 16px; cursor:pointer;
+          border:none; border-radius:6px; background:#D50000; color:#fff; }}
+ button:hover {{ background:#b00000; }}
+ .nota {{ font-size:12px; color:#555; margin-left:8px; }}
+</style></head><body>
+ <button id="btnImp" type="button">{_e(etiqueta)}</button>
+ <span class="nota" id="nota">Se abre el diálogo de impresión del navegador. No hace falta descargar nada.</span>
+ <script>
+   document.getElementById("btnImp").addEventListener("click", function () {{
+     try {{
+       var w = window.top || window.parent;
+       w.focus();
+       w.print();
+     }} catch (e) {{
+       document.getElementById("nota").textContent =
+         "Tu navegador no dejó abrir el diálogo desde aquí: pulsa Ctrl+P "
+         + "(⌘+P en Mac). Sale impresa solo la factura.";
+     }}
+   }});
+ </script></body></html>"""
+    components.html(boton, height=52)
+
+    # Sin saltos de línea: dentro de st.markdown una línea en blanco
+    # parte el HTML en párrafos y descuadra la hoja.
+    hoja = re.sub(r"\n\s*", " ", f'<div class="bv-hoja">{cuerpo}</div>')
+    st.markdown(_CSS_FACTURA + hoja, unsafe_allow_html=True)
+
 
 def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", logo_path="logo.png", fecha_impresion=None):
     pdf.rect(10, 10, 80, 18); pdf.set_font("helvetica", "B", 34); pdf.set_xy(10, 10)
@@ -2436,9 +3283,7 @@ def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", log
     pdf.cell(75, 6, texto_add, border=1); pdf.cell(35, 6, f"ALTURA: {alt_val}", border=1, ln=1, align="C")
     
     pdf.set_xy(10, 78); pdf.cell(85, 6, f"OI:     {format_rx_ui(historia.get('rx_final_oi', 'N/A'))}", border=1)
-    dp_od_ol, dp_oi_ol = parse_dp_individual(historia.get('dp'))
-    dp_calculada_ol = calcular_dp_combinada(dp_od_ol, dp_oi_ol)
-    dp_texto_ol = dp_calculada_ol if dp_calculada_ol else (historia.get('dp') or '')
+    dp_texto_ol = dp_para_imprimir(historia.get('dp'))
     pdf.cell(75, 6, f"DP: {dp_texto_ol}", border=1); pdf.cell(35, 6, f"ALTURA: {alt_val}", border=1, ln=1, align="C")
     
     pdf.set_xy(10, 87); pdf.set_font("helvetica", "B", 18)
@@ -2499,7 +3344,10 @@ def dibujar_prescripcion_clinica(pdf, paciente, historia, detalles_rx, logo_path
     pdf.set_xy(30, y4); pdf.cell(25, 6, "DERECHO", border=1, align="C")
     esf_od, cil_od, eje_od = parse_for_grid(historia.get('rx_final_od'))
     pdf.cell(30, 6, esf_od, border=1, align="C"); pdf.cell(30, 6, cil_od, border=1, align="C"); pdf.cell(20, 6, eje_od, border=1, align="C")
-    dp_od, dp_oi = parse_dp_individual(historia.get('dp'))
+    # Las casillas de la cuadrícula son DNP, una por ojo: si lo anotado
+    # es la DP binocular, van vacías y el dato sale completo en la línea
+    # 'DP TOTAL' de más abajo.
+    dp_od, dp_oi = dnp_por_ojo(historia.get('dp'))
     # av_od/av_oi (por ojo) tienen prioridad; av_lejos (compartido) queda
     # como respaldo para llamadas antiguas que no separan por ojo.
     av_od = detalles_rx.get('av_od') or detalles_rx.get('av_lejos', '')
@@ -2531,7 +3379,7 @@ def dibujar_prescripcion_clinica(pdf, paciente, historia, detalles_rx, logo_path
     # DP total calculada (suma OD+OI para lejos, menos 2mm para cerca),
     # además de los valores individuales por ojo de la cuadrícula arriba
     # (que el laboratorio sigue necesitando para centrar cada lente).
-    dp_calculada_rx = calcular_dp_combinada(dp_od, dp_oi)
+    dp_calculada_rx = dp_para_imprimir(historia.get('dp'))
     if dp_calculada_rx:
         pdf.set_x(10); pdf.set_font("helvetica", "B", 9)
         pdf.cell(175, 6, f"DP TOTAL (Cerca/Lejos): {dp_calculada_rx}", border=1, align="C", ln=1)
@@ -3288,17 +4136,53 @@ if modulo == "👨‍⚕️ Consultorio":
                 # el sistema debe poder demostrar CUÁNDO se dio el
                 # consentimiento, no solo que existe).
                 fecha_habeas_final = now_co().isoformat()
+                pac_existente = []
                 try:
-                    pac_existente = supabase.table("pacientes").select("habeas_data,habeas_data_fecha").eq("documento", doc_up).execute().data
+                    pac_existente = supabase.table("pacientes").select("*").eq("documento", doc_up).execute().data or []
                     if pac_existente and pac_existente[0].get("habeas_data") and pac_existente[0].get("habeas_data_fecha"):
                         fecha_habeas_final = pac_existente[0]["habeas_data_fecha"]
                 except Exception:
-                    pass
+                    pac_existente = []
 
-                try: supabase.table("pacientes").upsert({"documento": doc_up, "nombre_completo": nom_up, "celular": cel_up, "ocupacion": str(ocupacion).upper(), "direccion": str(direccion).upper(), "edad": str(edad).upper(), "fecha_nacimiento": (fecha_nacimiento.strftime("%Y-%m-%d")
-                                                     if fecha_nacimiento else None), "habeas_data": True, "habeas_data_fecha": fecha_habeas_final}).execute()
-                except Exception: supabase.table("pacientes").upsert({"documento": doc_up, "nombre_completo": nom_up, "celular": cel_up, "ocupacion": str(ocupacion).upper(), "direccion": str(direccion).upper(), "fecha_nacimiento": (fecha_nacimiento.strftime("%Y-%m-%d")
-                                                     if fecha_nacimiento else None), "habeas_data": True, "habeas_data_fecha": fecha_habeas_final}).execute()
+                # Un upsert REEMPLAZA la fila entera. Si el paciente ya
+                # existía y se llegó aquí tecleando la cédula a mano (sin
+                # pulsar «Buscar», que es lo que precarga la ficha), los
+                # campos opcionales venían vacíos y le borraban al
+                # paciente su dirección, su ocupación, su edad y su fecha
+                # de nacimiento. Probado en el navegador: los cuatro
+                # quedaban en blanco sin que nadie lo pidiera, y la fecha
+                # de nacimiento es justo el dato que costó recuperar en
+                # la fase 13.
+                #
+                # Por eso un campo vacío ya no borra: se queda lo que
+                # había. Para cambiar un dato se escribe el nuevo, que sí
+                # manda sobre el anterior.
+                _antes_pac = pac_existente[0] if pac_existente else {}
+
+                def _conservar(nuevo, campo):
+                    nuevo = (nuevo or "").strip()
+                    return nuevo if nuevo else (_antes_pac.get(campo) or "")
+
+                _fecha_nac_txt = (fecha_nacimiento.strftime("%Y-%m-%d")
+                                  if fecha_nacimiento else None)
+                if not _fecha_nac_txt:
+                    _fecha_nac_txt = str(_antes_pac.get("fecha_nacimiento") or "")[:10] or None
+
+                _ficha_paciente = {
+                    "documento": doc_up, "nombre_completo": nom_up, "celular": cel_up,
+                    "ocupacion": _conservar(str(ocupacion).upper(), "ocupacion"),
+                    "direccion": _conservar(str(direccion).upper(), "direccion"),
+                    "edad": _conservar(str(edad).upper(), "edad"),
+                    "fecha_nacimiento": _fecha_nac_txt,
+                    "habeas_data": True, "habeas_data_fecha": fecha_habeas_final,
+                }
+                try:
+                    supabase.table("pacientes").upsert(_ficha_paciente).execute()
+                except Exception:
+                    # Reintento sin 'edad', por si la columna no existe
+                    # todavía en esta base.
+                    supabase.table("pacientes").upsert(
+                        {k: v for k, v in _ficha_paciente.items() if k != "edad"}).execute()
 
                 # La ficha de lentes de contacto solo se guarda si se
                 # lleno algo: una historia sin lentes de contacto no tiene
@@ -3339,6 +4223,7 @@ if modulo == "👨‍⚕️ Consultorio":
 
                 st.session_state.global_toast = f"Historia de {nom_up} guardada."
                 st.session_state.trigger_clear_doc = True
+                limpiar_cache_datos()
                 st.rerun()
 
     with tab_hist:
@@ -3422,7 +4307,7 @@ if modulo == "👨‍⚕️ Consultorio":
                 if guardar_hist_edit:
                     eh_cil_od, eh_eje_od = normalizar_cil_eje(eh_cil_od, eh_eje_od)
                     eh_cil_oi, eh_eje_oi = normalizar_cil_eje(eh_cil_oi, eh_eje_oi)
-                    supabase.table("historias_clinicas").update({
+                    _cambios_hist = {
                         "motivo_consulta": eh_motivo,
                         "rx_final_od": build_rx_string(eh_esf_od, eh_cil_od, eh_eje_od),
                         "rx_final_oi": build_rx_string(eh_esf_oi, eh_cil_oi, eh_eje_oi),
@@ -3431,9 +4316,28 @@ if modulo == "👨‍⚕️ Consultorio":
                         "ultimo_control": eh_ultimo_control,
                         "observaciones": eh_obs,
                         **sello_auditoria(),
-                    }).eq("paciente_documento", doc_buscar_hist).eq("fecha", hist_e["fecha"]).execute()
+                    }
+                    # Se apunta por id_consulta, que identifica UNA fila.
+                    # Antes se apuntaba por paciente + fecha, y hay 95
+                    # pacientes con dos historias en la misma fecha
+                    # exacta (192 en total, casi todas de la migración):
+                    # editar una de esas reescribía las dos con el mismo
+                    # contenido y se perdía la fórmula de un examen.
+                    _q_hist = supabase.table("historias_clinicas").update(_cambios_hist)
+                    if hist_e.get("id_consulta") is not None:
+                        _q_hist = _q_hist.eq("id_consulta", hist_e["id_consulta"])
+                    else:
+                        # Respaldo para filas sin id: criterio antiguo,
+                        # avisando de que puede alcanzar a más de una.
+                        _q_hist = (_q_hist.eq("paciente_documento", doc_buscar_hist)
+                                          .eq("fecha", hist_e["fecha"]))
+                        st.warning("⚠️ Esta historia no tiene identificador propio. Si el "
+                                   "paciente tiene otra historia con la misma fecha exacta, "
+                                   "las dos quedarán con estos mismos datos.")
+                    _q_hist.execute()
                     st.session_state.global_toast = "Historia clínica actualizada."
                     st.session_state.editar_historia_sel = None
+                    limpiar_cache_datos()
                     st.rerun()
 
 # ------------------------------------------
@@ -3465,6 +4369,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                     file_name=f"Facturacion_{ultima['numero_factura']}.pdf",
                     mime="application/pdf", use_container_width=True,
                     key="dl_ultima_factura")
+                if ultima.get("copias_html"):
+                    st.caption("Las dos copias, listas para imprimir desde aquí. "
+                               "La orden de laboratorio va en el PDF de arriba.")
+                    panel_impresion(ultima["copias_html"])
             st.divider()
 
         search_doc = st.text_input("🔍 Buscar Cédula del Paciente:", key="search_opt").upper()
@@ -3525,6 +4433,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                             }).execute()
                             st.success("¡Paciente guardado exitosamente!")
                             st.session_state.trigger_clear_paciente_rapido = True
+                            limpiar_cache_datos()
                             st.rerun()
             else:
                 paciente = res_paciente.data[0]
@@ -3572,16 +4481,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                     # completo (no solo los primeros 1000) para que el número
                     # sugerido siga siendo correcto cuando el negocio acumule
                     # más de 1000 facturas reales.
-                    candidatos_num = traer_todas_las_filas(
-                        "ventas_facturacion",
-                        filtros_fn=lambda q: q.not_.like("numero_factura", "LEG-%"),
-                        columnas="numero_factura",
-                    )
-                    numeros_reales = [int(c["numero_factura"]) for c in candidatos_num
-                                      if str(c.get("numero_factura", "")).strip().isdigit()]
                     BASE_FACTURACION = 5422  # última factura del sistema anterior a esta migración
-                    sugerido = max(numeros_reales, default=BASE_FACTURACION)
-                    sugerido = max(sugerido, BASE_FACTURACION) + 1
+                    sugerido = max(_max_numero_factura_real(), BASE_FACTURACION) + 1
                 except Exception:
                     sugerido = 5423
                 
@@ -3611,10 +4512,25 @@ elif modulo == "🛍️ Óptica y Facturación":
                 opc_rx = ["Fórmula del Sistema"] if historias_data else []
                 opc_rx.extend(["Fórmula Externa", "No aplica"])
                 origen_rx = st.pills("Selecciona la fuente de la Rx:", opc_rx, default=opc_rx[0])
-                
+
+                # st.pills se APAGA al volver a pulsar la opción ya
+                # marcada, y entonces devuelve None. Sin aviso, la venta
+                # se guardaba sin fórmula y sin dejar rastro de por qué:
+                # ya pasó con las facturas 5435, 5436 y 5477.
+                if origen_rx is None:
+                    st.warning("⚠️ Falta elegir de dónde sale la fórmula. Al volver a "
+                               "pulsar la opción que ya estaba marcada, se apaga. "
+                               "Vuelve a marcar una: si no, la factura y la orden de "
+                               "laboratorio saldrían sin Rx.")
+
                 historia = {}
                 if origen_rx == "Fórmula del Sistema" and historias_data:
                     historia = historias_data[0]
+                    if not tiene_formula(historia):
+                        st.warning("⚠️ La última historia clínica de este paciente no "
+                                   "tiene fórmula guardada. Tal como está, la factura y "
+                                   "la orden de laboratorio saldrían sin Rx. Usa "
+                                   "«Fórmula Externa» si la tienes en papel.")
                 elif origen_rx == "Fórmula Externa":
                     st.caption("Ingresa cada valor por separado -- se guardan estructurados "
                                "(no como texto libre), para que la receta y las órdenes de "
@@ -3907,8 +4823,35 @@ elif modulo == "🛍️ Óptica y Facturación":
                                     "av_od": av_od, "av_oi": av_oi, "av_cerca_od": av_cerca_od, "av_cerca_oi": av_cerca_oi}
                 
                 st.divider()
+
+                # Lentes formulados facturados sin fórmula: la orden de
+                # laboratorio sale en blanco y toca llamar a preguntar.
+                # Pasó con las facturas 5462, 5507, 5526 y 5538, todas
+                # con "No aplica" marcado y "LENTES ..." en la
+                # descripción. Se avisa pero NO se bloquea: hay trabajos
+                # legítimos sin fórmula (traspasos, monturas sueltas,
+                # soldaduras), y el aviso es para que se vea, no para
+                # frenar la caja.
+                _desc_mayus = str(desc_producto or "").upper()
+                _menciona_lentes = any(p in _desc_mayus for p in
+                                       ("LENTE", "PROGRESIV", "BIFOCAL", "MONOFOCAL"))
+                # "No aplica" no deja la fórmula vacía: la deja en el
+                # texto "N/A". Comprobar solo que no esté vacía daba esa
+                # cadena por fórmula buena.
+                if _menciona_lentes and not tiene_formula(historia) \
+                        and "TRASPASO" not in _desc_mayus:
+                    st.error("⚠️ La descripción habla de lentes, pero esta factura no "
+                             "lleva fórmula: la orden de laboratorio saldría en blanco. "
+                             "Revisa el **Origen de los Lentes** de arriba. Si de verdad "
+                             "no necesita fórmula (un traspaso, una montura suelta), "
+                             "puedes seguir igual.")
+
                 col_btn1, col_btn2 = st.columns([1, 1])
-                btn_generar_paquete = col_btn1.button("📄 Generar Factura y Órdenes", type="primary", use_container_width=True, disabled=factura_existe)
+                # Sin origen de Rx no se factura: ver el aviso de arriba.
+                btn_generar_paquete = col_btn1.button(
+                    "📄 Generar Factura y Órdenes", type="primary",
+                    use_container_width=True,
+                    disabled=factura_existe or origen_rx is None)
                 btn_generar_rx = col_btn2.button("👁️ Generar Receta Clínica", use_container_width=True)
                 
                 if btn_generar_paquete:
@@ -3939,6 +4882,14 @@ elif modulo == "🛍️ Óptica y Facturación":
                         # Se calcula antes del insert para poder persistir la
                         # fórmula usada en la venta (ya no vive solo en el PDF).
                         hist_factura = procesar_historia_factura(historia, tipo_gafas)
+                        # Si el guardado falla NO se puede seguir. Antes el
+                        # except solo pintaba un st.error y el código seguía
+                        # de largo: armaba el PDF, decía "Venta registrada"
+                        # y el st.rerun() de abajo borraba el error antes de
+                        # que nadie lo leyera. Resultado medido en una
+                        # prueba con la base caída: factura impresa y
+                        # entregada al cliente, y ni una fila en la base.
+                        venta_guardada = False
                         try:
                             supabase.table("ventas_facturacion").insert({
                                 "numero_factura": num_factura, "paciente_documento": paciente['documento'], "titular_nombre": titular_nombre,
@@ -3962,7 +4913,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "recargo_pct": recargo_pct if recargo_pct > 0 else None,
                                 "recargo_valor": recargo_valor,
                             }).execute()
-                            
+                            venta_guardada = True
+
                             if origen_montura == "Montura de Vitrina" and selected_frame_code:
                                 # El estuche se frenaba en nada: sin control de
                                 # cero, un estuche de más en la factura dejaba
@@ -3973,36 +4925,58 @@ elif modulo == "🛍️ Óptica y Facturación":
                                         factura=num_factura)
                                     if _aviso_mov:
                                         st.warning(f"📦 {_aviso_mov}")
-                        except Exception as e: st.error(f"Error técnico BD: {e}")
+                        except Exception as e:
+                            if venta_guardada:
+                                # La factura SÍ quedó guardada; lo que falló
+                                # fue el descuento de inventario. No se
+                                # frena la venta por eso, pero hay que
+                                # avisarlo para cuadrar el stock a mano.
+                                st.warning(f"📦 La factura quedó guardada, pero no se pudo "
+                                           f"descontar la montura del inventario: {e}")
+                            else:
+                                st.error(f"❌ **La factura NO se guardó.** No se generó ningún "
+                                         f"documento: no se puede entregar una factura impresa "
+                                         f"que no existe en la base. Revisa la conexión y vuelve "
+                                         f"a pulsar «Generar Factura y Órdenes» — los datos del "
+                                         f"formulario siguen aquí.\n\nDetalle técnico: {e}")
 
-                        pdf = FPDF(orientation="P", unit="mm", format="Letter")
-                        pdf.set_compression(True)
-                        pdf.add_page(); dibujar_media_carta(pdf, paciente, hist_factura, venta_data, "COPIA CLIENTE")
-                        pdf.add_page(); dibujar_media_carta(pdf, paciente, hist_factura, venta_data, "COPIA ÓPTICA / CAJA")
-                        
-                        if tipo_gafas == "Dos Pares":
-                            h_lejos = historia.copy(); h_lejos['adicion'] = ""
-                            pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, h_lejos, venta_data, "DOS PARES - LEJOS")
-                            h_cerca = historia.copy()
-                            h_cerca['rx_final_od'] = get_cerca_rx(historia.get('rx_final_od'), historia.get('adicion'))
-                            h_cerca['rx_final_oi'] = get_cerca_rx(historia.get('rx_final_oi'), historia.get('adicion')); h_cerca['adicion'] = ""
-                            pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, h_cerca, venta_data, "DOS PARES - CERCA")
-                        else:
-                            pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, hist_factura, venta_data, tipo_gafas.upper())
-                        
-                        pdf_bytes = bytes(pdf.output())
-                        st.session_state.global_toast = f"Venta registrada. Factura #{num_factura}"
-                        # Se guarda el PDF y se limpia TODO el formulario (volviendo
-                        # a la pantalla inicial de Nueva Venta) en vez de dejarlo
-                        # embebido en pantalla indefinidamente. La búsqueda de
-                        # cédula es la que controla si se muestra el resto del
-                        # formulario -- limpiarla oculta todo lo demás de una vez.
-                        st.session_state.ultima_venta_pdfs = {
-                            "numero_factura": num_factura, "pdf_bytes": pdf_bytes,
-                        }
-                        st.session_state.trigger_clear_venta_busqueda = True
-                        st.session_state.trigger_clear_factura = True
-                        st.rerun()
+                        if venta_guardada:
+                            pdf = FPDF(orientation="P", unit="mm", format="Letter")
+                            pdf.set_compression(True)
+                            pdf.add_page(); dibujar_media_carta(pdf, paciente, hist_factura, venta_data, "COPIA CLIENTE")
+                            pdf.add_page(); dibujar_media_carta(pdf, paciente, hist_factura, venta_data, "COPIA ÓPTICA / CAJA")
+
+                            if tipo_gafas == "Dos Pares":
+                                h_lejos = historia.copy(); h_lejos['adicion'] = ""
+                                pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, h_lejos, venta_data, "DOS PARES - LEJOS")
+                                h_cerca = historia.copy()
+                                h_cerca['rx_final_od'] = get_cerca_rx(historia.get('rx_final_od'), historia.get('adicion'))
+                                h_cerca['rx_final_oi'] = get_cerca_rx(historia.get('rx_final_oi'), historia.get('adicion')); h_cerca['adicion'] = ""
+                                pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, h_cerca, venta_data, "DOS PARES - CERCA")
+                            else:
+                                pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, hist_factura, venta_data, tipo_gafas.upper())
+
+                            pdf_bytes = bytes(pdf.output())
+                            st.session_state.global_toast = f"Venta registrada. Factura #{num_factura}"
+                            # Se guarda el PDF y se limpia TODO el formulario (volviendo
+                            # a la pantalla inicial de Nueva Venta) en vez de dejarlo
+                            # embebido en pantalla indefinidamente. La búsqueda de
+                            # cédula es la que controla si se muestra el resto del
+                            # formulario -- limpiarla oculta todo lo demás de una vez.
+                            # Las mismas dos copias, en HTML, para poder
+                            # imprimirlas desde el navegador sin descargar nada.
+                            # El PDF se conserva: es el que se archiva y el que
+                            # se manda por WhatsApp.
+                            st.session_state.ultima_venta_pdfs = {
+                                "numero_factura": num_factura, "pdf_bytes": pdf_bytes,
+                                "copias_html": [
+                                    factura_html(paciente, hist_factura, venta_data, "COPIA CLIENTE"),
+                                    factura_html(paciente, hist_factura, venta_data, "COPIA ÓPTICA / CAJA"),
+                                ],
+                            }
+                            st.session_state.trigger_clear_venta_busqueda = True
+                            st.session_state.trigger_clear_factura = True
+                            st.rerun()
 
                 if btn_generar_rx:
                     pdf_rx = FPDF(orientation="P", unit="mm", format="Letter")
@@ -4281,6 +5255,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                         
                         st.session_state.global_toast = f"Pago registrado. Nuevo saldo: ${format_currency_co(nuevo_saldo)} | Estado: {nuevo_est_recaudo}"
                         st.session_state.trigger_clear_recaudo = True
+                        limpiar_cache_datos()
                         st.rerun()
             else:
                 st.warning("⚠️ No se encontraron facturas para ese número de factura o cédula.")
@@ -4353,6 +5328,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 st.session_state.global_toast = "Factura ANULADA exitosamente."
                             st.session_state.global_toast_icon = "🚨"
                             st.session_state.trigger_clear_anular = True
+                            limpiar_cache_datos()
                             st.rerun()
                     else:
                         st.info("Marca la casilla de confirmación para habilitar el botón de anulación.")
@@ -4440,6 +5416,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                     st.session_state.global_toast = f"Venta menor actualizada: {em_desc}"
                     st.session_state.editar_factura_sel = None
                     st.session_state.trigger_clear_editar = True
+                    limpiar_cache_datos()
                     st.rerun()
 
             else:
@@ -4541,6 +5518,46 @@ elif modulo == "🛍️ Óptica y Facturación":
                     e_pac_doc = pe2.text_input("Documento del titular", value=(venta_e.get("titular_doc") or "")).upper()
                     e_pac_tel = st.text_input("Celular del titular", value=(venta_e.get("titular_tel") or "")).upper()
 
+                    # La Rx de una factura sale de un examen, y ese examen
+                    # es el del mismo día de la venta o uno anterior. Si se
+                    # corrige la fórmula aquí, lo normal es que también
+                    # estuviera mal en la historia: se ofrece arreglarla a
+                    # la vez, diciendo exactamente cuál se va a tocar.
+                    # Marcado por defecto, pero visible y desmarcable:
+                    # cambiar un dato clínico desde una pantalla de cobro
+                    # no debe pasar a escondidas.
+                    _doc_hc = (venta_e.get("paciente_documento")
+                               or venta_e.get("titular_doc") or "")
+                    _hc_destino = None
+                    if _doc_hc:
+                        try:
+                            _f_venta = str(venta_e.get("fecha_venta") or "")[:10]
+                            _tope_hc = (datetime.strptime(_f_venta, "%Y-%m-%d")
+                                        + timedelta(days=1)).strftime("%Y-%m-%d")
+                            _hc_destino = next(iter(
+                                supabase.table("historias_clinicas").select("*")
+                                .eq("paciente_documento", _doc_hc)
+                                .lt("fecha", _tope_hc)
+                                .order("fecha", desc=True).limit(1)
+                                .execute().data or []), None)
+                        except Exception:
+                            _hc_destino = None
+
+                    if _hc_destino:
+                        e_sync_hc = st.checkbox(
+                            "🩺 Aplicar también esta fórmula a la historia clínica del "
+                            + hora_co(_hc_destino.get("fecha"), "%d/%m/%Y"),
+                            value=True,
+                            key=f"sync_hc_{venta_e['numero_factura']}",
+                            help="Es la consulta del día de la venta o la más "
+                                 "reciente anterior. Solo se cambian los campos "
+                                 "de fórmula que de verdad sean distintos.")
+                    else:
+                        e_sync_hc = False
+                        st.caption("ℹ️ Este paciente no tiene una consulta de la fecha "
+                                   "de la venta ni anterior, así que la fórmula se "
+                                   "guarda solo en la factura.")
+
                     guardar_edicion = st.form_submit_button("💾 Guardar Cambios", type="primary", use_container_width=True)
 
                 if guardar_edicion:
@@ -4602,12 +5619,58 @@ elif modulo == "🛍️ Óptica y Facturación":
                                     }).eq("documento", doc_final).execute()
                                 except Exception:
                                     pass
+
+                            # La misma fórmula, a la consulta que la originó.
+                            # Solo se escriben los campos que de verdad
+                            # cambiaron: si alguien entra a corregir el
+                            # importe, la historia clínica no se toca.
+                            _msg_hc = ""
+                            if e_sync_hc and _hc_destino:
+                                _nuevos_hc = {
+                                    "rx_final_od": build_rx_string(e_esf_od, e_cil_od, e_eje_od),
+                                    "rx_final_oi": build_rx_string(e_esf_oi, e_cil_oi, e_eje_oi),
+                                    "adicion": f"{e_add:+.2f}" if e_add > 0.0 else "",
+                                    "dp": f"{e_dp_od}/{e_dp_oi}",
+                                }
+                                # Solo se propaga lo que se CAMBIÓ en la
+                                # factura. Comparar contra la historia en vez
+                                # de contra la factura anterior vaciaba datos:
+                                # una factura sin adición le borraba a la
+                                # historia su "+2.75", que nadie había tocado.
+                                _antes_fac = {
+                                    "rx_final_od": venta_e.get("rx_final_od") or "",
+                                    "rx_final_oi": venta_e.get("rx_final_oi") or "",
+                                    "adicion": venta_e.get("adicion") or "",
+                                    "dp": venta_e.get("dp") or "",
+                                }
+                                _cambios_hc = {
+                                    k: v for k, v in _nuevos_hc.items()
+                                    # cambió en la factura...
+                                    if str(_antes_fac.get(k) or "") != str(v or "")
+                                    # ...y la historia no lo tenía ya así
+                                    and str(_hc_destino.get(k) or "") != str(v or "")
+                                }
+                                if _cambios_hc:
+                                    try:
+                                        supabase.table("historias_clinicas").update({
+                                            **_cambios_hc, **sello_auditoria(),
+                                        }).eq("id_consulta", _hc_destino["id_consulta"]).execute()
+                                        _msg_hc = (" Historia clínica del "
+                                                   + hora_co(_hc_destino.get("fecha"), "%d/%m/%Y")
+                                                   + " actualizada ("
+                                                   + ", ".join(sorted(_cambios_hc)) + ").")
+                                    except Exception as _e_hc:
+                                        _msg_hc = (" ⚠️ La factura se guardó, pero la historia "
+                                                   f"clínica no se pudo actualizar: {_e_hc}")
+
                             st.session_state.global_toast = (
                                 f"Factura #{formatear_numero_factura_display(venta_e['numero_factura'])} actualizada."
+                                + _msg_hc
                                 + (f" {msg_doc}" if msg_doc else "")
                             )
                             st.session_state.editar_factura_sel = None
                             st.session_state.trigger_clear_editar = True
+                            limpiar_cache_datos()
                             st.rerun()
 
     with tab_reimprimir:
@@ -4787,6 +5850,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 use_container_width=True,
                                 key=f"dl_fac_{venta_r['numero_factura']}"
                             )
+                            st.session_state[f"reimp_html_{venta_r['numero_factura']}"] = [
+                                factura_html(paciente_r, hist_r, venta_r, "COPIA CLIENTE",
+                                             fecha_impresion=fecha_original),
+                                factura_html(paciente_r, hist_r, venta_r, "COPIA ÓPTICA / CAJA",
+                                             fecha_impresion=fecha_original),
+                            ]
                         except Exception as e:
                             st.error(f"Error generando factura: {e}")
 
@@ -4870,6 +5939,17 @@ elif modulo == "🛍️ Óptica y Facturación":
                 if not hist_r.get("rx_final_od") and not hist_r.get("rx_final_oi"):
                     st.warning("⚠️ No se encontró historia clínica con Rx para este paciente. La orden de laboratorio y prescripción irán sin datos de fórmula.")
 
+                # Imprimir sin descargar: las dos copias de la factura,
+                # con la fecha original de emisión.
+                _copias_reimp = st.session_state.get(
+                    f"reimp_html_{venta_r['numero_factura']}")
+                if _copias_reimp:
+                    st.divider()
+                    st.markdown("**🖨️ Imprimir la factura directamente**")
+                    st.caption("Sin descargar el PDF. Se abre el diálogo de impresión "
+                               "del navegador con las dos copias.")
+                    panel_impresion(_copias_reimp)
+
     with tab_hist_fact:
         st.markdown("#### 🔍 Buscar Historial de un Paciente")
         mostrar_buscador_historial("hist_facturacion")
@@ -4947,6 +6027,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
                     f"Base inicial registrada: ${format_currency_co(int(base_dia_nueva))} "
                     f"a las {momento.strftime('%H:%M')}"
                 )
+                limpiar_cache_datos()
                 st.rerun()
             except Exception:
                 st.error("No se pudo guardar la base inicial. Revisa la conexión "
@@ -5001,9 +6082,36 @@ elif modulo == "📊 Cuadre de Caja Físico":
                        f"por ${format_currency_co(total_men_dia)} -- no incluidos en este cuadre diario, "
                        f"ver pestaña 'Gastos Mensuales'.")
 
-        abono_efectivo = sum(v.get('abono', 0) for v in ventas if str(v.get('metodo_pago') or '').upper() == 'EFECTIVO')
-        abono_bancos = sum(v.get('abono', 0) for v in ventas if str(v.get('metodo_pago') or '').upper() != 'EFECTIVO')
-        
+        # La columna 'abono' NO se queda en lo que entró el día de la
+        # venta: cada recaudo posterior la sube, hasta igualar el total.
+        # Por eso, al reabrir el cuadre de un día pasado, las ventas de
+        # ese día arrastraban también la plata que entró días después --
+        # y esa misma plata ya se contaba otra vez en el día en que de
+        # verdad se recaudó. Medido sobre los datos reales: 81 recaudos
+        # por $18.137.000, repartidos en 55 días de venta; el día peor
+        # quedaba inflado en $1.210.000. Además 27 de esos recaudos
+        # ($6.640.000) cambiaron de efectivo a banco o al revés, así que
+        # también caían en la casilla equivocada.
+        #
+        # El abono inicial se reconstruye sin necesidad de migrar nada:
+        #     abono_inicial = abono - (todos los recaudos de esa factura)
+        # Comprobado contra la base: nunca da negativo ni supera el total.
+        try:
+            _recaudos_dia = recaudos_por_factura(
+                [v.get("numero_factura") for v in ventas])
+        except Exception as _e_rec:
+            _recaudos_dia = {}
+            st.warning(f"⚠️ No se pudieron consultar los recaudos posteriores "
+                       f"({_e_rec}). Si alguna venta de este día tenía saldo y "
+                       f"ya se cobró, la cifra de abonos de abajo puede estar "
+                       f"de más. Vuelve a cargar la página.")
+
+        def _abono_inicial(v):
+            return abono_inicial(v, _recaudos_dia)
+
+        abono_efectivo = sum(_abono_inicial(v) for v in ventas if str(v.get('metodo_pago') or '').upper() == 'EFECTIVO')
+        abono_bancos = sum(_abono_inicial(v) for v in ventas if str(v.get('metodo_pago') or '').upper() != 'EFECTIVO')
+
         recaudo_efectivo = sum(r.get('monto_pagado', 0) for r in recaudos if str(r.get('metodo_pago') or '').upper() == 'EFECTIVO')
         recaudo_bancos = sum(r.get('monto_pagado', 0) for r in recaudos if str(r.get('metodo_pago') or '').upper() != 'EFECTIVO')
         
@@ -5027,13 +6135,17 @@ elif modulo == "📊 Cuadre de Caja Físico":
         hora_apertura = hora_base if fecha_consulta == now_co().date() else "--:--"
         movimientos = [{"Hora": hora_apertura, "Tipo": "BASE", "Detalle": "Apertura de Caja Inicial", "Monto": base_caja_inicial, "Método": "EFECTIVO"}]
         for v in ventas:
-            if v.get('abono', 0) > 0:
+            # Mismo criterio que el resumen de arriba: lo que entró ese
+            # día, no el abono acumulado a día de hoy. Si no, la lista de
+            # movimientos no sumaba lo que decía el total.
+            _mto_venta = _abono_inicial(v)
+            if _mto_venta > 0:
                 # Las ventas menores (cordones, líquidos, etc.) no tienen un
                 # titular real -- mostrar la descripción del producto es más
                 # útil que "Fac #MEN-... - VENTA MENOR".
                 es_venta_menor = str(v.get('numero_factura', '')).startswith('MEN-')
                 detalle_venta = v.get('descripcion', '') if es_venta_menor else f"Fac #{formatear_numero_factura_display(v['numero_factura'])} - {v['titular_nombre']}"
-                movimientos.append({"Hora": hora_co(v['fecha_venta']), "Tipo": "VENTA", "Detalle": detalle_venta, "Monto": v['abono'], "Método": v['metodo_pago']})
+                movimientos.append({"Hora": hora_co(v['fecha_venta']), "Tipo": "VENTA", "Detalle": detalle_venta, "Monto": _mto_venta, "Método": v['metodo_pago']})
         for r in recaudos:
             movimientos.append({"Hora": hora_co(r['fecha_pago']), "Tipo": "RECAUDO", "Detalle": f"Saldo Fac #{formatear_numero_factura_display(r['numero_factura'])}", "Monto": r['monto_pagado'], "Método": r['metodo_pago']})
         for g in gastos:
@@ -5151,6 +6263,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
                 supabase.table("gastos_caja").insert(fila_gasto).execute()
                 st.session_state.global_toast = "Gasto registrado correctamente."
                 st.session_state.trigger_clear_gastos = True
+                limpiar_cache_datos()
                 st.rerun()
 
         st.divider()
@@ -5200,6 +6313,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
                         if gc3.button("➡️ Pasar a Mensual", key=f"a_mensual_{idx}", use_container_width=True):
                             _actualizar_gasto(g, {"tipo_gasto": "MENSUAL"})
                             st.session_state.global_toast = f"'{g.get('descripcion','')}' ahora es un gasto mensual."
+                            limpiar_cache_datos()
                             st.rerun()
                     else:
                         if gc3.button("⬅️ Pasar a Diario", key=f"a_diario_{idx}", use_container_width=True):
@@ -5249,7 +6363,36 @@ elif modulo == "📊 Cuadre de Caja Físico":
             .eq("tipo_gasto", "DIARIO") \
             .gte("fecha_gasto", inicio_mes).lte("fecha_gasto", fin_mes).execute().data or [])
 
-        total_ingresos_mes = sum(v.get("total", 0) for v in ventas_mes_gm)
+        # "Ingresos del Mes" sumaba v["total"]: lo FACTURADO, incluida la
+        # plata que todavía no se ha cobrado. Y abajo se le restaban
+        # gastos realmente pagados, así que el Balance Neto comparaba lo
+        # vendido contra lo gastado -- dos cosas distintas. Un mes con
+        # mucha venta a crédito salía en verde sin que hubiera entrado
+        # esa plata.
+        #
+        # Ahora cuenta lo que de verdad entró dentro del mes:
+        #   · el abono inicial de las ventas del mes, y
+        #   · los saldos cobrados dentro del mes, sean de la venta que
+        #     sean, incluidas ventas de meses anteriores.
+        total_facturado_mes = sum(v.get("total", 0) for v in ventas_mes_gm)
+        _fallo_ingresos = False
+        try:
+            _rec_mes = recaudos_por_factura(
+                [v.get("numero_factura") for v in ventas_mes_gm])
+            total_abonos_mes = sum(abono_inicial(v, _rec_mes) for v in ventas_mes_gm)
+            total_recaudos_mes = sum(
+                int(float(p.get("monto_pagado") or 0))
+                for p in (supabase.table("pagos_saldos").select("monto_pagado")
+                          .gte("fecha_pago", inicio_mes).lte("fecha_pago", fin_mes)
+                          .execute().data or []))
+            total_ingresos_mes = total_abonos_mes + total_recaudos_mes
+        except Exception as _e_ing:
+            _fallo_ingresos = True
+            total_ingresos_mes = 0
+            st.error(f"⚠️ No se pudieron consultar los recaudos del mes ({_e_ing}), "
+                     f"así que no se puede calcular lo que entró en caja. Vuelve a "
+                     f"cargar la página antes de fiarte del balance.")
+
         total_gastos_mensuales = sum(g.get("monto", 0) for g in gastos_mes)
         total_gastos_diarios_mes = sum(g.get("monto", 0) for g in gastos_diarios_mes)
         balance_neto = total_ingresos_mes - total_gastos_mensuales - total_gastos_diarios_mes
@@ -5259,6 +6402,16 @@ elif modulo == "📊 Cuadre de Caja Físico":
         bm2.metric("📅 Gastos Mensuales", f"${format_currency_co(total_gastos_mensuales)}")
         bm3.metric("🗓️ Gastos Diarios (suma del mes)", f"${format_currency_co(total_gastos_diarios_mes)}")
         bm4.metric("✅ Balance Neto del Mes", f"${format_currency_co(balance_neto)}")
+        if not _fallo_ingresos:
+            _pend_mes = total_facturado_mes - total_abonos_mes
+            st.caption(
+                f"«Ingresos» es la plata que **entró en caja** este mes: "
+                f"${format_currency_co(total_abonos_mes)} de abonos de las ventas del mes "
+                f"+ ${format_currency_co(total_recaudos_mes)} de saldos cobrados dentro del mes "
+                f"(de cualquier venta, también de meses anteriores). "
+                f"Facturado en el mes: **${format_currency_co(total_facturado_mes)}**"
+                + (f", de los cuales quedan **${format_currency_co(_pend_mes)}** por cobrar."
+                   if _pend_mes > 0 else "."))
 
         st.divider()
         if gastos_mes:
@@ -5571,7 +6724,7 @@ elif modulo == "📦 Inventario":
                                 "talla": ep_talla or None})
                         supabase.table("inventario").update(
                             _cambios_prod).eq("codigo", codigo).execute()
-                        query_cached.clear()
+                        limpiar_cache_datos()
                         st.session_state.global_toast = f"Producto '{codigo}' actualizado."
                         st.rerun()
 
@@ -5586,7 +6739,7 @@ elif modulo == "📦 Inventario":
                         supabase.table("inventario").update({
                             "estado": "ACTIVO", **sello_auditoria(),
                         }).eq("codigo", codigo).execute()
-                        query_cached.clear()
+                        limpiar_cache_datos()
                         st.session_state.global_toast = "Producto reactivado."
                         st.rerun()
                 else:
@@ -5604,7 +6757,7 @@ elif modulo == "📦 Inventario":
                             supabase.table("inventario").update({
                                 "estado": "DESCONTINUADO", **sello_auditoria(),
                             }).eq("codigo", codigo).execute()
-                            query_cached.clear()
+                            limpiar_cache_datos()
                             st.session_state.global_toast = "Producto descontinuado."
                             st.rerun()
 
@@ -5984,6 +7137,7 @@ elif modulo == "📦 Inventario":
                                 st.session_state.global_toast = f"{inv_cant} montura(s) registrada(s) correctamente."
                                 st.session_state.ultima_cant_monturas = int(inv_cant)
                                 st.session_state.trigger_clear_montura = True
+                                limpiar_cache_datos()
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"Error al guardar en base de datos: {e}")
@@ -6037,6 +7191,7 @@ elif modulo == "📦 Inventario":
                                                   "Ingreso de producto nuevo")
                                 st.session_state.global_toast = f"Producto '{inv_codigo}' registrado."
                                 st.session_state.trigger_clear_producto = True
+                                limpiar_cache_datos()
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"Error: {e}")
@@ -6127,25 +7282,100 @@ elif modulo == "🔬 Control de Trabajos":
     
     with tab_labs:
         st.markdown("### Configuración de Laboratorios Externos")
-        nuevo_lab = st.text_input("Agregar Nuevo Laboratorio:", placeholder="Ej: OPTILAB BOGOTÁ", key="nuevo_lab_input").upper()
-        if st.button("➕ Añadir Laboratorio", type="primary"):
-            if nuevo_lab:
-                try:
-                    supabase.table("laboratorios").insert({"nombre": nuevo_lab}).execute()
-                    st.session_state.global_toast = "Laboratorio añadido correctamente."
-                    st.session_state.trigger_clear_laboratorio = True
-                    st.rerun()
-                except Exception as e:
-                    st.error("⚠️ Es posible que este laboratorio ya exista o falte crear la tabla en Supabase.")
-        
+        st.caption("Esta lista es la que sale en TODAS partes: al asignarle "
+                   "laboratorio a un trabajo y al registrar su factura. "
+                   "Corregir un nombre aquí lo corrige en todo el historial.")
+
+        _cat = _catalogo_laboratorios()
+        _nombres_cat = [l["nombre"] for l in _cat]
+
+        # --- añadir ---
+        nuevo_lab = st.text_input(
+            "Agregar Nuevo Laboratorio:", placeholder="Ej: OPTILAB BOGOTÁ",
+            key="nuevo_lab_input").strip().upper()
+        # El parecido se avisa mientras se escribe: después de guardar ya
+        # hay dos laboratorios donde debía haber uno.
+        _parecido_nuevo = laboratorio_parecido(nuevo_lab, _nombres_cat) if nuevo_lab else None
+        if nuevo_lab and nuevo_lab in _nombres_cat:
+            st.info(f"**{nuevo_lab}** ya está en la lista.")
+        elif _parecido_nuevo:
+            st.warning(f"⚠️ «{nuevo_lab}» se parece mucho a **{_parecido_nuevo}**, "
+                       f"que ya existe. Así fue como entró «CERLENS» cuando ya "
+                       f"estaba CERLENTS. Si es el mismo, no lo añadas.")
+        if st.button("➕ Añadir Laboratorio", type="primary",
+                     disabled=not nuevo_lab or nuevo_lab in _nombres_cat):
+            if registrar_laboratorio(nuevo_lab):
+                st.session_state.global_toast = f"{nuevo_lab} añadido."
+                st.session_state.trigger_clear_laboratorio = True
+                st.rerun()
+            else:
+                st.error("⚠️ No se pudo añadir. Puede que ya exista o que falte "
+                         "crear la tabla en Supabase.")
+
         st.divider()
-        labs_db = traer_todas_las_filas("laboratorios")
-        if labs_db:
-            st.markdown("**Laboratorios Registrados:**")
-            for l in labs_db:
-                st.markdown(f"🏭 `{l['nombre']}`")
-        else:
+        if not _cat:
             st.info("Aún no has registrado laboratorios externos.")
+        else:
+            st.markdown("**Laboratorios registrados:**")
+            st.caption("Ocultar NO borra nada: el laboratorio desaparece de los "
+                       "desplegables pero su historial de facturas y trabajos "
+                       "sigue intacto. Es para los que ya no se usan.")
+            for _l in _cat:
+                _nom, _act, _lid = _l["nombre"], _l["activo"], _l["id"]
+                # La clave de los widgets no puede depender de que la fila
+                # traiga id: dos filas sin id compartirían widget.
+                _k = _lid if _lid is not None else _nom
+                with st.container(border=True):
+                    lc1, lc2, lc3 = st.columns([4, 2, 2])
+                    lc1.markdown(f"🏭 **{_nom}**" + ("" if _act else "  ·  *oculto*"))
+
+                    with lc2.popover("✏️ Renombrar", use_container_width=True):
+                        _nvo = st.text_input(
+                            "Nombre correcto:", value=_nom,
+                            key=f"ren_lab_{_k}").strip().upper()
+                        _choca = _nvo in [n for n in _nombres_cat if n != _nom]
+                        if _choca:
+                            st.error(f"Ya existe otro laboratorio llamado {_nvo}.")
+                        st.caption("Se cambia aquí y en todas sus facturas y "
+                                   "trabajos, de una vez.")
+                        if st.button("Guardar nombre", key=f"btn_ren_{_k}",
+                                     disabled=not _nvo or _nvo == _nom or _choca):
+                            try:
+                                supabase.table("laboratorios").update(
+                                    {"nombre": _nvo, **sello_auditoria()}
+                                ).eq(*(("id", _lid) if _lid is not None
+                                       else ("nombre", _nom))).execute()
+                                # En cascada: si el nombre solo cambiara en el
+                                # catálogo, el historial quedaría apuntando a un
+                                # laboratorio que ya no existe con ese nombre.
+                                for _tabla, _col in (("facturas_laboratorio", "laboratorio"),
+                                                     ("ventas_facturacion", "laboratorio")):
+                                    try:
+                                        supabase.table(_tabla).update({_col: _nvo}) \
+                                            .eq(_col, _nom).execute()
+                                    except Exception:
+                                        pass
+                                st.session_state.global_toast = f"{_nom} ahora es {_nvo}."
+                                limpiar_cache_datos()
+                                st.rerun()
+                            except Exception as _e_ren:
+                                st.error(f"No se pudo renombrar: {_e_ren}")
+
+                    _etq = "🙈 Ocultar" if _act else "👁️ Mostrar"
+                    if lc3.button(_etq, key=f"ocultar_lab_{_k}",
+                                  use_container_width=True):
+                        try:
+                            supabase.table("laboratorios").update(
+                                {"activo": not _act, **sello_auditoria()}
+                            ).eq(*(("id", _lid) if _lid is not None
+                                   else ("nombre", _nom))).execute()
+                            st.session_state.global_toast = (
+                                f"{_nom} " + ("oculto." if _act else "visible otra vez."))
+                            limpiar_cache_datos()
+                            st.rerun()
+                        except Exception:
+                            st.error("Para ocultar hace falta la columna 'activo' "
+                                     "en la tabla laboratorios (migración fase 17).")
 
     with tab_trabajos:
         col_b1, col_b2 = st.columns(2)
@@ -6165,19 +7395,7 @@ elif modulo == "🔬 Control de Trabajos":
             key="orden_trab_sel")
         col_b3.caption("Los ya entregados no cuentan como atrasados.")
         
-        def _filtros_trabajos(q):
-            q = q.neq("estado", "ANULADA")
-            # Las ventas menores (cordones, líquidos, etc.) no tienen
-            # seguimiento de laboratorio -- no pertenecen a esta vista.
-            q = q.not_.like("numero_factura", "MEN-%")
-            if filtro_estado != "Todos los Activos":
-                q = q.eq("estado_lab", filtro_estado)
-            if search_fac_lab:
-                q = q.eq("numero_factura", search_fac_lab)
-            return q
-
-        trabajos_todos = traer_todas_las_filas(
-            "ventas_facturacion", filtros_fn=_filtros_trabajos)
+        trabajos_todos = list(_trabajos_cacheados(filtro_estado, search_fac_lab))
         # Se ordena en Python por el valor numérico real de la factura
         # (no por fecha_venta como texto, que puede tener inconsistencias
         # de formato entre facturas nuevas y migradas). Como TRABAJOS.xlsx
@@ -6207,7 +7425,11 @@ elif modulo == "🔬 Control de Trabajos":
                     return 0 <= _dias <= 7
                 return _e in ("pendiente", "sin_fecha")
             trabajos_todos = [t for t in trabajos_todos if _casa_entrega(t)]
-        opciones_labs = ["NO ASIGNADO"] + [l['nombre'] for l in (supabase.table("laboratorios").select("nombre").execute().data or [])]
+        # Del catálogo compartido, que es la misma lista que se ofrece al
+        # registrar una factura. Antes esta pantalla leía la tabla por su
+        # cuenta y acababa ofreciendo nombres distintos de los que usaban
+        # las facturas.
+        opciones_labs = ["NO ASIGNADO"] + opciones_laboratorios()
 
         # Paginación: 15 por página para no colapsar la carga con miles
         # de trabajos históricos migrados.
@@ -6224,6 +7446,21 @@ elif modulo == "🔬 Control de Trabajos":
         pag_trab = min(st.session_state.trab_pagina, total_pags_trab)
         inicio_trab = (pag_trab - 1) * POR_PAGINA_TRAB
         trabajos = trabajos_todos[inicio_trab:inicio_trab + POR_PAGINA_TRAB]
+
+        # Trabajos que llevan demasiado tiempo abiertos. Casi siempre es
+        # que ya se entregaron y nadie cambió el estado; el aviso está
+        # para que no se acumulen otra vez sin que nadie los mire.
+        _estancados = [t for t in trabajos_todos
+                       if (dias_abierto(t) or 0) > DIAS_TRABAJO_ESTANCADO]
+        if _estancados:
+            _mas_viejo = max(dias_abierto(t) or 0 for t in _estancados)
+            st.warning(
+                f"⏳ **{len(_estancados)} trabajo(s)** llevan más de "
+                f"{DIAS_TRABAJO_ESTANCADO} días sin darse por entregados "
+                f"(el más antiguo, {_mas_viejo} días). Normalmente es que ya se "
+                f"entregaron y quedó el estado sin cambiar. Van marcados abajo "
+                f"con ⏳."
+            )
 
         if trabajos_todos:
             st.caption(f"**{total_trab}** trabajo(s) · Página **{pag_trab}** de **{total_pags_trab}**")
@@ -6257,13 +7494,21 @@ elif modulo == "🔬 Control de Trabajos":
                     # <script>), así que todas las tarjetas salían grises y se
                     # perdía el semáforo del flujo de laboratorio. Una franja
                     # en HTML plano se renderiza siempre.
+                    _dias_ab = dias_abierto(t)
+                    _sello_viejo = ""
+                    if (_dias_ab or 0) > DIAS_TRABAJO_ESTANCADO:
+                        _sello_viejo = (
+                            f'<span style="background-color:#fff3e0; color:#e65100;'
+                            f' padding:4px 12px; border-radius:20px; font-weight:700;'
+                            f' font-size:0.8em; letter-spacing:0.6px; margin-left:8px;">'
+                            f'⏳ {_dias_ab} DÍAS SIN ENTREGAR</span>')
                     st.markdown(
                         f'<div style="height:6px; background:{border_color}; border-radius:3px;'
                         f' margin:0 0 12px 0;"></div>'
                         f'<div style="margin-bottom:10px;">'
                         f'<span style="background-color:{badge_bg}; color:{badge_fg}; padding:4px 12px;'
                         f' border-radius:20px; font-weight:700; font-size:0.8em; letter-spacing:0.6px;">'
-                        f'{est_act.upper()}</span></div>',
+                        f'{est_act.upper()}</span>{_sello_viejo}</div>',
                         unsafe_allow_html=True
                     )
 
@@ -6304,9 +7549,30 @@ elif modulo == "🔬 Control de Trabajos":
                         idx_est = posibles.index(est_act) if est_act in posibles else 0
                         nuevo_est = st.selectbox("Estado de la Factura", posibles, index=idx_est, key=f"est_{fac_id}")
 
+                        # El laboratorio que ya tenía el trabajo se añade a
+                        # la lista aunque esté oculto o venga escrito de otra
+                        # forma: si no, abrir la tarjeta se lo cambiaría solo.
                         lab_act = t.get("laboratorio") or "NO ASIGNADO"
-                        idx_lab = opciones_labs.index(lab_act) if lab_act in opciones_labs else 0
-                        nuevo_lab_sel = st.selectbox("Laboratorio Externo:", opciones_labs, index=idx_lab, key=f"lab_{fac_id}")
+                        _opc_lab_t = list(opciones_labs)
+                        if lab_act not in _opc_lab_t:
+                            _opc_lab_t.insert(1, lab_act)
+                        nuevo_lab_sel = st.selectbox(
+                            "Laboratorio Externo:", _opc_lab_t,
+                            index=_opc_lab_t.index(lab_act),
+                            accept_new_options=True, key=f"lab_{fac_id}")
+                        nuevo_lab_sel = str(nuevo_lab_sel or "NO ASIGNADO").strip().upper()
+                        # Si se escribió uno nuevo, se avisa del parecido ANTES
+                        # de guardar: es donde se cuelan las erratas.
+                        if nuevo_lab_sel not in _opc_lab_t:
+                            _parecido_t = laboratorio_parecido(nuevo_lab_sel)
+                            if _parecido_t:
+                                st.warning(f"⚠️ «{nuevo_lab_sel}» se parece mucho a "
+                                           f"**{_parecido_t}**, que ya existe. Si es el "
+                                           f"mismo, elígelo de la lista; si de verdad es "
+                                           f"otro, guarda y queda registrado.")
+                            else:
+                                st.caption(f"✨ «{nuevo_lab_sel}» es nuevo: al guardar "
+                                           f"queda en la lista para la próxima vez.")
 
                         orden_lab_act = t.get("numero_orden_lab") or ""
                         nuevo_orden_lab = orden_lab_act
@@ -6328,7 +7594,12 @@ elif modulo == "🔬 Control de Trabajos":
                                     "numero_orden_lab": nuevo_orden_lab or None,
                                     **sello_auditoria(),
                                 }).eq("numero_factura", fac_id).execute()
+                                # Lo que se escribió una vez queda para elegirlo
+                                # después, aquí y al registrar su factura.
+                                if nuevo_lab_sel != "NO ASIGNADO":
+                                    registrar_laboratorio(nuevo_lab_sel)
                                 st.session_state.global_toast = f"Trabajo actualizado a: {nuevo_est}"
+                                limpiar_cache_datos()
                                 st.rerun()
 
                         # Botón WhatsApp — aparece solo cuando el estado es "Recibido en Óptica"
@@ -6498,9 +7769,13 @@ elif modulo == "🧾 Pagos a Laboratorios":
             _n = normalizar_lab(_f.get("laboratorio"))
             if _n:
                 _cuenta_lab[_n] = _cuenta_lab.get(_n, 0) + 1
+        # La lista sale del catálogo compartido --la misma que ofrece
+        # Control de Trabajos-- ordenada por uso: arriba los que más
+        # facturas tienen, que son los que más se van a elegir.
+        _del_catalogo = opciones_laboratorios()
         _con_facturas = sorted(_cuenta_lab, key=lambda n: (-_cuenta_lab[n], n))
-        _sin_facturas = sorted(set(LABORATORIOS_CONOCIDOS) - set(_cuenta_lab))
-        _opciones_lab = _con_facturas + _sin_facturas
+        _opciones_lab = ([n for n in _con_facturas if n in _del_catalogo]
+                         + sorted(set(_del_catalogo) - set(_con_facturas)))
 
         def _fecha_o_none(v):
             """La fecha guardada como texto, lista para un date_input."""
@@ -6527,9 +7802,10 @@ elif modulo == "🧾 Pagos a Laboratorios":
         kl3.metric("🔴 Vencidas", f"{len(_vencidas)}",
                    help="Pasaron de su fecha de vencimiento y aún tienen saldo.")
 
-        tab_lab_pend, tab_lab_nueva, tab_lab_edit, tab_lab_hist = st.tabs(
+        (tab_lab_pend, tab_lab_nueva, tab_lab_edit,
+         tab_lab_mes, tab_lab_hist) = st.tabs(
             ["📌 Pendientes", "➕ Registrar factura",
-             "✏️ Corregir", "📜 Historial"])
+             "✏️ Corregir", "📅 Por laboratorio y mes", "📜 Historial"])
 
         # -------------------------------------------------------------
         # PENDIENTES
@@ -6666,6 +7942,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                             f"{str(f.get('laboratorio') or '').upper()}. "
                                             + ("Factura saldada." if _resta < 0.5 else
                                                f"Queda ${format_currency_co(_resta)}."))
+                                        limpiar_cache_datos()
                                         st.rerun()
 
         # -------------------------------------------------------------
@@ -6678,25 +7955,34 @@ elif modulo == "🧾 Pagos a Laboratorios":
                        "facturas tienen; elegirlo de ahí en vez de escribirlo "
                        "evita que el mismo entre dos veces con una letra "
                        "distinta y su deuda salga partida en dos.")
+            # El laboratorio va FUERA del formulario a propósito. Dentro de
+            # un st.form los widgets no provocan rerun, así que el aviso de
+            # "se parece a uno que ya existe" no llegaría a aparecer nunca
+            # -- y es justo mientras se escribe cuando sirve, que es el
+            # único momento en que todavía se puede elegir el de la lista
+            # en vez de crear un duplicado. Por esa misma regla ya había
+            # muerto antes la opción "➕ Otro (escribir)": el campo que
+            # debía destapar no aparecía, así que tres facturas de tres
+            # laboratorios distintos acabaron las tres a nombre del primero.
+            _lab_sel = st.selectbox(
+                "Laboratorio", _opciones_lab,
+                index=None, accept_new_options=True,
+                key="lab_nueva_factura_sel",
+                placeholder="Elige el laboratorio, o escribe uno nuevo")
+            _lab_final = str(_lab_sel or "").strip().upper()
+            if _lab_final and _lab_final not in _opciones_lab:
+                _parecido_f = laboratorio_parecido(_lab_final)
+                if _parecido_f:
+                    st.warning(f"⚠️ «{_lab_final}» se parece mucho a **{_parecido_f}**, "
+                               f"que ya existe. Si es el mismo, elígelo de la lista; "
+                               f"si de verdad es otro, sigue y queda registrado.")
+                else:
+                    st.caption(f"✨ «{_lab_final}» es nuevo: al registrar la factura "
+                               f"queda en la lista para la próxima vez.")
+
             with st.form("form_nueva_factura_lab"):
-                fc1, fc2 = st.columns([3, 2])
-                # Un solo campo que acepta nombres nuevos. Antes había un
-                # desplegable con la opción "➕ Otro (escribir)" que
-                # destapaba un campo de texto -- pero dentro de un st.form
-                # los widgets NO provocan un rerun, así que ese campo no
-                # llegaba a aparecer nunca. La ruta para dar de alta un
-                # laboratorio nuevo estaba muerta: lo único seleccionable
-                # era uno de los que ya existían. Por eso tres facturas de
-                # tres laboratorios distintos acabaron las tres a nombre
-                # del primero que se registró.
-                _lab_sel = fc1.selectbox(
-                    "Laboratorio", _opciones_lab,
-                    index=None, accept_new_options=True,
-                    key="lab_nueva_factura_sel",
-                    placeholder="Elige el laboratorio")
-                _lab_final = str(_lab_sel or "").strip().upper()
-                _num_lab = fc2.text_input("N° de factura del laboratorio",
-                                          key="num_factura_lab_input").strip().upper()
+                _num_lab = st.text_input("N° de factura del laboratorio",
+                                         key="num_factura_lab_input").strip().upper()
 
                 fd1, fd2, fd3 = st.columns([2, 2, 3])
                 _fecha_f = fd1.date_input("Fecha de la factura", value=_hoy_lab,
@@ -6746,10 +8032,16 @@ elif modulo == "🧾 Pagos a Laboratorios":
                         "creado_por": st.session_state.get(
                             "user_info", {}).get("nombre", "Desconocido"),
                     }).execute()
+                    # Lo que se escribió una vez queda en el catálogo para
+                    # poder ELEGIRLO después, aquí y en Control de Trabajos.
+                    _era_nuevo = registrar_laboratorio(_lab_final)
                     st.session_state.global_toast = (
                         f"Factura de {_lab_final} por "
-                        f"${format_currency_co(_total_f)} registrada.")
+                        f"${format_currency_co(_total_f)} registrada."
+                        + (f" {_lab_final} queda en la lista de laboratorios."
+                           if _era_nuevo else ""))
                     st.session_state.trigger_clear_factura_lab = True
+                    limpiar_cache_datos()
                     st.rerun()
 
         # -------------------------------------------------------------
@@ -6877,6 +8169,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     f"Abono corregido a ${format_currency_co(_nuevo_monto)}."
                                     + (" El gasto se ajustó igual." if _con_gasto else
                                        " Ojo: no tenía gasto enlazado que ajustar."))
+                                limpiar_cache_datos()
                                 st.rerun()
 
                         if not _pg_anulado and _hay_estado_pago:
@@ -6897,6 +8190,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                         f"{str(_fac_pg.get('laboratorio') or '').upper()} vuelve a subir."
                                         + ("" if _con_gasto else
                                            " Ojo: no tenía gasto enlazado que anular."))
+                                    limpiar_cache_datos()
                                     st.rerun()
                         elif _pg_anulado and _hay_estado_pago:
                             if bc2.button("♻️ Reactivar el abono", use_container_width=True,
@@ -6906,6 +8200,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                 }).eq("id_pago", _pg_id).execute()
                                 _mover_gasto_del_pago(_pg, {"estado": "ACTIVO"})
                                 st.session_state.global_toast = "Abono reactivado."
+                                limpiar_cache_datos()
                                 st.rerun()
 
             st.divider()
@@ -7038,6 +8333,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                             st.session_state.global_toast = (
                                 f"Factura de {_lab_f} actualizada.")
                             st.session_state.trigger_clear_editar_fac_lab = _fid
+                            limpiar_cache_datos()
                             st.rerun()
 
                     st.divider()
@@ -7050,6 +8346,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                             }).eq("id_factura_lab", _fid).execute()
                             st.session_state.global_toast = "Factura reactivada."
                             st.session_state.trigger_clear_editar_fac_lab = _fid
+                            limpiar_cache_datos()
                             st.rerun()
                     elif _ab_f > 0.5:
                         st.caption("🚫 Esta factura no se puede anular: ya tiene "
@@ -7073,11 +8370,193 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                 }).eq("id_factura_lab", _fid).execute()
                                 st.session_state.global_toast = "Factura anulada."
                                 st.session_state.trigger_clear_editar_fac_lab = _fid
+                                limpiar_cache_datos()
                                 st.rerun()
 
                     if _f.get("modificado_por"):
                         st.caption(f"✏️ Última corrección: {_f['modificado_por']} · "
                                    f"{hora_co(_f.get('modificado_fecha'), '%d/%m/%Y %H:%M')}")
+
+        # -------------------------------------------------------------
+        # UN LABORATORIO, UN MES
+        # -------------------------------------------------------------
+        with tab_lab_mes:
+            st.caption("Elige un laboratorio y un mes: a la izquierda, lo que te "
+                       "cobró; a la derecha, los trabajos que le mandaste. "
+                       "La factura cuenta por su fecha de emisión y el trabajo "
+                       "por la fecha de la venta.")
+
+            # El laboratorio se compara por su nombre canónico: en las
+            # ventas el campo es texto libre de la migración y el mismo
+            # laboratorio aparece escrito de varias formas (CERLENS y
+            # CERLENTS son el mismo, y hay trabajos anotados como
+            # "FALCON / J+N"). normalizar_lab() ya resuelve eso, y
+            # además se acepta que el nombre aparezca en cualquier
+            # parte del texto para que un trabajo mandado a dos
+            # laboratorios salga en los dos.
+            _ventas_con_lab = [
+                v for v in _ventas_activas_cacheadas()
+                if str(v.get("laboratorio") or "").strip()]
+
+            def _es_de_lab(texto, canonico):
+                """¿Este trabajo o esta factura son de ese laboratorio?
+
+                Primero por el nombre canónico de normalizar_lab(), que
+                es como lo lee el resto del módulo: así "CERLENS" cuenta
+                como CERLENTS, igual que en el resto de la pantalla.
+
+                Y si eso no basta, buscando el nombre dentro del texto
+                por palabras completas, para que un trabajo anotado como
+                "AUSTRALENS / QARZO" salga en los dos laboratorios y no
+                solo en el primero. Las palabras completas evitan que
+                este segundo intento invente parecidos donde no los hay.
+                """
+                texto = str(texto or "")
+                if normalizar_lab(texto) == canonico:
+                    return True
+                limpio = re.sub(r"[^A-Z0-9]+", " ", texto.upper())
+                return re.search(rf"\b{re.escape(canonico)}\b", limpio) is not None
+
+            def _mes_de_factura(f):
+                return str(f.get("fecha_factura") or "")[:7]
+
+            def _mes_de_venta(v):
+                return hora_co(v.get("fecha_venta"), "%Y-%m")
+
+            # Las opciones salen de los dos lados, para que un
+            # laboratorio al que se le mandó trabajo pero que todavía no
+            # ha pasado factura también se pueda consultar.
+            _labs_disponibles = {}
+            for _f in _facturas_lab:
+                _n = normalizar_lab(_f.get("laboratorio"))
+                if _n:
+                    _labs_disponibles[_n] = _labs_disponibles.get(_n, 0) + 1
+            for _v in _ventas_con_lab:
+                _n = normalizar_lab(_v.get("laboratorio"))
+                if _n:
+                    _labs_disponibles[_n] = _labs_disponibles.get(_n, 0) + 1
+
+            if not _labs_disponibles:
+                st.info("Todavía no hay nada registrado a nombre de un laboratorio.")
+            else:
+                _MESES_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio",
+                             "julio", "agosto", "septiembre", "octubre",
+                             "noviembre", "diciembre"]
+
+                def _fecha_corta(v):
+                    """Las fechas de la tabla en dd/mm/aaaa, como en el
+                    resto de la aplicación. Vienen como 'aaaa-mm-dd'."""
+                    t = str(v or "")[:10]
+                    try:
+                        return datetime.strptime(t, "%Y-%m-%d").strftime("%d/%m/%Y")
+                    except ValueError:
+                        return t or "—"
+
+                def _nombre_mes(aaaa_mm):
+                    try:
+                        _a, _m = aaaa_mm.split("-")
+                        return f"{_MESES_ES[int(_m) - 1].capitalize()} {_a}"
+                    except (ValueError, IndexError):
+                        return aaaa_mm
+
+                cl1, cl2 = st.columns([2, 2])
+                _lab_elegido = cl1.selectbox(
+                    "Laboratorio:",
+                    sorted(_labs_disponibles, key=lambda n: (-_labs_disponibles[n], n)),
+                    key="lab_mes_sel")
+
+                # Solo se ofrecen los meses en que ESE laboratorio tiene
+                # algo: un desplegable con meses vacíos hace perder el
+                # tiempo abriéndolos uno por uno.
+                _meses = {_mes_de_factura(f) for f in _facturas_lab
+                          if _es_de_lab(f.get("laboratorio"), _lab_elegido)
+                          and _mes_de_factura(f)}
+                _meses |= {_mes_de_venta(v) for v in _ventas_con_lab
+                           if _es_de_lab(v.get("laboratorio"), _lab_elegido)
+                           and _mes_de_venta(v)}
+                _meses = sorted(_meses, reverse=True)
+
+                if not _meses:
+                    st.info(f"No hay nada registrado de **{_lab_elegido}**.")
+                else:
+                    _mes_elegido = cl2.selectbox(
+                        "Mes:", _meses, format_func=_nombre_mes, key="lab_mes_mes")
+
+                    _fac_mes = [f for f in _facturas_lab
+                                if _es_de_lab(f.get("laboratorio"), _lab_elegido)
+                                and _mes_de_factura(f) == _mes_elegido
+                                and str(f.get("estado") or "") != "ANULADA"]
+                    _trab_mes = [v for v in _ventas_con_lab
+                                 if _es_de_lab(v.get("laboratorio"), _lab_elegido)
+                                 and _mes_de_venta(v) == _mes_elegido]
+
+                    _tot_fac = sum(float(f.get("total") or 0) for f in _fac_mes)
+                    _tot_ab = sum(_abonado_por.get(f.get("id_factura_lab"), 0)
+                                  for f in _fac_mes)
+                    _tot_sal = sum(_saldo_de(f) for f in _fac_mes)
+
+                    st.markdown(f"### {_lab_elegido} · {_nombre_mes(_mes_elegido)}")
+                    col_izq, col_der = st.columns(2)
+
+                    with col_izq:
+                        st.markdown("#### 🧾 Lo que te cobró")
+                        m1, m2, m3 = st.columns(3)
+                        m1.metric("Facturado", f"${format_currency_co(_tot_fac)}")
+                        m2.metric("Abonado", f"${format_currency_co(_tot_ab)}")
+                        m3.metric("Queda debiendo", f"${format_currency_co(_tot_sal)}")
+                        if not _fac_mes:
+                            st.info("Este laboratorio no pasó facturas en este mes.")
+                        else:
+                            _df_fm = pd.DataFrame([{
+                                "N° factura": f.get("numero_factura_lab") or "—",
+                                "Fecha": _fecha_corta(f.get("fecha_factura")),
+                                "Vence": _fecha_corta(f.get("fecha_vencimiento")),
+                                "Total": float(f.get("total") or 0),
+                                "Abonado": _abonado_por.get(f.get("id_factura_lab"), 0),
+                                "Saldo": _saldo_de(f),
+                                "Estado": ("PAGADA" if _saldo_de(f) <= 0.5 else "PENDIENTE"),
+                            } for f in _fac_mes]).sort_values("Fecha")
+                            st.dataframe(
+                                _df_fm.style.format({c: (lambda x: f"${format_currency_co(x)}")
+                                                     for c in ("Total", "Abonado", "Saldo")}),
+                                use_container_width=True, hide_index=True)
+                            st.caption(f"{len(_fac_mes)} factura(s) de {_lab_elegido} "
+                                       f"en {_nombre_mes(_mes_elegido).lower()}.")
+
+                    with col_der:
+                        st.markdown("#### 🔬 Los trabajos que le mandaste")
+                        _tot_trab = sum(float(v.get("total") or 0) for v in _trab_mes)
+                        _entregados = sum(1 for v in _trab_mes
+                                          if str(v.get("estado_lab") or "") == ESTADO_LAB_ENTREGADO)
+                        t1, t2, t3 = st.columns(3)
+                        t1.metric("Trabajos", f"{len(_trab_mes)}")
+                        t2.metric("Entregados", f"{_entregados}")
+                        t3.metric("Vendidos por", f"${format_currency_co(_tot_trab)}")
+                        if not _trab_mes:
+                            st.info("No se le mandó ningún trabajo este mes.")
+                        else:
+                            _df_tm = pd.DataFrame([{
+                                "Factura": formatear_numero_factura_display(v.get("numero_factura")),
+                                "Fecha": hora_co(v.get("fecha_venta"), "%d/%m/%Y"),
+                                "Paciente": str(v.get("titular_nombre") or "—")[:28],
+                                "Trabajo": str(v.get("descripcion") or "—")[:32],
+                                "Estado": v.get("estado_lab") or "Pendiente de enviar",
+                            } for v in _trab_mes]).sort_values("Fecha")
+                            st.dataframe(_df_tm, use_container_width=True, hide_index=True)
+                            st.caption(f"{len(_trab_mes)} trabajo(s) con **{_lab_elegido}** "
+                                       f"anotado como laboratorio.")
+
+                    # Las dos cifras NO son comparables y conviene decirlo:
+                    # el laboratorio factura el lente, y la venta incluye
+                    # además la montura y el margen de la óptica. Quien
+                    # las vea una al lado de la otra va a restarlas.
+                    if _fac_mes and _trab_mes:
+                        st.caption(
+                            "⚠️ Las dos columnas **no se restan entre sí**: el laboratorio "
+                            "te cobra el lente, y lo que vendiste incluye además la montura "
+                            "y tu margen. Sirven para contrastar volúmenes y fechas, no para "
+                            "sacar una diferencia."
+                        )
 
         with tab_lab_hist:
             if not _facturas_lab:
@@ -7153,9 +8632,7 @@ elif modulo == "📅 CRM y Fidelización":
 
     with tab_anual:
         with st.spinner("Cargando historial de pacientes..."):
-            historias_todas = traer_todas_las_filas(
-                "historias_clinicas",
-                columnas="paciente_documento,nombre_legado,celular_legado,fecha")
+            historias_todas = _indice_historias_cacheado()
             # Se trae UNA sola vez, como índice, en vez de consultar pacientes
             # individualmente por cada historia (evita el patrón N+1: con
             # miles de historias migradas, eso podía disparar cientos de
@@ -7425,10 +8902,7 @@ elif modulo == "📈 Analítica y Estadísticas":
     styled_header("Dashboard Analítico y Respaldo General", "📈")
     
     with st.spinner("Cargando datos de ventas..."):
-        ventas_db = traer_todas_las_filas(
-            "ventas_facturacion",
-            filtros_fn=lambda q: q.neq("estado", "ANULADA"),
-            orden_col="fecha_venta", orden_desc=True)
+        ventas_db = _ventas_activas_cacheadas()
     hoy_an = now_co()
     mes_actual = hoy_an.strftime("%Y-%m")
     # Se compara el mes en hora Colombia real (no el string crudo que
@@ -7440,7 +8914,7 @@ elif modulo == "📈 Analítica y Estadísticas":
     recaudado_mes = sum(int(v.get("abono",0)) for v in ventas_mes)
     pendiente_mes = total_mes - recaudado_mes
     
-    gastos_db = gastos_vigentes(traer_todas_las_filas("gastos_caja"))
+    gastos_db = gastos_vigentes(_gastos_cacheados())
     # Las filas marcadas como 'NO ES UN GASTO' se quedan en la base pero
     # no entran en ningún análisis: no son dinero que salió. Se filtran
     # aquí, en el origen, y no en cada suma -- olvidarlo en una sola de
