@@ -7,6 +7,7 @@ import io
 import urllib.parse
 import re
 import unicodedata
+import difflib
 import html as _html
 import calendar
 import pandas as pd
@@ -740,7 +741,8 @@ def limpiar_cache_datos():
     expire el minuto."""
     for _f in (query_cached, _ventas_activas_cacheadas,
                _gastos_cacheados, _max_numero_factura_real,
-               _trabajos_cacheados, _indice_historias_cacheado):
+               _trabajos_cacheados, _indice_historias_cacheado,
+               _catalogo_laboratorios):
         try:
             _f.clear()
         except Exception:
@@ -1667,16 +1669,12 @@ ALIAS_LAB = [
     ("CASA OPTICA",   "CASA OPTICA"),
     ("J N",           "J+N"),
 ]
-# Con los que se trabaja HOY. Es una lista distinta de ALIAS_LAB a
-# propósito: aquella sirve para leer toda la historia, esta para ofrecer
-# opciones al registrar una factura. Ofrecer los quince de la historia
-# llenaría el desplegable de laboratorios a los que ya no se les compra,
-# y una lista larga se deja de leer.
-#
-# Un laboratorio que tenga facturas registradas aparece igual aunque no
-# esté aquí -- se añaden a esta lista, no la sustituyen.
-LABORATORIOS_CONOCIDOS = ["QARZO", "CERLENTS", "FALCON",
-                          "GIRALENS", "GIRBRO", "ZEISS"]
+# Aquí vivía LABORATORIOS_CONOCIDOS, una lista fija de con quién se
+# trabaja hoy. Era la tercera lista de laboratorios del sistema, y esa
+# multiplicidad es justo lo que dejó el catálogo diciendo "CERLENS"
+# mientras las facturas decían "CERLENTS". Ahora la única lista es el
+# catálogo de la base, que se gestiona desde la aplicación y en el que
+# entra solo lo que de verdad se usa.
 
 
 def normalizar_lab(x):
@@ -1688,6 +1686,88 @@ def normalizar_lab(x):
         if t.startswith(prefijo):
             return nombre
     return t
+
+
+# =====================================================================
+# El catálogo de laboratorios: UNA sola lista
+# =====================================================================
+# Había tres listas que no se hablaban: el catálogo (lo que ofrece el
+# desplegable al asignarle laboratorio a un trabajo), los que tienen
+# factura, y los que aparecen escritos en los trabajos. De ahí salió
+# que el catálogo tuviera "CERLENS" mal escrito mientras las facturas
+# decían "CERLENTS": el desplegable OFRECÍA el nombre equivocado, así
+# que 13 trabajos quedaron mal sin que nadie se equivocara al teclear.
+# Y DAMILU, MF COMPANY y ZAFIRO MONTURAS tenían factura pero no se
+# podían elegir, porque no estaban en el catálogo.
+#
+# Ahora el catálogo es la única fuente, y todo lo que se escribe una
+# vez entra en él para poder ELEGIRLO la siguiente.
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _catalogo_laboratorios():
+    """El catálogo completo: [{'nombre', 'activo', 'id'}, ...]."""
+    try:
+        filas = traer_todas_las_filas("laboratorios")
+    except Exception:
+        return []
+    out = []
+    for f in filas:
+        n = str(f.get("nombre") or "").strip().upper()
+        if n:
+            out.append({"nombre": n,
+                        # Si la columna todavía no existe (base sin la
+                        # migración), todos cuentan como activos.
+                        "activo": f.get("activo", True) is not False,
+                        "id": f.get("id")})
+    return sorted(out, key=lambda x: x["nombre"])
+
+
+def opciones_laboratorios(incluir_ocultos=False):
+    """Los nombres que se pueden elegir. Los ocultos son laboratorios
+    con los que ya no se trabaja: siguen en su historia, pero no
+    estorban en el desplegable."""
+    return [l["nombre"] for l in _catalogo_laboratorios()
+            if incluir_ocultos or l["activo"]]
+
+
+def registrar_laboratorio(nombre):
+    """Mete un laboratorio nuevo en el catálogo, para que la próxima vez
+    se pueda ELEGIR en vez de volver a escribirlo. Devuelve True si de
+    verdad lo añadió."""
+    nombre = str(nombre or "").strip().upper()
+    if not nombre or nombre in opciones_laboratorios(incluir_ocultos=True):
+        return False
+    try:
+        supabase.table("laboratorios").insert({"nombre": nombre}).execute()
+        limpiar_cache_datos()
+        return True
+    except Exception:
+        return False
+
+
+def laboratorio_parecido(nombre, existentes=None):
+    """Si lo que se escribió se parece demasiado a un laboratorio que ya
+    existe, devuelve ese; si no, None.
+
+    Es lo que separa "un laboratorio nuevo" de "el mismo con una letra
+    cambiada". Primero por alias conocido --CERLENTES y CERLENTS son el
+    mismo-- y después por parecido de letras, que es lo que caza las
+    erratas que nadie previó.
+    """
+    nombre = str(nombre or "").strip().upper()
+    if not nombre:
+        return None
+    if existentes is None:
+        existentes = opciones_laboratorios(incluir_ocultos=True)
+    existentes = [e for e in existentes if e and e != nombre]
+    if not existentes:
+        return None
+    canon = normalizar_lab(nombre)
+    for e in existentes:
+        if normalizar_lab(e) == canon:
+            return e
+    cercanos = difflib.get_close_matches(nombre, existentes, n=1, cutoff=0.80)
+    return cercanos[0] if cercanos else None
 
 
 CATEGORIA_POR_DEFECTO = "SIN CLASIFICAR"
@@ -7202,26 +7282,100 @@ elif modulo == "🔬 Control de Trabajos":
     
     with tab_labs:
         st.markdown("### Configuración de Laboratorios Externos")
-        nuevo_lab = st.text_input("Agregar Nuevo Laboratorio:", placeholder="Ej: OPTILAB BOGOTÁ", key="nuevo_lab_input").upper()
-        if st.button("➕ Añadir Laboratorio", type="primary"):
-            if nuevo_lab:
-                try:
-                    supabase.table("laboratorios").insert({"nombre": nuevo_lab}).execute()
-                    st.session_state.global_toast = "Laboratorio añadido correctamente."
-                    st.session_state.trigger_clear_laboratorio = True
-                    limpiar_cache_datos()
-                    st.rerun()
-                except Exception as e:
-                    st.error("⚠️ Es posible que este laboratorio ya exista o falte crear la tabla en Supabase.")
-        
+        st.caption("Esta lista es la que sale en TODAS partes: al asignarle "
+                   "laboratorio a un trabajo y al registrar su factura. "
+                   "Corregir un nombre aquí lo corrige en todo el historial.")
+
+        _cat = _catalogo_laboratorios()
+        _nombres_cat = [l["nombre"] for l in _cat]
+
+        # --- añadir ---
+        nuevo_lab = st.text_input(
+            "Agregar Nuevo Laboratorio:", placeholder="Ej: OPTILAB BOGOTÁ",
+            key="nuevo_lab_input").strip().upper()
+        # El parecido se avisa mientras se escribe: después de guardar ya
+        # hay dos laboratorios donde debía haber uno.
+        _parecido_nuevo = laboratorio_parecido(nuevo_lab, _nombres_cat) if nuevo_lab else None
+        if nuevo_lab and nuevo_lab in _nombres_cat:
+            st.info(f"**{nuevo_lab}** ya está en la lista.")
+        elif _parecido_nuevo:
+            st.warning(f"⚠️ «{nuevo_lab}» se parece mucho a **{_parecido_nuevo}**, "
+                       f"que ya existe. Así fue como entró «CERLENS» cuando ya "
+                       f"estaba CERLENTS. Si es el mismo, no lo añadas.")
+        if st.button("➕ Añadir Laboratorio", type="primary",
+                     disabled=not nuevo_lab or nuevo_lab in _nombres_cat):
+            if registrar_laboratorio(nuevo_lab):
+                st.session_state.global_toast = f"{nuevo_lab} añadido."
+                st.session_state.trigger_clear_laboratorio = True
+                st.rerun()
+            else:
+                st.error("⚠️ No se pudo añadir. Puede que ya exista o que falte "
+                         "crear la tabla en Supabase.")
+
         st.divider()
-        labs_db = traer_todas_las_filas("laboratorios")
-        if labs_db:
-            st.markdown("**Laboratorios Registrados:**")
-            for l in labs_db:
-                st.markdown(f"🏭 `{l['nombre']}`")
-        else:
+        if not _cat:
             st.info("Aún no has registrado laboratorios externos.")
+        else:
+            st.markdown("**Laboratorios registrados:**")
+            st.caption("Ocultar NO borra nada: el laboratorio desaparece de los "
+                       "desplegables pero su historial de facturas y trabajos "
+                       "sigue intacto. Es para los que ya no se usan.")
+            for _l in _cat:
+                _nom, _act, _lid = _l["nombre"], _l["activo"], _l["id"]
+                # La clave de los widgets no puede depender de que la fila
+                # traiga id: dos filas sin id compartirían widget.
+                _k = _lid if _lid is not None else _nom
+                with st.container(border=True):
+                    lc1, lc2, lc3 = st.columns([4, 2, 2])
+                    lc1.markdown(f"🏭 **{_nom}**" + ("" if _act else "  ·  *oculto*"))
+
+                    with lc2.popover("✏️ Renombrar", use_container_width=True):
+                        _nvo = st.text_input(
+                            "Nombre correcto:", value=_nom,
+                            key=f"ren_lab_{_k}").strip().upper()
+                        _choca = _nvo in [n for n in _nombres_cat if n != _nom]
+                        if _choca:
+                            st.error(f"Ya existe otro laboratorio llamado {_nvo}.")
+                        st.caption("Se cambia aquí y en todas sus facturas y "
+                                   "trabajos, de una vez.")
+                        if st.button("Guardar nombre", key=f"btn_ren_{_k}",
+                                     disabled=not _nvo or _nvo == _nom or _choca):
+                            try:
+                                supabase.table("laboratorios").update(
+                                    {"nombre": _nvo, **sello_auditoria()}
+                                ).eq(*(("id", _lid) if _lid is not None
+                                       else ("nombre", _nom))).execute()
+                                # En cascada: si el nombre solo cambiara en el
+                                # catálogo, el historial quedaría apuntando a un
+                                # laboratorio que ya no existe con ese nombre.
+                                for _tabla, _col in (("facturas_laboratorio", "laboratorio"),
+                                                     ("ventas_facturacion", "laboratorio")):
+                                    try:
+                                        supabase.table(_tabla).update({_col: _nvo}) \
+                                            .eq(_col, _nom).execute()
+                                    except Exception:
+                                        pass
+                                st.session_state.global_toast = f"{_nom} ahora es {_nvo}."
+                                limpiar_cache_datos()
+                                st.rerun()
+                            except Exception as _e_ren:
+                                st.error(f"No se pudo renombrar: {_e_ren}")
+
+                    _etq = "🙈 Ocultar" if _act else "👁️ Mostrar"
+                    if lc3.button(_etq, key=f"ocultar_lab_{_k}",
+                                  use_container_width=True):
+                        try:
+                            supabase.table("laboratorios").update(
+                                {"activo": not _act, **sello_auditoria()}
+                            ).eq(*(("id", _lid) if _lid is not None
+                                   else ("nombre", _nom))).execute()
+                            st.session_state.global_toast = (
+                                f"{_nom} " + ("oculto." if _act else "visible otra vez."))
+                            limpiar_cache_datos()
+                            st.rerun()
+                        except Exception:
+                            st.error("Para ocultar hace falta la columna 'activo' "
+                                     "en la tabla laboratorios (migración fase 17).")
 
     with tab_trabajos:
         col_b1, col_b2 = st.columns(2)
@@ -7271,7 +7425,11 @@ elif modulo == "🔬 Control de Trabajos":
                     return 0 <= _dias <= 7
                 return _e in ("pendiente", "sin_fecha")
             trabajos_todos = [t for t in trabajos_todos if _casa_entrega(t)]
-        opciones_labs = ["NO ASIGNADO"] + [l['nombre'] for l in (supabase.table("laboratorios").select("nombre").execute().data or [])]
+        # Del catálogo compartido, que es la misma lista que se ofrece al
+        # registrar una factura. Antes esta pantalla leía la tabla por su
+        # cuenta y acababa ofreciendo nombres distintos de los que usaban
+        # las facturas.
+        opciones_labs = ["NO ASIGNADO"] + opciones_laboratorios()
 
         # Paginación: 15 por página para no colapsar la carga con miles
         # de trabajos históricos migrados.
@@ -7391,9 +7549,30 @@ elif modulo == "🔬 Control de Trabajos":
                         idx_est = posibles.index(est_act) if est_act in posibles else 0
                         nuevo_est = st.selectbox("Estado de la Factura", posibles, index=idx_est, key=f"est_{fac_id}")
 
+                        # El laboratorio que ya tenía el trabajo se añade a
+                        # la lista aunque esté oculto o venga escrito de otra
+                        # forma: si no, abrir la tarjeta se lo cambiaría solo.
                         lab_act = t.get("laboratorio") or "NO ASIGNADO"
-                        idx_lab = opciones_labs.index(lab_act) if lab_act in opciones_labs else 0
-                        nuevo_lab_sel = st.selectbox("Laboratorio Externo:", opciones_labs, index=idx_lab, key=f"lab_{fac_id}")
+                        _opc_lab_t = list(opciones_labs)
+                        if lab_act not in _opc_lab_t:
+                            _opc_lab_t.insert(1, lab_act)
+                        nuevo_lab_sel = st.selectbox(
+                            "Laboratorio Externo:", _opc_lab_t,
+                            index=_opc_lab_t.index(lab_act),
+                            accept_new_options=True, key=f"lab_{fac_id}")
+                        nuevo_lab_sel = str(nuevo_lab_sel or "NO ASIGNADO").strip().upper()
+                        # Si se escribió uno nuevo, se avisa del parecido ANTES
+                        # de guardar: es donde se cuelan las erratas.
+                        if nuevo_lab_sel not in _opc_lab_t:
+                            _parecido_t = laboratorio_parecido(nuevo_lab_sel)
+                            if _parecido_t:
+                                st.warning(f"⚠️ «{nuevo_lab_sel}» se parece mucho a "
+                                           f"**{_parecido_t}**, que ya existe. Si es el "
+                                           f"mismo, elígelo de la lista; si de verdad es "
+                                           f"otro, guarda y queda registrado.")
+                            else:
+                                st.caption(f"✨ «{nuevo_lab_sel}» es nuevo: al guardar "
+                                           f"queda en la lista para la próxima vez.")
 
                         orden_lab_act = t.get("numero_orden_lab") or ""
                         nuevo_orden_lab = orden_lab_act
@@ -7415,6 +7594,10 @@ elif modulo == "🔬 Control de Trabajos":
                                     "numero_orden_lab": nuevo_orden_lab or None,
                                     **sello_auditoria(),
                                 }).eq("numero_factura", fac_id).execute()
+                                # Lo que se escribió una vez queda para elegirlo
+                                # después, aquí y al registrar su factura.
+                                if nuevo_lab_sel != "NO ASIGNADO":
+                                    registrar_laboratorio(nuevo_lab_sel)
                                 st.session_state.global_toast = f"Trabajo actualizado a: {nuevo_est}"
                                 limpiar_cache_datos()
                                 st.rerun()
@@ -7586,9 +7769,13 @@ elif modulo == "🧾 Pagos a Laboratorios":
             _n = normalizar_lab(_f.get("laboratorio"))
             if _n:
                 _cuenta_lab[_n] = _cuenta_lab.get(_n, 0) + 1
+        # La lista sale del catálogo compartido --la misma que ofrece
+        # Control de Trabajos-- ordenada por uso: arriba los que más
+        # facturas tienen, que son los que más se van a elegir.
+        _del_catalogo = opciones_laboratorios()
         _con_facturas = sorted(_cuenta_lab, key=lambda n: (-_cuenta_lab[n], n))
-        _sin_facturas = sorted(set(LABORATORIOS_CONOCIDOS) - set(_cuenta_lab))
-        _opciones_lab = _con_facturas + _sin_facturas
+        _opciones_lab = ([n for n in _con_facturas if n in _del_catalogo]
+                         + sorted(set(_del_catalogo) - set(_con_facturas)))
 
         def _fecha_o_none(v):
             """La fecha guardada como texto, lista para un date_input."""
@@ -7768,25 +7955,34 @@ elif modulo == "🧾 Pagos a Laboratorios":
                        "facturas tienen; elegirlo de ahí en vez de escribirlo "
                        "evita que el mismo entre dos veces con una letra "
                        "distinta y su deuda salga partida en dos.")
+            # El laboratorio va FUERA del formulario a propósito. Dentro de
+            # un st.form los widgets no provocan rerun, así que el aviso de
+            # "se parece a uno que ya existe" no llegaría a aparecer nunca
+            # -- y es justo mientras se escribe cuando sirve, que es el
+            # único momento en que todavía se puede elegir el de la lista
+            # en vez de crear un duplicado. Por esa misma regla ya había
+            # muerto antes la opción "➕ Otro (escribir)": el campo que
+            # debía destapar no aparecía, así que tres facturas de tres
+            # laboratorios distintos acabaron las tres a nombre del primero.
+            _lab_sel = st.selectbox(
+                "Laboratorio", _opciones_lab,
+                index=None, accept_new_options=True,
+                key="lab_nueva_factura_sel",
+                placeholder="Elige el laboratorio, o escribe uno nuevo")
+            _lab_final = str(_lab_sel or "").strip().upper()
+            if _lab_final and _lab_final not in _opciones_lab:
+                _parecido_f = laboratorio_parecido(_lab_final)
+                if _parecido_f:
+                    st.warning(f"⚠️ «{_lab_final}» se parece mucho a **{_parecido_f}**, "
+                               f"que ya existe. Si es el mismo, elígelo de la lista; "
+                               f"si de verdad es otro, sigue y queda registrado.")
+                else:
+                    st.caption(f"✨ «{_lab_final}» es nuevo: al registrar la factura "
+                               f"queda en la lista para la próxima vez.")
+
             with st.form("form_nueva_factura_lab"):
-                fc1, fc2 = st.columns([3, 2])
-                # Un solo campo que acepta nombres nuevos. Antes había un
-                # desplegable con la opción "➕ Otro (escribir)" que
-                # destapaba un campo de texto -- pero dentro de un st.form
-                # los widgets NO provocan un rerun, así que ese campo no
-                # llegaba a aparecer nunca. La ruta para dar de alta un
-                # laboratorio nuevo estaba muerta: lo único seleccionable
-                # era uno de los que ya existían. Por eso tres facturas de
-                # tres laboratorios distintos acabaron las tres a nombre
-                # del primero que se registró.
-                _lab_sel = fc1.selectbox(
-                    "Laboratorio", _opciones_lab,
-                    index=None, accept_new_options=True,
-                    key="lab_nueva_factura_sel",
-                    placeholder="Elige el laboratorio")
-                _lab_final = str(_lab_sel or "").strip().upper()
-                _num_lab = fc2.text_input("N° de factura del laboratorio",
-                                          key="num_factura_lab_input").strip().upper()
+                _num_lab = st.text_input("N° de factura del laboratorio",
+                                         key="num_factura_lab_input").strip().upper()
 
                 fd1, fd2, fd3 = st.columns([2, 2, 3])
                 _fecha_f = fd1.date_input("Fecha de la factura", value=_hoy_lab,
@@ -7836,9 +8032,14 @@ elif modulo == "🧾 Pagos a Laboratorios":
                         "creado_por": st.session_state.get(
                             "user_info", {}).get("nombre", "Desconocido"),
                     }).execute()
+                    # Lo que se escribió una vez queda en el catálogo para
+                    # poder ELEGIRLO después, aquí y en Control de Trabajos.
+                    _era_nuevo = registrar_laboratorio(_lab_final)
                     st.session_state.global_toast = (
                         f"Factura de {_lab_final} por "
-                        f"${format_currency_co(_total_f)} registrada.")
+                        f"${format_currency_co(_total_f)} registrada."
+                        + (f" {_lab_final} queda en la lista de laboratorios."
+                           if _era_nuevo else ""))
                     st.session_state.trigger_clear_factura_lab = True
                     limpiar_cache_datos()
                     st.rerun()
