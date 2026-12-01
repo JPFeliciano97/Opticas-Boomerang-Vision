@@ -8,8 +8,8 @@ import urllib.parse
 import re
 import unicodedata
 import difflib
-import html as _html
 import calendar
+import html as _html
 import pandas as pd
 import altair as alt
 from dotenv import load_dotenv
@@ -3693,283 +3693,127 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     pdf.set_font("helvetica", "I", 7); pdf.set_xy(10, 128)
     pdf.cell(195, 4, f"BOOMERANG VISION  --  {tipo_documento}", align="C", ln=1)
 
-# =====================================================================
-# Impresión directa desde el navegador
-# =====================================================================
-# Hasta ahora la única forma de imprimir era descargar el PDF y abrirlo
-# en Windows. Se probaron en un Chromium real las maneras de imprimir
-# desde dentro de Streamlit, y estas NO sirven:
+
+# ── Imprimir la factura ───────────────────────────────────────────────
+# Hubo una época en que la factura se dibujaba DOS veces: el PDF, que
+# se descargaba, y una copia hecha a mano en HTML, que era la que se
+# veía en pantalla y la que mandaba al papel el botón de imprimir.
 #
-#   iframe.contentWindow.print()   -> "Blocked a frame with origin
-#                                      'null' from accessing a
-#                                      cross-origin frame" (el PDF
-#                                      blob: es otro origen)
-#   window.open(blob) + print()    -> el mismo bloqueo
-#   window.print() dentro del
-#   componente de Streamlit        -> dispara, pero lo que imprime
-#                                     depende del navegador. En
-#                                     septiembre salía en Firefox y
-#                                     Opera y NO en Chrome, que es el
-#                                     que se usa a diario.
+# Mantener las dos iguales resultó imposible. Se desviaron en el
+# membrete (una llevaba el logo y la otra el nombre en texto), en los
+# márgenes y en el reparto de las hojas. Y la del navegador arrastraba
+# problemas que el PDF no tiene: Chrome le escribía encima la
+# dirección de la página -- con el token de la sesión dentro -- y,
+# según lo que midiera la factura, metía las dos copias en una sola
+# hoja y la óptica se quedaba sin la suya.
 #
-# Lo que SÍ funciona igual en Chrome, Brave, Firefox y Opera es no
-# imprimir desde el iframe: la factura se dibuja en la PÁGINA
-# PRINCIPAL y se manda la orden de imprimir a esa página.
-#
-#   · La hoja va en el documento principal (st.markdown), no dentro
-#     del componente.
-#   · Un bloque @media print tapa toda la aplicación (menú lateral,
-#     pestañas, botones) y deja en el papel solo la hoja. Medido con
-#     el motor de impresión de Chrome: sin esto, un Ctrl+P imprimía
-#     el menú completo y se comía la segunda copia.
-#   · Streamlit recorta su contenido con contenedores de scroll; en
-#     impresión hay que abrirlos (overflow/height) o solo sale la
-#     primera página.
-#   · El botón vive en un componente mínimo y llama a top.print(),
-#     que apunta a la página principal. Si el navegador no lo deja,
-#     Ctrl+P hace exactamente lo mismo, porque el CSS de impresión ya
-#     está puesto en la página.
-#
-# Por eso la factura se dibuja aquí otra vez en HTML en vez de
-# reutilizar el PDF. El PDF se mantiene para descargar: sigue siendo
-# el que se archiva y el que se manda por WhatsApp.
+# Ya no. El PDF es el único documento: es lo que se ve en pantalla, lo
+# que se descarga y lo que sale por la impresora. Dos cosas no se
+# pueden desviar cuando son una sola.
 
 
-
-def _e(v):
-    """Texto seguro para meter en el HTML."""
-    return _html.escape(str(v if v is not None else ""))
-
-
-def factura_html(paciente, historia, venta, tipo_documento,
-                 fecha_impresion=None, con_logo=True):
-    """Una copia de la factura, en media carta, igual que el PDF."""
-    fecha = (fecha_impresion or now_co()).strftime("%d/%m/%Y %H:%M")
-    av_od = str(venta.get("av_od") or historia.get("av_od") or AV_LEJOS_DEFECTO).upper()
-    av_oi = str(venta.get("av_oi") or historia.get("av_oi") or AV_LEJOS_DEFECTO).upper()
-    add_str = format_add(historia.get("adicion"))
-    add_txt = f" · ADD: {add_str}" if add_str else ""
-    alt_txt = f" · ALTURA: {venta['altura_focal']}" if venta.get("altura_focal") else ""
-    _dp_html = dp_para_imprimir(historia.get("dp"))
-    dp_txt = f"DP: {_dp_html}" if _dp_html else ""
-
-    filas_tot = ""
-    for concepto, valor in (("SUBTOTAL", venta.get("subtotal")),
-                            ("DESCUENTO", venta.get("descuento")),
-                            ("TOTAL", venta.get("total")),
-                            ("ABONO", venta.get("abono")),
-                            ("SALDO", venta.get("saldo"))):
-        fuerte = ' class="fuerte"' if concepto in ("TOTAL", "SALDO") else ""
-        filas_tot += (f'<tr><td class="cc">{concepto}</td>'
-                      f'<td class="cd"{fuerte}>$ {_e(format_currency_co(valor or 0))}</td></tr>')
-
-    return f"""
-<section class="fac">
-  <div class="enc">
-    <div class="emisor">
-      <b>Boomerang Vision MF</b><br>No Responsable de IVA<br>
-      NIT. 1022396649-1<br>C.C. UNISUR Local 1114<br>
-      TEL. 601-9045922<br>CEL: 3118831369
-    </div>
-    {_marca_hoja()}
-  </div>
-
-  <table class="t">
-    <tr><td class="et">FECHA</td><td class="fuerte" style="width:40%">{_e(fecha)}</td>
-        <td class="et" style="text-align:right">FACTURA</td>
-        <td class="fuerte" style="text-align:center">No. {_e(formatear_numero_factura_display(venta.get('numero_factura')))}</td></tr>
-  </table>
-  <table class="t">
-    <tr><td class="et">NOMBRE:</td><td class="fuerte" style="width:48%">{_e(venta.get('titular_nombre'))}</td>
-        <td class="et">TEL:</td><td>{_e(venta.get('titular_tel'))}</td></tr>
-    <tr><td class="et">DIRECCION:</td><td>{_e(paciente.get('direccion',''))}</td>
-        <td class="et">D.I:</td><td>{_e(venta.get('titular_doc'))}</td></tr>
-  </table>
-
-  <table class="t">
-    <tr class="cab"><th style="width:8%">COD.</th><th>DESCRIPCION</th>
-        <th style="width:8%">CANT.</th><th style="width:15%">V.UNIT.</th><th style="width:15%">TOTAL</th></tr>
-    <tr><td style="text-align:center">1</td><td>{_e(venta.get('descripcion'))}</td>
-        <td style="text-align:center">1</td>
-        <td style="text-align:right">$ {_e(format_currency_co(venta.get('subtotal') or 0))}</td>
-        <td style="text-align:right">$ {_e(format_currency_co(venta.get('subtotal') or 0))}</td></tr>
-    <tr><td>&nbsp;</td><td></td><td></td><td></td><td></td></tr>
-  </table>
-
-  <div class="dos">
-    <div class="izq">
-      <table class="t">
-        <tr><td class="fuerte" colspan="2">ENTREGA: {_e(formatear_entrega(venta.get('fecha_entrega')))}</td></tr>
-        <tr><td>RX FINAL: {_e(paciente.get('nombre_completo',''))}</td><td class="cab" style="width:32%">AV</td></tr>
-        <tr><td>OD: {_e(format_rx_ui(historia.get('rx_final_od','N/A')))}</td><td style="text-align:center">{_e(av_od)}</td></tr>
-        <tr><td>OI: {_e(format_rx_ui(historia.get('rx_final_oi','N/A')))}</td><td style="text-align:center">{_e(av_oi)}</td></tr>
-        <tr><td colspan="2">{_e(dp_txt + add_txt + alt_txt)}</td></tr>
-      </table>
-    </div>
-    <div class="der">
-      <table class="t">{filas_tot}</table>
-      <table class="t"><tr><td class="obs">OBS: {_e(venta.get('observaciones',''))}</td></tr></table>
-    </div>
-  </div>
-
-  <div class="aviso">DESPUES DE 30 DIAS NO RESPONDEMOS POR TRABAJOS</div>
-  <table class="t">
-    <tr><td class="et" style="width:14%;text-align:center">GARANTIA:</td>
-        <td class="gar">* Lentes oftálmicos aplica por defectos de fabricación por un mes.<br>
-            ** No hay garantía por manipulación indebida o limpieza con productos abrasivos.<br>
-            *** No se da garantía por fórmulas de otro sitio.</td></tr>
-  </table>
-  <div class="pie">BOOMERANG VISION &nbsp;--&nbsp; {_e(tipo_documento)}</div>
-</section>"""
-
-
-# Todo va acotado con '.bv-hoja' porque esto ya no vive aislado dentro
-# de un iframe: se inyecta en la página principal y un selector suelto
-# como 'table' o 'body' le cambiaría el aspecto a la aplicación entera.
-@st.cache_data(show_spinner=False)
-def _marca_hoja():
+def panel_impresion(pdf_bytes, alto=900, etiqueta="🖨️ Imprimir"):
     """
-    El membrete de la hoja que se imprime desde el navegador.
+    Enseña e imprime EL MISMO PDF que se descarga. Un solo documento.
 
-    Antes era el texto "BOOMERANG VISION" en rojo, y por eso la factura
-    impresa desde el navegador no se parecía a la del PDF, que sí lleva
-    el logo. Es la misma imagen (logo.png) que usa el PDF, metida en el
-    propio HTML en base64: así no depende de que el navegador pueda
-    bajar un archivo aparte, que al imprimir no siempre llega a tiempo.
+    Antes había dos versiones de la misma factura: el PDF, que se
+    descargaba, y una copia hecha a mano en HTML, que era la que se veía
+    en pantalla y la que mandaba al papel el botón. Mantener las dos
+    iguales resultó imposible -- se desviaron en el membrete, en los
+    márgenes y en el reparto de las hojas -- y encima la del navegador
+    arrastraba problemas que el PDF no tiene: Chrome escribía la
+    dirección de la página en el margen, y según el ancho de la factura
+    metía las dos copias en una sola hoja.
+
+    Así que la copia en HTML desaparece. Lo que se ve aquí es el PDF, y
+    lo que sale por la impresora es ese mismo PDF: no hay forma de que
+    se desvíen porque ya no son dos cosas.
+
+    Cómo imprime: el PDF se mete en un marco oculto de la página
+    principal y se le pide imprimir a ÉL, no a la página. Chrome manda
+    entonces el documento tal cual, sin cabeceras ni pies suyos y con
+    sus dos hojas. Si el navegador no deja (Firefox lo impide), se abre
+    el PDF en una pestaña y allí Ctrl+P hace lo mismo.
     """
-    b64 = get_image_base64("logo.png")
-    if not b64:
-        # Sin el archivo, el texto de siempre: mejor eso que un hueco.
-        return '<div class="marca">BOOMERANG VISION</div>'
-    return f'<img class="marca-img" src="data:image/png;base64,{b64}" alt="Boomerang Visión">'
-
-
-_CSS_FACTURA = """
-<style>
-  .bv-hoja, .bv-hoja * { box-sizing: border-box; }
-  .bv-hoja { background:#fff; color:#000; margin:10px 0; padding:6mm;
-             width:100%; max-width:216mm; border:1px solid #ddd;
-             font-family: Helvetica, Arial, sans-serif; }
-  .bv-hoja .fac { border:0; page-break-inside:avoid; padding-bottom:4mm; }
-  .bv-hoja .fac + .fac { margin-top:6mm; border-top:1px dashed #999; padding-top:4mm; }
-  .bv-hoja .enc { display:flex; justify-content:space-between; align-items:flex-start; }
-  .bv-hoja .emisor { font-size:8.5pt; line-height:1.35; }
-  .bv-hoja .marca { font-size:13pt; font-weight:700; letter-spacing:1px; color:#D50000; }
-  .bv-hoja .marca-img { width:52mm; height:auto; object-fit:contain; }
-  .bv-hoja table.t { width:100%; border-collapse:collapse; margin-top:2mm; }
-  .bv-hoja table.t td, .bv-hoja table.t th { border:0.4pt solid #000;
-                           padding:1.1mm 1.6mm; font-size:8.5pt;
-                           vertical-align:top; color:#000; background:none; }
-  .bv-hoja .et { font-size:8.5pt; white-space:nowrap; width:13%; }
-  .bv-hoja .fuerte { font-weight:700; }
-  .bv-hoja .cab, .bv-hoja table.t th { font-weight:700; text-align:center; }
-  .bv-hoja .dos { display:flex; gap:3mm; margin-top:2mm; }
-  .bv-hoja .izq { flex:1 1 58%; }
-  .bv-hoja .der { flex:1 1 42%; }
-  .bv-hoja .cc { text-align:center; }
-  .bv-hoja .cd { text-align:right; }
-  .bv-hoja .obs { font-size:7.5pt; height:9mm; }
-  .bv-hoja .gar { font-size:6.5pt; line-height:1.3; }
-  .bv-hoja .aviso { border:0.4pt solid #000; text-align:center; font-weight:700;
-           font-size:8.5pt; padding:1mm; margin-top:2mm; }
-  .bv-hoja .pie { text-align:center; font-style:italic; font-size:7pt; margin-top:2mm; }
-
-  @media print {
-    /* 1. Abrir los contenedores de Streamlit. Recortan con scroll y,
-          sin esto, el papel se queda en la primera página. */
-    html, body,
-    [data-testid="stAppViewContainer"], [data-testid="stMain"],
-    [data-testid="stMainBlockContainer"], [data-testid="stVerticalBlock"],
-    [data-testid="stVerticalBlockBorderWrapper"],
-    [data-testid="stElementContainer"], [data-testid="stExpander"],
-    [data-testid="stHorizontalBlock"], [data-testid="stColumn"],
-    .main, .block-container, section.main {
-      height:auto !important; max-height:none !important;
-      min-height:0 !important; overflow:visible !important;
-      position:static !important; transform:none !important;
-    }
-    /* 2. Nada de la aplicación va al papel. Se usa visibility y no
-          display para no recalcular el layout de media aplicación. */
-    body * { visibility:hidden !important; }
-    .bv-hoja, .bv-hoja * { visibility:visible !important; }
-    [data-testid="stSidebar"], [data-testid="stHeader"],
-    [data-testid="stToolbar"], [data-testid="stBottom"],
-    [data-testid="stStatusWidget"], [data-testid="stDecoration"],
-    iframe, .bv-no-print { display:none !important; }
-    /* 3. La hoja, sola, arriba a la izquierda del papel. */
-    .bv-hoja {
-      position:absolute !important; left:0 !important; top:0 !important;
-      width:100% !important; max-width:none !important;
-      margin:0 !important; padding:0 !important;
-      border:0 !important; background:#fff !important;
-    }
-    /* 4. UNA COPIA POR HOJA, dicho explícitamente.
-          Dejarlo al flujo natural depende de lo que mida cada factura:
-          una corta metía las dos en la misma hoja y, en el Chrome de la
-          óptica, la segunda se perdía y salía "1 hoja de papel". Con el
-          salto forzado son siempre dos hojas, una para el cliente y
-          otra para la óptica, midan lo que midan. */
-    .bv-hoja .fac { page-break-inside:avoid; break-inside:avoid;
-                    padding:10mm 9mm !important; margin:0 !important;
-                    border:0 !important; }
-    .bv-hoja .fac + .fac { page-break-before:always; break-before:page;
-                           border-top:0 !important; }
-    .bv-hoja .fac:last-child { page-break-after:avoid; break-after:avoid; }
-    /* 5. Margen CERO en el papel, y el aire por dentro de la factura.
-          Con margen, Chrome escribe en ese borde su propia cabecera y
-          su pie: el título, la FECHA y -- lo grave -- la DIRECCIÓN DE
-          LA PÁGINA, que lleva el token de la sesión. Esa dirección
-          salía impresa en la factura que se le entrega al paciente, y
-          con ella se puede entrar al sistema. Sin margen de papel no
-          hay dónde escribirlos y Chrome los omite. El aire que necesita
-          la impresora lo pone el padding de .fac, aquí arriba. */
-    @page { size: letter; margin: 0; }
-  }
-</style>"""
-
-
-def panel_impresion(copias_html, alto=760, etiqueta="🖨️ Imprimir"):
-    """
-    Dibuja las copias en la PÁGINA PRINCIPAL (no dentro del iframe del
-    componente) y pone un botón que manda la orden de imprimir a esa
-    página. Ver la nota de arriba: imprimir desde dentro del componente
-    salía en Firefox y Opera pero no en Chrome, que es el de uso diario.
-
-    Como el CSS de impresión queda puesto en la propia página, Ctrl+P
-    imprime exactamente lo mismo que el botón. Son dos caminos
-    independientes al mismo resultado.
-    """
-    cuerpo = "".join(copias_html)
-    # El botón va ARRIBA: la hoja mide dos copias y, debajo, queda
-    # fuera de pantalla justo cuando hace falta.
-    boton = f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><style>
+    b64 = base64.b64encode(pdf_bytes).decode()
+    visor = f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><style>
  body {{ margin:0; font-family:Helvetica,Arial,sans-serif; }}
+ .barra {{ display:flex; align-items:center; gap:10px; margin-bottom:8px; }}
  button {{ font:600 14px Helvetica,Arial,sans-serif; padding:8px 16px; cursor:pointer;
           border:none; border-radius:6px; background:#D50000; color:#fff; }}
  button:hover {{ background:#b00000; }}
- .nota {{ font-size:12px; color:#555; margin-left:8px; }}
+ .nota {{ font-size:12px; color:#555; }}
+ #visor {{ width:100%; height:{alto - 60}px; border:1px solid #ddd; border-radius:6px; }}
 </style></head><body>
- <button id="btnImp" type="button">{_e(etiqueta)}</button>
- <span class="nota" id="nota">Se abre el diálogo de impresión del navegador. No hace falta descargar nada.</span>
+ <div class="barra">
+   <button id="btnImp" type="button">{_html.escape(str(etiqueta))}</button>
+   <span class="nota" id="nota">Sale exactamente este documento, las dos copias.</span>
+ </div>
+ <iframe id="visor" title="Factura"></iframe>
  <script>
+   var B64 = "{b64}";
+
+   function aBytes(b64) {{
+     var bin = atob(b64), n = bin.length, arr = new Uint8Array(n);
+     for (var i = 0; i < n; i++) {{ arr[i] = bin.charCodeAt(i); }}
+     return arr;
+   }}
+
+   // El visor de esta misma tarjeta: lo que se ve es el PDF de verdad.
+   var urlLocal = URL.createObjectURL(
+       new Blob([aBytes(B64)], {{ type: "application/pdf" }}));
+   document.getElementById("visor").src = urlLocal + "#toolbar=0&navpanes=0";
+
+   function avisar(texto) {{ document.getElementById("nota").textContent = texto; }}
+
    document.getElementById("btnImp").addEventListener("click", function () {{
+     var W, D;
+     try {{ W = window.top || window.parent; D = W.document; }}
+     catch (e) {{ W = window; D = document; }}
+     var url;
      try {{
-       var w = window.top || window.parent;
-       w.focus();
-       w.print();
+       // El marco va en la página principal y el Blob se crea con el
+       // constructor de ESA ventana: si se crea aquí dentro, el enlace
+       // pertenece al marco del componente y la página principal no lo
+       // puede abrir.
+       url = W.URL.createObjectURL(
+           new W.Blob([aBytes(B64)], {{ type: "application/pdf" }}));
      }} catch (e) {{
-       document.getElementById("nota").textContent =
-         "Tu navegador no dejó abrir el diálogo desde aquí: pulsa Ctrl+P "
-         + "(⌘+P en Mac). Sale impresa solo la factura.";
+       W = window; D = document;
+       url = urlLocal;
      }}
+     var viejo = D.getElementById("bv-pdf-imprimir");
+     if (viejo) {{ viejo.parentNode.removeChild(viejo); }}
+     var marco = D.createElement("iframe");
+     marco.id = "bv-pdf-imprimir";
+     marco.setAttribute("aria-hidden", "true");
+     // Oculto pero NO con display:none: un marco sin caja no termina de
+     // cargar el PDF en Chrome y entonces no hay nada que imprimir.
+     marco.style.cssText = "position:fixed;left:-9999px;top:0;"
+                         + "width:800px;height:1100px;border:0;";
+     marco.src = url;
+     var yaFue = false;
+     marco.onload = function () {{
+       if (yaFue) {{ return; }}
+       yaFue = true;
+       setTimeout(function () {{
+         try {{
+           marco.contentWindow.focus();
+           marco.contentWindow.print();
+           avisar("Se abrió el diálogo de impresión con las dos copias.");
+         }} catch (e) {{
+           // Firefox no deja imprimir un PDF metido en un marco. Se abre
+           // en una pestaña, donde Ctrl+P imprime ese mismo documento.
+           W.open(url, "_blank");
+           avisar("Tu navegador no deja imprimir desde aquí: se abrió el "
+                + "PDF en otra pestaña, pulsa Ctrl+P (⌘+P en Mac).");
+         }}
+       }}, 250);
+     }};
+     D.body.appendChild(marco);
    }});
  </script></body></html>"""
-    components.html(boton, height=52)
-
-    # Sin saltos de línea: dentro de st.markdown una línea en blanco
-    # parte el HTML en párrafos y descuadra la hoja.
-    hoja = re.sub(r"\n\s*", " ", f'<div class="bv-hoja">{cuerpo}</div>')
-    st.markdown(_CSS_FACTURA + hoja, unsafe_allow_html=True)
+    components.html(visor, height=alto)
 
 
 def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", logo_path="logo.png", fecha_impresion=None):
@@ -5111,10 +4955,11 @@ elif modulo == "🛍️ Óptica y Facturación":
                     file_name=f"Facturacion_{ultima['numero_factura']}.pdf",
                     mime="application/pdf", use_container_width=True,
                     key="dl_ultima_factura")
-                if ultima.get("copias_html"):
-                    st.caption("Las dos copias, listas para imprimir desde aquí. "
-                               "La orden de laboratorio va en el PDF de arriba.")
-                    panel_impresion(ultima["copias_html"])
+                if ultima.get("pdf_bytes"):
+                    st.caption("Este es el mismo documento que descarga el botón "
+                               "de arriba, y es tal cual lo que sale por la "
+                               "impresora.")
+                    panel_impresion(ultima["pdf_bytes"])
             st.divider()
 
         search_doc = st.text_input("🔍 Buscar Cédula del Paciente:", key="search_opt").upper()
@@ -5711,10 +5556,6 @@ elif modulo == "🛍️ Óptica y Facturación":
                             # se manda por WhatsApp.
                             st.session_state.ultima_venta_pdfs = {
                                 "numero_factura": num_factura, "pdf_bytes": pdf_bytes,
-                                "copias_html": [
-                                    factura_html(paciente, hist_factura, venta_data, "COPIA CLIENTE"),
-                                    factura_html(paciente, hist_factura, venta_data, "COPIA ÓPTICA / CAJA"),
-                                ],
                             }
                             st.session_state.trigger_clear_venta_busqueda = True
                             st.session_state.trigger_clear_factura = True
@@ -6592,12 +6433,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 use_container_width=True,
                                 key=f"dl_fac_{venta_r['numero_factura']}"
                             )
-                            st.session_state[f"reimp_html_{venta_r['numero_factura']}"] = [
-                                factura_html(paciente_r, hist_r, venta_r, "COPIA CLIENTE",
-                                             fecha_impresion=fecha_original),
-                                factura_html(paciente_r, hist_r, venta_r, "COPIA ÓPTICA / CAJA",
-                                             fecha_impresion=fecha_original),
-                            ]
+                            # El MISMO pdf que se descarga arriba es el
+                            # que se va a imprimir: un solo documento.
+                            st.session_state[f"reimp_pdf_{venta_r['numero_factura']}"] = pdf_bytes_f
                         except Exception as e:
                             st.error(f"Error generando factura: {e}")
 
@@ -6683,14 +6521,14 @@ elif modulo == "🛍️ Óptica y Facturación":
 
                 # Imprimir sin descargar: las dos copias de la factura,
                 # con la fecha original de emisión.
-                _copias_reimp = st.session_state.get(
-                    f"reimp_html_{venta_r['numero_factura']}")
-                if _copias_reimp:
+                _pdf_reimp = st.session_state.get(
+                    f"reimp_pdf_{venta_r['numero_factura']}")
+                if _pdf_reimp:
                     st.divider()
                     st.markdown("**🖨️ Imprimir la factura directamente**")
-                    st.caption("Sin descargar el PDF. Se abre el diálogo de impresión "
-                               "del navegador con las dos copias.")
-                    panel_impresion(_copias_reimp)
+                    st.caption("Sin descargar nada. Se imprime este mismo PDF, "
+                               "con las dos copias.")
+                    panel_impresion(_pdf_reimp)
 
     with tab_hist_fact:
         st.markdown("#### 🔍 Buscar Historial de un Paciente")
