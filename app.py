@@ -8029,15 +8029,21 @@ elif modulo == "🔬 Control de Trabajos":
         filtro_estado = col_b2.selectbox("Filtrar trabajos por estado:", ["Todos los Activos", "Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"])
 
         # Ahora que la entrega es una fecha de verdad, se puede ordenar y
-        # filtrar por ella. Antes la lista salia por numero de factura y
-        # habia que ir fila por fila buscando lo atrasado.
+        # filtrar por ella.
+        #
+        # El orden de ARRANQUE es por N° de factura, que es como se
+        # trabaja a diario: se busca un trabajo por su número, no por su
+        # urgencia. Ordenar por entrega sigue estando, un clic más allá,
+        # para cuando lo que se quiere ver es lo atrasado. El orden va
+        # primero en la lista porque Streamlit toma la primera opción
+        # como la de arranque.
         col_b3, col_b4 = st.columns(2)
         FILTROS_ENTREGA = ["Todas", "🔴 Atrasadas", "📅 Se entregan hoy",
                            "Próximos 7 días", "Sin fecha acordada"]
         filtro_entrega = col_b3.selectbox("Filtrar por entrega:", FILTROS_ENTREGA,
                                           key="filtro_entrega_trab")
         orden_trab = col_b4.selectbox(
-            "Ordenar por:", ["Entrega (lo urgente primero)", "N° de factura"],
+            "Ordenar por:", ["N° de factura", "Entrega (lo urgente primero)"],
             key="orden_trab_sel")
         col_b3.caption("Los ya entregados no cuentan como atrasados.")
         
