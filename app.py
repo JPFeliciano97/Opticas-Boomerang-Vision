@@ -3771,7 +3771,7 @@ def factura_html(paciente, historia, venta, tipo_documento,
       NIT. 1022396649-1<br>C.C. UNISUR Local 1114<br>
       TEL. 601-9045922<br>CEL: 3118831369
     </div>
-    <div class="marca">BOOMERANG VISION</div>
+    {_marca_hoja()}
   </div>
 
   <table class="t">
@@ -3826,6 +3826,24 @@ def factura_html(paciente, historia, venta, tipo_documento,
 # Todo va acotado con '.bv-hoja' porque esto ya no vive aislado dentro
 # de un iframe: se inyecta en la página principal y un selector suelto
 # como 'table' o 'body' le cambiaría el aspecto a la aplicación entera.
+@st.cache_data(show_spinner=False)
+def _marca_hoja():
+    """
+    El membrete de la hoja que se imprime desde el navegador.
+
+    Antes era el texto "BOOMERANG VISION" en rojo, y por eso la factura
+    impresa desde el navegador no se parecía a la del PDF, que sí lleva
+    el logo. Es la misma imagen (logo.png) que usa el PDF, metida en el
+    propio HTML en base64: así no depende de que el navegador pueda
+    bajar un archivo aparte, que al imprimir no siempre llega a tiempo.
+    """
+    b64 = get_image_base64("logo.png")
+    if not b64:
+        # Sin el archivo, el texto de siempre: mejor eso que un hueco.
+        return '<div class="marca">BOOMERANG VISION</div>'
+    return f'<img class="marca-img" src="data:image/png;base64,{b64}" alt="Boomerang Visión">'
+
+
 _CSS_FACTURA = """
 <style>
   .bv-hoja, .bv-hoja * { box-sizing: border-box; }
@@ -3837,6 +3855,7 @@ _CSS_FACTURA = """
   .bv-hoja .enc { display:flex; justify-content:space-between; align-items:flex-start; }
   .bv-hoja .emisor { font-size:8.5pt; line-height:1.35; }
   .bv-hoja .marca { font-size:13pt; font-weight:700; letter-spacing:1px; color:#D50000; }
+  .bv-hoja .marca-img { width:52mm; height:auto; object-fit:contain; }
   .bv-hoja table.t { width:100%; border-collapse:collapse; margin-top:2mm; }
   .bv-hoja table.t td, .bv-hoja table.t th { border:0.4pt solid #000;
                            padding:1.1mm 1.6mm; font-size:8.5pt;
@@ -3884,8 +3903,27 @@ _CSS_FACTURA = """
       margin:0 !important; padding:0 !important;
       border:0 !important; background:#fff !important;
     }
-    .bv-hoja .fac { page-break-inside:avoid; }
-    @page { size: letter; margin: 8mm; }
+    /* 4. UNA COPIA POR HOJA, dicho explícitamente.
+          Dejarlo al flujo natural depende de lo que mida cada factura:
+          una corta metía las dos en la misma hoja y, en el Chrome de la
+          óptica, la segunda se perdía y salía "1 hoja de papel". Con el
+          salto forzado son siempre dos hojas, una para el cliente y
+          otra para la óptica, midan lo que midan. */
+    .bv-hoja .fac { page-break-inside:avoid; break-inside:avoid;
+                    padding:10mm 9mm !important; margin:0 !important;
+                    border:0 !important; }
+    .bv-hoja .fac + .fac { page-break-before:always; break-before:page;
+                           border-top:0 !important; }
+    .bv-hoja .fac:last-child { page-break-after:avoid; break-after:avoid; }
+    /* 5. Margen CERO en el papel, y el aire por dentro de la factura.
+          Con margen, Chrome escribe en ese borde su propia cabecera y
+          su pie: el título, la FECHA y -- lo grave -- la DIRECCIÓN DE
+          LA PÁGINA, que lleva el token de la sesión. Esa dirección
+          salía impresa en la factura que se le entrega al paciente, y
+          con ella se puede entrar al sistema. Sin margen de papel no
+          hay dónde escribirlos y Chrome los omite. El aire que necesita
+          la impresora lo pone el padding de .fac, aquí arriba. */
+    @page { size: letter; margin: 0; }
   }
 </style>"""
 
