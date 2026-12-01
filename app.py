@@ -1725,14 +1725,91 @@ def mostrar_buscador_historial(key_prefix):
                   "al final, aparte y con su nombre. Búscalas por su nombre "
                   "para ver su historial.")
 
-    # --- Historias clínicas (actuales y legado, ya unificadas) ---
-    if hist_data:
-        st.markdown(f"##### 📋 {len(hist_data)} historia(s) clínica(s)")
+    # Antes de juntar nada: apartar las filas que son de OTRA PERSONA.
+    #
+    # En el registro antiguo hay 285 cédulas que llevan el nombre de dos
+    # o más personas distintas (una de ellas de seis), y 854 filas bajo
+    # ellas. Casi siempre es el Excel: la columna de la cédula se
+    # arrastró hacia abajo sobre los trabajos de los días siguientes, y
+    # quedaron con la cédula de quien se atendió antes.
+    #
+    # La ficha busca por cédula, así que esas filas entran -- y entrar
+    # significa enseñar la fórmula de un desconocido en la ficha de un
+    # paciente. Eso no puede pasar. No se borran ni se esconden: se
+    # sacan de la lista de sus trabajos y se muestran aparte, dichas
+    # por su nombre, para que se vea que el dato existe y está mal.
+    _nombre_ficha = ficha_nombre or ""
+    legado_ajeno = []
+    if _nombre_ficha:
+        _propias = []
+        for r in legado_data:
+            _n = (r.get("nombre") or "").strip()
+            # Sin nombre no hay con qué juzgar: se queda, porque vino
+            # por su cédula, su celular o el número de su factura.
+            if _n and not nombres_son_la_misma_persona(_n, _nombre_ficha):
+                legado_ajeno.append(r)
+            else:
+                _propias.append(r)
+        legado_data = _propias
+
+
+    # --- La evolución de la fórmula: TODO lo que sea una graduación ---
+    # La tabla se armaba solo con las historias clínicas, y en el archivo
+    # viejo la mayoría de la gente no tiene historia: su graduación está
+    # anotada en el trabajo. Quedaba a la vista más abajo, dentro de cada
+    # trabajo, pero no se podía comparar de un vistazo -- que es justo
+    # para lo que sirve esta tabla.
+    #
+    # Ahora alimentan las dos: la historia y el trabajo, en la misma
+    # tabla y en orden de fecha, con la columna Origen diciendo de dónde
+    # salió cada línea. De las 5.268 fórmulas del registro antiguo,
+    # 4.678 se pueden interpretar y entran a la comparación; las 590
+    # restantes traen erratas ("0I" por "OI", "-0-25") o dos
+    # graduaciones en la misma casilla, y se siguen leyendo enteras
+    # dentro de su trabajo.
+    _filas_rx = []
+
+    def _fecha_corta(valor):
+        _f = str(valor or "")[:10]
+        try:
+            return datetime.strptime(_f, "%Y-%m-%d").strftime("%d/%m/%Y")
+        except ValueError:
+            return _f
+
+    for r in legado_data:
+        _od_t, _oi_t, _add_t, _etq_t, _ok_t = rx_del_trabajo(r.get("formula"))
+        if not _ok_t:
+            # No se pudo interpretar, o la casilla traía dos
+            # graduaciones: se sigue leyendo entera en su trabajo, pero
+            # no entra en la tabla, donde quedaría a medias.
+            continue
+        _origen = "Del trabajo"
+        if _etq_t:
+            # "CERCA", "SOLO LEJOS", "EPS"... dice que esa graduación no
+            # es comparable con las demás sin saberlo.
+            _origen += f" ({_etq_t})"
+        _filas_rx.append({
+            "_orden": str(r.get("fecha") or ""),
+            "Fecha": _fecha_corta(r.get("fecha")) or "sin fecha",
+            "Rx OD": _od_t or "—",
+            "Rx OI": _oi_t or "—",
+            "Adición": _add_t or "—",
+            "D.P.": "—",
+            "Origen": _origen,
+        })
+
+    _n_rx_trabajos = len(_filas_rx)
+    if hist_data or _filas_rx:
+        _titulo = []
+        if hist_data:
+            _titulo.append(f"{len(hist_data)} historia(s) clínica(s)")
+        if _n_rx_trabajos:
+            _titulo.append(f"{_n_rx_trabajos} fórmula(s) de sus trabajos")
+        st.markdown("##### 📋 " + " · ".join(_titulo))
 
         # Todas las formulas juntas y por fecha, para ver de un vistazo como
         # ha cambiado la vista del paciente. Antes habia que ir abriendo
         # consulta por consulta y compararlas de memoria.
-        _filas_rx = []
         for h in hist_data:
             if not (h.get("rx_final_od") or h.get("rx_final_oi")):
                 continue
@@ -1745,6 +1822,7 @@ def mostrar_buscador_historial(key_prefix):
             _oi, _ok_oi = interpretar_rx(h.get("rx_final_oi") or "")
             _add, _ok_add = interpretar_adicion(h.get("adicion") or "")
             _filas_rx.append({
+                "_orden": str(h.get("fecha") or "")[:10],
                 "Fecha": _f,
                 "Rx OD": (_od or "—") + ("" if _ok_od else "  ⚠️"),
                 "Rx OI": (_oi or "—") + ("" if _ok_oi else "  ⚠️"),
@@ -1752,6 +1830,23 @@ def mostrar_buscador_historial(key_prefix):
                 "D.P.": h.get("dp") or "—",
                 "Origen": "Migrada" if h.get("origen") == "LEGADO" else "Del sistema",
             })
+
+        # La misma graduación suele estar dos veces: en la consulta y en
+        # el trabajo que salió de ella, el mismo día. Se deja la de la
+        # consulta, que es la fuente, y se quita la copia.
+        _vistas, _unicas = set(), []
+        for _fila in sorted(_filas_rx,
+                            key=lambda x: (x["_orden"],
+                                           x["Origen"].startswith("Del trabajo"))):
+            _clave = (_fila["_orden"], _fila["Rx OD"], _fila["Rx OI"])
+            if _clave in _vistas:
+                continue
+            _vistas.add(_clave)
+            _unicas.append(_fila)
+        _filas_rx = sorted(_unicas, key=lambda x: (bool(x["_orden"]), x["_orden"]),
+                           reverse=True)
+        for _fila in _filas_rx:
+            _fila.pop("_orden", None)
 
         if _filas_rx:
             _df_rx = pd.DataFrame(_filas_rx)
@@ -1829,33 +1924,6 @@ def mostrar_buscador_historial(key_prefix):
     # Para el mismo paciente y la misma fecha son el mismo trabajo, así
     # que se juntan: la factura aporta el número y el importe, y el
     # registro antiguo aporta la fórmula, el lente y el laboratorio.
-    # Antes de juntar nada: apartar las filas que son de OTRA PERSONA.
-    #
-    # En el registro antiguo hay 285 cédulas que llevan el nombre de dos
-    # o más personas distintas (una de ellas de seis), y 854 filas bajo
-    # ellas. Casi siempre es el Excel: la columna de la cédula se
-    # arrastró hacia abajo sobre los trabajos de los días siguientes, y
-    # quedaron con la cédula de quien se atendió antes.
-    #
-    # La ficha busca por cédula, así que esas filas entran -- y entrar
-    # significa enseñar la fórmula de un desconocido en la ficha de un
-    # paciente. Eso no puede pasar. No se borran ni se esconden: se
-    # sacan de la lista de sus trabajos y se muestran aparte, dichas
-    # por su nombre, para que se vea que el dato existe y está mal.
-    _nombre_ficha = ficha_nombre or ""
-    legado_ajeno = []
-    if _nombre_ficha:
-        _propias = []
-        for r in legado_data:
-            _n = (r.get("nombre") or "").strip()
-            # Sin nombre no hay con qué juzgar: se queda, porque vino
-            # por su cédula, su celular o el número de su factura.
-            if _n and not nombres_son_la_misma_persona(_n, _nombre_ficha):
-                legado_ajeno.append(r)
-            else:
-                _propias.append(r)
-        legado_data = _propias
-
     eventos = []
     legado_libre = list(legado_data)
 
@@ -2952,6 +3020,58 @@ def interpretar_rx(texto):
         return crudo, False
     texto_final = "   //   ".join(salida)
     return (f"{texto_final} · {cola}" if cola else texto_final), True
+
+
+def rx_del_trabajo(formula):
+    """
+    Saca de la fórmula de un trabajo del registro antiguo la graduación
+    de cada ojo y la adición, para poder ponerla en la tabla de
+    evolución al lado de las historias clínicas.
+
+    Hasta ahora esa tabla se armaba SOLO con las historias, y en el
+    archivo viejo la mayoría de la gente no tiene historia: su
+    graduación está anotada en el trabajo. Quedaba a la vista más abajo,
+    dentro de cada trabajo, pero no se podía comparar de un vistazo --
+    que es justo para lo que sirve la tabla.
+
+    Devuelve (od, oi, adicion, etiqueta, fiable). Cuando no se puede
+    interpretar, o cuando la casilla trae DOS graduaciones (lejos y
+    cerca, o dos personas), devuelve fiable=False y no se mete en la
+    tabla: ahí la fórmula se sigue leyendo entera en su trabajo.
+    """
+    texto, fiable = interpretar_rx(formula)
+    if not texto or not fiable or "//" in texto:
+        return "", "", "", "", False
+
+    adicion = ""
+    m_add = re.search(r"\bADD\s*:?\s*([+-]?\d+[.,]\d+)", texto)
+    if m_add:
+        # Con coma o con punto: en el Excel se escribía de las dos
+        # maneras, y en la tabla tienen que verse iguales.
+        adicion = m_add.group(1).replace(",", ".")
+
+    # La etiqueta va delante del primer ojo ("CERCA · OD: ..."): dice
+    # que esa graduación no es la de lejos, y sin ella la tabla mentiría.
+    etiqueta = ""
+    m_etq = re.match(r"\s*([^·|]+?)\s*·\s*(?=" + _RX_OJO + r"\s*:)", texto)
+    if m_etq:
+        etiqueta = m_etq.group(1).strip()
+
+    hallados = re.findall(r"\b(" + _RX_OJO + r")\s*:\s*([^|·]+)", texto)
+    etiquetas = [k.upper() for k, _ in hallados]
+    # Un ojo repetido significa DOS graduaciones en la misma casilla
+    # ("OD: ... OI: ... / OD : ... OI: ..."), que es la de lejos y la de
+    # cerca, o la de dos personas. Quedarse con una sin decirlo sería
+    # peor que no mostrarla: la fórmula se lee entera en su trabajo.
+    if len(etiquetas) != len(set(etiquetas)):
+        return "", "", "", "", False
+    ojos = {k: v.strip() for k, v in zip(etiquetas, [v for _, v in hallados])}
+    ambos = ojos.get("ODI") or ojos.get("AO") or ojos.get("AMBOS") or ""
+    od = ojos.get("OD") or ambos
+    oi = ojos.get("OI") or ambos
+    if not (od or oi):
+        return "", "", "", "", False
+    return od, oi, adicion, etiqueta, True
 
 
 def interpretar_adicion(texto):
