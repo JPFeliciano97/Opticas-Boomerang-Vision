@@ -4459,6 +4459,81 @@ with st.sidebar:
             pass
     st.caption("🚀 Boomerang Visión - V1.0")
 
+# =====================================================================
+# CONSULTA FLOTANTE DEL HISTORIAL
+# =====================================================================
+# Atendiendo a alguien, con la historia clínica a medio escribir, hace
+# falta mirar sus fórmulas anteriores. Hasta ahora eso obligaba a irse
+# a la pestaña Historial y volver, y los campos a medio llenar se
+# quedaban por el camino.
+#
+# Este panel va fijo en una esquina, por encima de todo, y se abre y se
+# cierra sin moverse de donde se esté.
+#
+# Lo que hace que no se pierda nada escrito es @st.fragment: lo de
+# dentro se vuelve a dibujar SOLO a sí mismo. Buscar aquí no reejecuta
+# el formulario de la izquierda, así que no hay ni siquiera ocasión de
+# que un campo se limpie.
+#
+# El CSS cuelga de .st-key-<key>, que es el único enganche estable que
+# da Streamlit: todo lo demás son clases internas que cambian de
+# nombre entre versiones.
+CSS_PANEL_FLOTANTE = """
+<style>
+  .st-key-bv_flotante {
+      position: fixed !important;
+      right: 18px; bottom: 18px;
+      z-index: 9990;
+      width: 430px; max-width: calc(100vw - 36px);
+      background: #ffffff;
+      border: 1px solid #e57373;
+      border-radius: 12px;
+      box-shadow: 0 8px 28px rgba(0,0,0,.20);
+      padding: 6px 14px 10px 14px;
+  }
+  .st-key-bv_flotante.bv-abierto {
+      max-height: 78vh; overflow-y: auto; overflow-x: hidden;
+  }
+  /* Cerrado ocupa solo su barra: no tapa nada de la pantalla. */
+  .st-key-bv_flotante:not(.bv-abierto) { padding-bottom: 6px; }
+  .st-key-bv_flotante [data-testid="stDataFrame"] { font-size: 12px; }
+  @media (max-width: 760px) {
+      .st-key-bv_flotante { right: 8px; left: 8px; width: auto; bottom: 8px; }
+  }
+</style>
+"""
+
+
+@st.fragment
+def panel_historial_flotante():
+    """La consulta del historial, flotando, sin tocar lo que se esté
+    escribiendo. Ver la nota de arriba."""
+    abierto = st.session_state.get("bv_flotante_abierto", False)
+    with st.container(key="bv_flotante"):
+        c1, c2 = st.columns([5, 1], vertical_alignment="center")
+        c1.markdown("**🔎 Consultar historial**"
+                    + ("" if abierto else " · sin salir de aquí"))
+        if c2.button("✕" if abierto else "Abrir",
+                     key="bv_flotante_toggle",
+                     help="Mira fórmulas, historias y trabajos de otro "
+                          "paciente sin perder lo que llevas escrito",
+                     use_container_width=True):
+            st.session_state.bv_flotante_abierto = not abierto
+            st.rerun(scope="fragment")
+        if abierto:
+            st.caption("Lo que busques aquí no toca lo que tengas a medio "
+                       "escribir en la pantalla de atrás.")
+            mostrar_buscador_historial("flotante")
+    # La clase que abre o encoge el recuadro. Va por JS porque el
+    # contenedor lo dibuja Streamlit y no se le puede poner una clase
+    # desde Python.
+    components.html(
+        "<script>(function(){var d=(window.parent||window).document;"
+        "var p=d.querySelector('.st-key-bv_flotante');"
+        "if(p){p.classList." + ("add" if abierto else "remove")
+        + "('bv-abierto');}})();</script>", height=0)
+
+
 modulo = st.session_state.current_module
 
 # =====================================================================
@@ -5465,6 +5540,18 @@ elif modulo == "🛍️ Óptica y Facturación":
                             "av_od": detalles_rx.get("av_od", ""), "av_oi": detalles_rx.get("av_oi", ""),
                             "av_cerca_od": detalles_rx.get("av_cerca_od", ""),
                             "av_cerca_oi": detalles_rx.get("av_cerca_oi", ""),
+                            # El recuadro OBS del papel sale de AQUÍ.
+                            #
+                            # Cuando se separó la observación de la factura de
+                            # la observación clínica, el PDF pasó a leerla de
+                            # la venta y se añadió el campo donde escribirla,
+                            # pero este diccionario -- que es lo único que ve
+                            # el PDF de una factura recién hecha -- se quedó
+                            # sin ella. Se guardaba bien en la base y salía
+                            # bien al reimprimir, donde la venta se vuelve a
+                            # leer de la base; lo que salía en blanco era
+                            # justo el papel que se entrega en el momento.
+                            "observaciones": obs_factura,
                         }
                         # Se calcula antes del insert para poder persistir la
                         # fórmula usada en la venta (ya no vive solo en el PDF).
@@ -10986,6 +11073,12 @@ elif modulo == "📈 Analítica y Estadísticas":
                   "Las descripciones de los gastos sí llevan nombres de tu equipo "
                   "(«nómina Rosa»), porque sin ellas no se puede clasificar nada."
             )
+
+# El panel flotante va al final del script: así queda por encima de
+# todo lo que haya dibujado el módulo, sea cual sea.
+if st.session_state.get("user_info"):
+    st.markdown(CSS_PANEL_FLOTANTE, unsafe_allow_html=True)
+    panel_historial_flotante()
 
 # =====================================================================
 # AVISO DE CAMBIOS SIN GUARDAR — respaldo con beforeunload del navegador
