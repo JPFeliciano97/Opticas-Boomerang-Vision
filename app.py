@@ -5465,6 +5465,18 @@ elif modulo == "🛍️ Óptica y Facturación":
                             "av_od": detalles_rx.get("av_od", ""), "av_oi": detalles_rx.get("av_oi", ""),
                             "av_cerca_od": detalles_rx.get("av_cerca_od", ""),
                             "av_cerca_oi": detalles_rx.get("av_cerca_oi", ""),
+                            # El recuadro OBS del papel sale de AQUÍ.
+                            #
+                            # Cuando se separó la observación de la factura de
+                            # la observación clínica, el PDF pasó a leerla de
+                            # la venta y se añadió el campo donde escribirla,
+                            # pero este diccionario -- que es lo único que ve
+                            # el PDF de una factura recién hecha -- se quedó
+                            # sin ella. Se guardaba bien en la base y salía
+                            # bien al reimprimir, donde la venta se vuelve a
+                            # leer de la base; lo que salía en blanco era
+                            # justo el papel que se entrega en el momento.
+                            "observaciones": obs_factura,
                         }
                         # Se calcula antes del insert para poder persistir la
                         # fórmula usada en la venta (ya no vive solo en el PDF).
