@@ -1183,6 +1183,47 @@ def otras_personas_con_celular(celulares, nombre_actual):
     return otras
 
 
+# Lo que delata a una empresa dentro del campo del nombre. En el
+# registro hay 12 filas así: la gafa es de una persona y la factura va a
+# nombre de su empresa, con las dos cosas en la misma casilla
+# separadas por una barra.
+# La empresa no es un paciente y no cuenta como "otra persona".
+_MARCAS_DE_EMPRESA = ("SAS", "S.A.S", "SA.S", "LTDA", "S.A.", "E.U.", "EU",
+                      "SOCIEDAD", "COMPANIA", "COMPAÑIA", "EMPRESA")
+
+
+def nombres_en_la_casilla(texto):
+    """
+    Los nombres de PERSONA que trae una casilla de nombre.
+
+    En el Excel hay 37 casillas con una barra. Casi siempre son dos
+    personas de la misma familia -- la mamá y el hijo, con la gafa
+    anotada en una sola línea --, y en 2 de ellas lo que va al otro
+    lado es la empresa que pagó, que no es un paciente.
+
+    Devuelve solo las personas, en orden, sin la empresa.
+    """
+    partes = [p.strip() for p in re.split(r"[/\\]", str(texto or "")) if p.strip()]
+    personas = []
+    for p in partes:
+        up = normalizar_texto_busqueda(p)
+        if any(re.search(r"(?:^|[\s.])" + re.escape(m) + r"(?:$|[\s.])", up)
+               for m in _MARCAS_DE_EMPRESA):
+            continue            # es la empresa, no una persona
+        if up:
+            personas.append(up)
+    return personas
+
+
+def casilla_nombra_a_varios(texto):
+    """¿La casilla trae a DOS personas distintas? (sin contar la empresa)"""
+    personas = nombres_en_la_casilla(texto)
+    if len(personas) < 2:
+        return False
+    primera = personas[0]
+    return any(not _mismo_nombre_suelto(primera, otra) for otra in personas[1:])
+
+
 def nombres_son_la_misma_persona(uno, otro):
     """
     ¿Estos dos nombres son de la misma persona, escritos distinto?
@@ -1198,7 +1239,21 @@ def nombres_son_la_misma_persona(uno, otro):
 
     Solo esas 20 merecen el aviso. Un aviso que salta donde no pasa
     nada acaba ignorándose, y entonces tampoco se ve el que sí importa.
+
+    Cuando una casilla trae dos nombres separados por barra, basta con
+    que UNO de ellos sea esta persona: la fila le pertenece también. Que
+    además traiga a otra persona se avisa aparte, al mostrarla, porque
+    ahí lo dudoso no es de quién es la fila sino de quién es la fórmula.
     """
+    for a in nombres_en_la_casilla(uno) or [normalizar_texto_busqueda(uno)]:
+        for b in nombres_en_la_casilla(otro) or [normalizar_texto_busqueda(otro)]:
+            if _mismo_nombre_suelto(a, b):
+                return True
+    return False
+
+
+def _mismo_nombre_suelto(uno, otro):
+    """Compara DOS nombres ya sueltos, sin barras de por medio."""
     a = normalizar_texto_busqueda(uno)
     b = normalizar_texto_busqueda(otro)
     if not a or not b:
@@ -1224,8 +1279,24 @@ def nombres_son_la_misma_persona(uno, otro):
         disponibles.remove(pareja)
     if todas:
         return True
-    # Una errata de una o dos letras.
-    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
+
+    # Una errata, pero SOLO de letras sobrantes o que faltan, nunca de
+    # letras cambiadas.
+    #
+    # Un apellido al que le sobran dos letras frente al mismo apellido
+    # bien escrito es la misma señora. Pero dos nombres de pila que se
+    # diferencian en UNA letra cambiada se parecen igual de mucho y
+    # son dos personas -- y si comparten el celular, son dos hermanas.
+    # Una letra CAMBIADA en un nombre corto es casi siempre otro
+    # nombre; una letra de más o de menos es casi siempre un dedazo.
+    #
+    # Esto deja fuera algún caso real -- un apellido con una sola letra
+    # cambiada -- y se acepta a sabiendas: ahí sale un aviso de más, que
+    # se confirma de un vistazo. Mezclar a dos hermanas no se ve nunca.
+    comparador = difflib.SequenceMatcher(None, a, b)
+    if comparador.ratio() < 0.85:
+        return False
+    return not any(op == "replace" for op, *_ in comparador.get_opcodes())
 
 
 def telefonos_de(texto):
@@ -1777,6 +1848,12 @@ def mostrar_buscador_historial(key_prefix):
             return _f
 
     for r in legado_data:
+        # La casilla nombra a dos personas ("madre / hijo"): la fórmula
+        # es de UNA sola y el Excel no dice de cuál. En la evolución del
+        # paciente pasaría por suya sin más; en su trabajo, en cambio,
+        # se lee con el aviso al lado. Se queda allí.
+        if casilla_nombra_a_varios(r.get("nombre")):
+            continue
         _od_t, _oi_t, _add_t, _etq_t, _ok_t = rx_del_trabajo(r.get("formula"))
         if not _ok_t:
             # No se pudo interpretar, o la casilla traía dos
@@ -2013,6 +2090,18 @@ def mostrar_buscador_historial(key_prefix):
                         f"y el registro antiguo a nombre de **{r.get('nombre')}**. "
                         "Suele ser quien pagó frente a quien se atendió, pero "
                         "confirma que la fórmula es de esta persona antes de usarla.")
+
+                # Dos personas en una misma casilla, la madre y el hijo:
+                # la fila es de las dos, pero la fórmula es de UNA sola
+                # y el Excel no dice de cuál. Son 37 filas.
+                # Aquí no se puede adivinar; se dice y se deja decidir.
+                if casilla_nombra_a_varios(_n_r):
+                    _quienes = nombres_en_la_casilla(_n_r)
+                    st.warning(
+                        "⚠️ En el archivo viejo esta línea quedó a nombre de "
+                        + " y ".join(f"**{q}**" for q in _quienes)
+                        + ". La fórmula es de una sola de las dos y el Excel "
+                          "no dice de cuál: confírmalo antes de usarla.")
 
                 if r.get("formula"):
                     _f, _ok = interpretar_rx(r["formula"])
