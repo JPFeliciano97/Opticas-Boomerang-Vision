@@ -4482,7 +4482,11 @@ CSS_PANEL_FLOTANTE = """
 <style>
   .st-key-bv_flotante {
       position: fixed !important;
-      right: 18px; bottom: 18px;
+      /* Arriba de los iconos propios de Streamlit Cloud, que viven
+         pegados a esta misma esquina y tapaban el botón de abrir.
+         Se sube el panel en vez de ponerle más z-index: taparlos a
+         ellos dejaría sin acceso al menú de la app. */
+      right: 18px; bottom: 86px;
       z-index: 9990;
       width: 430px; max-width: calc(100vw - 36px);
       background: #ffffff;
@@ -4492,13 +4496,13 @@ CSS_PANEL_FLOTANTE = """
       padding: 6px 14px 10px 14px;
   }
   .st-key-bv_flotante.bv-abierto {
-      max-height: 78vh; overflow-y: auto; overflow-x: hidden;
+      max-height: calc(100vh - 120px); overflow-y: auto; overflow-x: hidden;
   }
   /* Cerrado ocupa solo su barra: no tapa nada de la pantalla. */
   .st-key-bv_flotante:not(.bv-abierto) { padding-bottom: 6px; }
   .st-key-bv_flotante [data-testid="stDataFrame"] { font-size: 12px; }
   @media (max-width: 760px) {
-      .st-key-bv_flotante { right: 8px; left: 8px; width: auto; bottom: 8px; }
+      .st-key-bv_flotante { right: 8px; left: 8px; width: auto; bottom: 76px; }
   }
 </style>
 """
