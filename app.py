@@ -4839,7 +4839,13 @@ with st.sidebar:
 # nombre entre versiones.
 CSS_PANEL_FLOTANTE = """
 <style>
-  .st-key-bv_flotante {
+  /* El selector lleva el data-testid delante a propósito. La regla
+     general de más arriba usa DOS atributos, así que pesa más que una
+     clase sola: con .st-key-bv_flotante a secas, el !important de abajo
+     perdía igual y la tarjeta salía con el borde gris de serie en vez
+     del rojo. Cerrado sí funcionaba, porque el :not() ya añadía peso.
+     Se vio midiendo el color en el navegador, no leyendo el CSS. */
+  [data-testid="stVerticalBlock"].st-key-bv_flotante {
       position: fixed !important;
       /* Arriba de los iconos propios de Streamlit Cloud, que viven
          pegados a esta misma esquina y tapaban el botón de abrir.
@@ -4849,10 +4855,14 @@ CSS_PANEL_FLOTANTE = """
       z-index: 9990;
       width: 430px; max-width: calc(100vw - 36px);
       background: #ffffff;
-      border: 1px solid #e57373;
-      border-radius: 12px;
+      /* Los !important no son adorno: hay una regla general más arriba
+         que le pinta borde gris y radio 10 a TODO contenedor vertical,
+         y lleva !important. Sin repetirlo aquí, esta tarjeta salía con
+         el borde gris de serie en vez del rojo de la casa. */
+      border: 1px solid #e57373 !important;
+      border-radius: 12px !important;
       box-shadow: 0 8px 28px rgba(0,0,0,.20);
-      padding: 6px 14px 10px 14px;
+      padding: 6px 14px 10px 14px !important;
   }
   .st-key-bv_flotante.bv-abierto {
       max-height: calc(100vh - 120px); overflow-y: auto; overflow-x: hidden;
@@ -4864,8 +4874,13 @@ CSS_PANEL_FLOTANTE = """
      botón solo: blanco, con el borde y la letra en el rojo de la casa,
      y la sombra que lo despega de la página. */
   .st-key-bv_flotante:not(.bv-abierto) {
-      width: auto; padding: 0;
-      background: transparent; border: none; box-shadow: none;
+      width: auto;
+      background: transparent; box-shadow: none;
+      /* Cerrado no debe haber ningún recuadro: solo la pastilla. El
+         borde gris y el relleno de abajo venían de esa misma regla
+         general, y se veían como un marco de más alrededor del botón. */
+      border: none !important;
+      padding: 0 !important;
   }
   .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button {
       background: #ffffff;
