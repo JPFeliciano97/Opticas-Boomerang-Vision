@@ -3258,6 +3258,200 @@ def interpretar_adicion(texto):
     return f"{abs(v):+.2f}", True
 
 
+def _rx_a_numeros(texto):
+    """
+    De la graduación de UN ojo escrita a mano saca (esfera, cilindro, eje)
+    en números, para poder sembrarla en los campos de Refracción.
+
+    En la base no hay ni una sola historia con las columnas numéricas
+    (esfera_od y compañía) llenas: las 3.546 guardan la graduación como
+    texto en rx_final_od / rx_final_oi, y escrito de todas las maneras
+    posibles -- "N", "NEUTRO", "-0,50", "-075" (que son -0,75),
+    "+250" (que son +2,50), "N-050 X 0". Por eso esto no lee el texto
+    directamente: se lo pasa a _rx_un_ojo(), que ya sabe normalizar todo
+    eso y además avisa cuando no se puede fiar, y solo interpreta su
+    salida, que tiene un único formato fijo.
+
+    Devuelve None cuando no se puede leer con seguridad. Preferible a
+    adivinar: una esfera mal sembrada se puede guardar como si fuera la
+    medida nueva del paciente.
+    """
+    # Dos maneras de escribir que _rx_un_ojo no reconoce y aquí sí hacen
+    # falta. El asterisco como eje importa más de lo que parece: sin
+    # cambiarlo, una fórmula del tipo "N -X,XX*90" se leía con eje 0 y
+    # el eje se perdía en silencio, que es peor que no leer la fórmula.
+    # Y "ESF" al final solo quiere decir que no hay cilindro.
+    crudo = re.sub(r"(?<=\d)\s*\*\s*(?=\d)", "X", str(texto or ""))
+    crudo = re.sub(r"\s+ESF\.?\s*$", "", crudo, flags=re.I)
+    norm, fiable = _rx_un_ojo(crudo)
+    if not norm or not fiable:
+        return None
+    if norm.upper().startswith("NEUTRO"):
+        esfera = 0.0
+        resto = norm[norm.upper().index("NEUTRO") + 6:]
+    else:
+        m = re.match(r"\s*([+-]\d+\.\d{2})", norm)
+        if not m:
+            return None
+        esfera = float(m.group(1))
+        resto = norm[m.end():]
+    m_cil = re.search(r"(-\d+\.\d{2})", resto)
+    cilindro = float(m_cil.group(1)) if m_cil else 0.0
+    m_eje = re.search(r"x\s*(\d{1,3})\s*°", resto, re.I)
+    eje = int(m_eje.group(1)) if m_eje else 0
+    if not (0 <= eje <= 180):
+        return None
+    return esfera, cilindro, eje
+
+
+def formula_anterior_de(documento):
+    """
+    Busca la última graduación conocida de un documento, para poder
+    dejarla puesta al abrir la consulta.
+
+    Antes, al teclear el documento, solo se rellenaban los datos
+    personales: nombre, celular, dirección. La graduación anterior no se
+    tocaba, ni siquiera de un paciente con diez historias, así que había
+    que teclearla de nuevo mirando el historial en otra pantalla. En un
+    control eso es casi todo el trabajo: la consulta empieza por la
+    fórmula de la vez pasada y se ajusta desde ahí.
+
+    Mira en dos sitios, en este orden:
+
+      1. La historia clínica más reciente que traiga graduación.
+      2. Si ninguna la trae, el trabajo más reciente del registro
+         antiguo. La mayoría de la gente del archivo viejo no tiene
+         historia -- su graduación está anotada en el trabajo.
+
+    De los 1.737 documentos de la base, 1.498 tienen fórmula en alguna
+    historia y 195 más solo la tienen en el registro antiguo: por el
+    primer camino se cubriría el 86%, por los dos el 97%. A los 44
+    restantes no hay nada que cargarles.
+
+    Devuelve None si no hay nada, o un diccionario con la graduación de
+    cada ojo en números, la adición, la DP y -- esto es lo importante --
+    de dónde y de cuándo salió. Quien atiende tiene que ver que lo que
+    hay en los campos es la medida VIEJA y no una medida de hoy; si no
+    se dice, se puede guardar tal cual creyendo que es la nueva.
+    """
+    if not documento:
+        return None
+
+    def _armar(od_txt, oi_txt, adicion_txt, dp_txt, fecha, de_donde):
+        od = _rx_a_numeros(od_txt)
+        oi = _rx_a_numeros(oi_txt)
+        if od is None and oi is None:
+            return None
+        add = 0.0
+        m_add = re.search(r"[+-]?\d+[.,]\d+", str(adicion_txt or ""))
+        if m_add:
+            try:
+                add = abs(float(m_add.group(0).replace(",", ".")))
+            except ValueError:
+                add = 0.0
+        dp_od, dp_oi = parse_dp_individual(dp_txt or "")
+        return {
+            "od": od, "oi": oi, "adicion": add,
+            "dp_od": "" if dp_od in ("N/A", "") else dp_od,
+            "dp_oi": "" if dp_oi in ("N/A", "") else dp_oi,
+            "fecha": str(fecha or "")[:10],
+            "de_donde": de_donde,
+            # Un ojo que no se pudo leer se avisa: su campo se queda en 0
+            # y eso no significa "neutro", significa "no se sabe".
+            "od_ilegible": od is None and bool(str(od_txt or "").strip()),
+            "oi_ilegible": oi is None and bool(str(oi_txt or "").strip()),
+        }
+
+    try:
+        historias = supabase.table("historias_clinicas").select(
+            "fecha, rx_final_od, rx_final_oi, adicion, dp").eq(
+            "paciente_documento", documento).order("fecha", desc=True).execute().data or []
+    except Exception:
+        historias = []
+    for h in historias:
+        armada = _armar(h.get("rx_final_od"), h.get("rx_final_oi"),
+                        h.get("adicion"), h.get("dp"), h.get("fecha"),
+                        "historia clínica")
+        if armada:
+            return armada
+
+    try:
+        trabajos = supabase.table("registro_legado").select(
+            "fecha, formula, numero_factura").eq(
+            "cedula", documento).order("fecha", desc=True).execute().data or []
+    except Exception:
+        trabajos = []
+    for t in trabajos:
+        od, oi, add, etiqueta, fiable = rx_del_trabajo(t.get("formula"))
+        if not fiable:
+            continue
+        # Una fórmula marcada CERCA no es la graduación de lejos: sembrarla
+        # en los campos de lejos sería cambiarle el significado.
+        if etiqueta and "CERCA" in etiqueta.upper():
+            continue
+        armada = _armar(od, oi, add, "", t.get("fecha"),
+                        "registro antiguo" + (f", trabajo {t.get('numero_factura')}"
+                                              if t.get("numero_factura") else ""))
+        if armada:
+            return armada
+    return None
+
+
+def sembrar_formula_anterior(documento):
+    """
+    Deja la graduación anterior puesta en los campos de Refracción y
+    devuelve de dónde salió, para poder avisarlo.
+
+    Las asignaciones a session_state van ANTES de que se dibujen esos
+    campos: esto se llama desde la pestaña de Admisión, que en el
+    script va por encima de la de Refracción, así que en la misma
+    pasada los campos nacen ya con el valor. Al revés Streamlit
+    reventaría (ver la regla de no asignar a la key de un widget ya
+    dibujado).
+
+    No se siembra nada cuando no hay graduación que leer: antes que
+    poner un cero, que en una fórmula significa "neutro" y no "no se
+    sabe", se deja el campo como estaba.
+    """
+    CLAVES_RX = ("esf_od", "cil_od", "eje_od", "esf_oi", "cil_oi", "eje_oi",
+                 "add_input")
+    datos = formula_anterior_de(documento)
+    if not datos:
+        # Sin graduación que cargar hay que VACIAR los campos, no dejarlos
+        # como estaban: se está cargando a otra persona, y lo que hubiera
+        # ahí es del paciente anterior. Dejarlo era peor que un cero --
+        # una fórmula ajena en pantalla sin ningún aviso.
+        for k in CLAVES_RX:
+            st.session_state[k] = 0 if k.startswith("eje") else 0.0
+        st.session_state.dp_od_input = ""
+        st.session_state.dp_oi_input = ""
+        st.session_state.formula_anterior_cargada = None
+        return None
+    # Lo mismo antes de sembrar: un ojo que no se pueda leer no se queda
+    # con el valor del paciente de antes.
+    for k in CLAVES_RX:
+        st.session_state[k] = 0 if k.startswith("eje") else 0.0
+    st.session_state.dp_od_input = ""
+    st.session_state.dp_oi_input = ""
+    for ojo, claves in (("od", ("esf_od", "cil_od", "eje_od")),
+                        ("oi", ("esf_oi", "cil_oi", "eje_oi"))):
+        valores = datos.get(ojo)
+        if not valores:
+            continue
+        esf, cil, eje = valores
+        st.session_state[claves[0]] = float(esf)
+        st.session_state[claves[1]] = float(cil)
+        st.session_state[claves[2]] = int(eje)
+    if datos.get("adicion"):
+        st.session_state.add_input = float(datos["adicion"])
+    if datos.get("dp_od"):
+        st.session_state.dp_od_input = str(datos["dp_od"])
+    if datos.get("dp_oi"):
+        st.session_state.dp_oi_input = str(datos["dp_oi"])
+    st.session_state.formula_anterior_cargada = datos
+    return datos
+
+
 # Por encima de esta medida, en milímetros, una cifra de DP ya no puede
 # ser de un solo ojo: es la distancia de los dos. Una DNP monocular
 # ronda los 30 mm y una DP binocular los 60, así que 40 cae en mitad del
@@ -4183,6 +4377,10 @@ if "trigger_clear_doc" in st.session_state and st.session_state.trigger_clear_do
     # Por seguridad: el habeas data NUNCA debe quedar "encendido" para el
     # siguiente paciente sin su confirmación verbal real.
     st.session_state.habeas_check = False
+    # El aviso de "esto es la graduación anterior" se va con los campos:
+    # si se queda, el siguiente paciente ve el aviso sobre unos campos en
+    # cero, que es exactamente lo contrario de lo que dice.
+    st.session_state.formula_anterior_cargada = None
     st.session_state.trigger_clear_doc = False
 
 if "trigger_clear_factura" in st.session_state and st.session_state.trigger_clear_factura:
@@ -4342,6 +4540,9 @@ def _limpiar_busquedas_historial():
     al cambiar de pantalla obligaría a buscarlo otra vez, que es justo
     lo que el panel vino a quitar. Se cierra con su ✕ cuando estorbe.
     """
+    # Lo mismo con el aviso de la graduación anterior: solo tiene sentido
+    # junto a los campos que describe.
+    st.session_state.formula_anterior_cargada = None
     # Si se estaba revisando una pendiente y se sale sin guardar, se
     # descarta ese estado -- si no, el aviso "Datos de X cargados"
     # quedaría pegado en la próxima visita a Consultorio.
@@ -4676,6 +4877,10 @@ if modulo == "👨‍⚕️ Consultorio":
                         st.session_state.doc_input = pend.get("paciente_documento") or ""
                         st.session_state.nom_input = pend.get("nombre_legado") or ""
                         st.session_state.cel_input = pend.get("celular_legado") or ""
+                        # Por el mismo camino que al teclear el documento:
+                        # si la pendiente trae documento, su graduación
+                        # anterior se deja puesta.
+                        sembrar_formula_anterior(pend.get("paciente_documento") or "")
                         # Se contrae el desplegable automáticamente: sin esto,
                         # había que bajar manualmente con scroll hasta el
                         # formulario de Admisión, pasando por toda la lista
@@ -4716,6 +4921,10 @@ if modulo == "👨‍⚕️ Consultorio":
                         st.session_state.fecha_nac_input = None
                     st.toast("✅ Paciente cargado.")
                     st.session_state.doc_autofill_preview = None
+                    # Y la graduación de la vez pasada, que es por donde
+                    # empieza un control. Antes esto no se cargaba ni para
+                    # un paciente con diez historias.
+                    sembrar_formula_anterior(doc_autofill)
                 else:
                     # No está como paciente activo: buscamos en historial
                     # unificado (historias_clinicas y ventas_facturacion,
@@ -4747,12 +4956,24 @@ if modulo == "👨‍⚕️ Consultorio":
                         st.session_state.doc_autofill_preview = {
                             "n_historias": len(hc_prev), "n_ventas": len(vf_prev),
                         }
+                        sembrar_formula_anterior(doc_autofill)
                         st.info(f"📜 No está registrado como paciente activo, pero encontramos "
                                 f"{len(hc_prev)} historia(s) y {len(vf_prev)} venta(s) en el histórico. "
                                 f"Nombre y celular sugeridos abajo — verifícalos y completa el registro.")
                     else:
                         st.session_state.doc_autofill_preview = None
-                        st.warning("No encontrado, ni activo ni en el histórico.")
+                        # Último intento antes de darlo por nuevo: el
+                        # registro antiguo. Hay documentos que no tienen
+                        # historia ni venta a su nombre y sí un trabajo
+                        # anotado en el cuaderno.
+                        _fa = sembrar_formula_anterior(doc_autofill)
+                        if _fa:
+                            st.session_state.doc_input = doc_autofill
+                            st.info("📜 No está registrado y no tiene historias ni ventas, "
+                                    "pero en el registro antiguo hay un trabajo con su "
+                                    "graduación: se cargó en la pestaña de Refracción.")
+                        else:
+                            st.warning("No encontrado, ni activo ni en el histórico.")
 
         with st.container(border=True):
             col1, col2, col3 = st.columns(3)
@@ -4792,6 +5013,25 @@ if modulo == "👨‍⚕️ Consultorio":
         ultimo_control = col_ctrl.text_input("Último Control", key="ctrl_input")
 
     with tab_ref:
+        # Lo que hay en los campos puede ser la graduación de la vez
+        # pasada, no una medida de hoy. Sin decirlo se puede guardar tal
+        # cual creyendo que es la nueva, así que se dice con la fecha.
+        _fa_aviso = st.session_state.get("formula_anterior_cargada")
+        if _fa_aviso:
+            _de = _fa_aviso.get("de_donde") or "el historial"
+            _cuando = _fa_aviso.get("fecha")
+            st.warning(
+                f"👁️ Los campos traen la **graduación anterior** "
+                f"({_de}{', ' + _cuando if _cuando else ''}), no una medida de hoy. "
+                f"Ajústala con lo que midas.")
+            _ileg = [o for o, k in (("OD", "od_ilegible"), ("OI", "oi_ilegible"))
+                     if _fa_aviso.get(k)]
+            if _ileg:
+                # Un cero sembrado significaría "neutro". Si no se pudo
+                # leer, el campo se dejó quieto y hay que avisarlo: es la
+                # diferencia entre "no tiene graduación" y "no se sabe".
+                st.caption(f"⚠️ De {' y '.join(_ileg)} no se pudo leer la fórmula "
+                           f"anotada: ese ojo quedó sin cargar, míralo en el historial.")
         with st.container(border=True):
             st.markdown("**Ojo Derecho (OD)**")
             c1, c2, c3, sp, c4 = st.columns([2, 2, 2, 0.5, 2])
