@@ -4782,8 +4782,42 @@ CSS_PANEL_FLOTANTE = """
   .st-key-bv_flotante.bv-abierto {
       max-height: calc(100vh - 120px); overflow-y: auto; overflow-x: hidden;
   }
-  /* Cerrado ocupa solo su barra: no tapa nada de la pantalla. */
-  .st-key-bv_flotante:not(.bv-abierto) { padding-bottom: 6px; }
+  /* Cerrado ocupa solo su barra: no tapa nada de la pantalla. Y va en
+     rojo -- el mismo del módulo activo de la barra lateral -- porque en
+     blanco se confundía con el fondo de la página y había que buscarlo.
+     Abierto vuelve a blanco: ahí dentro hay texto que leer, y el rojo
+     detrás de una tabla de fórmulas no se lee. */
+  .st-key-bv_flotante:not(.bv-abierto) {
+      padding-bottom: 6px;
+      background: #D50000;
+      border-color: #D50000;
+      /* La sombra es la de antes, teñida de rojo y un poco más larga:
+         es lo que lo despega de la página. */
+      box-shadow: 0 10px 30px rgba(213,0,0,.42);
+  }
+  .st-key-bv_flotante:not(.bv-abierto) p,
+  .st-key-bv_flotante:not(.bv-abierto) strong {
+      color: #ffffff !important;
+  }
+  /* El botón, al revés: blanco sobre el rojo, que es donde se pulsa. */
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button {
+      background: #ffffff; color: #D50000;
+      border: none; font-weight: 700;
+  }
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button:hover {
+      background: #ffe9e9; color: #b00000;
+  }
+  /* Streamlit mete la etiqueta del botón en su propio <p>, así que la
+     regla de texto blanco de arriba la pillaba también y el botón
+     quedaba en blanco sobre blanco: se veía un rectángulo vacío. */
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button p,
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button div {
+      color: #D50000 !important; font-weight: 700;
+  }
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button:hover p,
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button:hover div {
+      color: #b00000 !important;
+  }
   .st-key-bv_flotante [data-testid="stDataFrame"] { font-size: 12px; }
   @media (max-width: 760px) {
       .st-key-bv_flotante { right: 8px; left: 8px; width: auto; bottom: 76px; }
@@ -4799,8 +4833,11 @@ def panel_historial_flotante():
     abierto = st.session_state.get("bv_flotante_abierto", False)
     with st.container(key="bv_flotante"):
         c1, c2 = st.columns([5, 1], vertical_alignment="center")
-        c1.markdown("**🔎 Consultar historial**"
-                    + ("" if abierto else " · sin salir de aquí"))
+        # Sin coletilla: lo que hace ya lo dice el nombre, y la frase
+        # alargaba la barra sin añadir nada. Lo de "sin perder lo que
+        # llevas escrito" sigue en el globo de ayuda del botón y en el
+        # aviso de dentro, que es donde hace falta.
+        c1.markdown("**🔎 Consultar historial**")
         if c2.button("✕" if abierto else "Abrir",
                      key="bv_flotante_toggle",
                      help="Mira fórmulas, historias y trabajos de otro "
