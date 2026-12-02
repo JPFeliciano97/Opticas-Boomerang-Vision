@@ -52,7 +52,12 @@ def hora_co(fecha_iso_str, formato="%H:%M"):
     except (ValueError, TypeError):
         return "--:--"
 
-st.set_page_config(page_title="Boomerang Visión", layout="wide", page_icon="👓", initial_sidebar_state="expanded")
+# initial_sidebar_state="auto", no "expanded": en un teléfono el menú
+# se abría encima de todo al entrar y tapaba el 77% de la pantalla,
+# así que lo primero que había que hacer siempre era cerrarlo. Con
+# "auto" Streamlit lo deja abierto en pantalla grande, igual que
+# ahora, y recogido en pantalla pequeña.
+st.set_page_config(page_title="Boomerang Visión", layout="wide", page_icon="👓", initial_sidebar_state="auto")
 
 # ============ CSS MEJORADO ============
 st.markdown("""
@@ -4900,9 +4905,32 @@ CSS_PANEL_FLOTANTE = """
   .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button:hover {
       border-color: #D50000; box-shadow: 0 6px 18px rgba(213,0,0,.22);
   }
+  /* Abierto, la ✕ se va a la derecha y se queda cuadrada. En pantalla
+     ancha cae en su columna; en el teléfono, donde las columnas se
+     apilan, sin esto quedaría pegada a la izquierda debajo del título. */
+  .st-key-bv_flotante.bv-abierto .st-key-bv_flotante_toggle,
+  .st-key-bv_flotante.bv-abierto .st-key-bv_flotante_toggle .stButton {
+      display: flex; justify-content: flex-end; width: 100%;
+  }
+  .st-key-bv_flotante.bv-abierto .st-key-bv_flotante_toggle button {
+      width: 46px; min-width: 46px;
+  }
   .st-key-bv_flotante [data-testid="stDataFrame"] { font-size: 12px; }
   @media (max-width: 760px) {
-      .st-key-bv_flotante { right: 8px; left: 8px; width: auto; bottom: 76px; }
+      /* Abierto sí se pega a los dos lados: en un teléfono la tarjeta
+         necesita todo el ancho para que la tabla de fórmulas se lea. */
+      [data-testid="stVerticalBlock"].st-key-bv_flotante.bv-abierto {
+          right: 8px; left: 8px; width: auto; bottom: 76px;
+      }
+      /* Cerrado NO. Antes esta regla le ponía left y right a la vez
+         también cerrado, y la pastilla se estiraba a 354 de los 390 px
+         del teléfono: volvía a ser la barra de lado a lado que se quitó
+         en el ordenador. Ancho automático y pegada a la derecha.
+         Y el peso del selector tiene que igualar al de la regla de
+         arriba, o no se aplica ninguna de las dos. */
+      [data-testid="stVerticalBlock"].st-key-bv_flotante:not(.bv-abierto) {
+          right: 8px; left: auto; width: auto; bottom: 76px;
+      }
   }
 </style>
 """
@@ -4923,11 +4951,13 @@ def panel_historial_flotante():
             sitio = c2
         else:
             sitio = st
+        # Nada de use_container_width: en el teléfono las dos columnas
+        # se apilan, y con el ancho del contenedor la ✕ salía como una
+        # caja enorme de lado a lado con una equis diminuta en medio.
         if sitio.button("✕" if abierto else "🔎 Historial",
                      key="bv_flotante_toggle",
                      help="Mira fórmulas, historias y trabajos de otro "
-                          "paciente sin perder lo que llevas escrito",
-                     use_container_width=abierto):
+                          "paciente sin perder lo que llevas escrito"):
             st.session_state.bv_flotante_abierto = not abierto
             st.rerun(scope="fragment")
         if abierto:
