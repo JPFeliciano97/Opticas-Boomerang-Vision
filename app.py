@@ -6068,6 +6068,16 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "recargo_valor": recargo_valor,
                             }).execute()
                             venta_guardada = True
+                            # Sin esto, la siguiente factura nace bloqueada.
+                            # El número que se propone sale de
+                            # _max_numero_factura_real(), que está en caché 45
+                            # segundos, pero el aviso de "ya existe" consulta
+                            # la base EN VIVO: durante casi un minuto se
+                            # proponía el número que acababa de usarse, salía
+                            # el error y el botón de generar quedaba
+                            # deshabilitado. Facturar dos veces seguidas
+                            # obligaba a esperar o a cambiar el número a mano.
+                            limpiar_cache_datos()
 
                             if origen_montura == "Montura de Vitrina" and selected_frame_code:
                                 # El estuche se frenaba en nada: sin control de
@@ -6094,6 +6104,67 @@ elif modulo == "🛍️ Óptica y Facturación":
                                          f"a pulsar «Generar Factura y Órdenes» — los datos del "
                                          f"formulario siguen aquí.\n\nDetalle técnico: {e}")
 
+                        if venta_guardada and origen_rx == "Fórmula Externa":
+                            # La fórmula que trae el paciente de otra parte se
+                            # tecleaba aquí, salía impresa y se guardaba en la
+                            # VENTA... y ahí se quedaba. El historial clínico
+                            # del paciente no se enteraba, así que la próxima
+                            # vez no aparecía por ningún lado: ni en su ficha,
+                            # ni en la tabla de evolución, ni al teclear su
+                            # documento en Consultorio. Es una graduación suya
+                            # y cuenta igual que las demás.
+                            #
+                            # Se guarda la fórmula TAL COMO VINO en el papel,
+                            # no la que se imprime. No es lo mismo: cuando la
+                            # factura se imprime en formato "Cerca",
+                            # procesar_historia_factura() le suma la adición a
+                            # la esfera y deja la adición en blanco. Guardar
+                            # eso en la historia sería apuntar la fórmula de
+                            # cerca como si fuera la del paciente, y perder su
+                            # adición por el camino.
+                            try:
+                                _dp_ext = historia.get("dp") or ""
+                                # "N/A/N/A" es lo que sale cuando no se anotó
+                                # ninguna DP: en la historia es ruido.
+                                if set(_dp_ext.split("/")) <= {"N/A", ""}:
+                                    _dp_ext = ""
+                                _od_ext = historia.get("rx_final_od") or ""
+                                _oi_ext = historia.get("rx_final_oi") or ""
+                                if (_od_ext and _od_ext != "N/A") or (_oi_ext and _oi_ext != "N/A"):
+                                    supabase.table("historias_clinicas").insert({
+                                        "paciente_documento": paciente["documento"],
+                                        "fecha": now_co().isoformat(),
+                                        "motivo_consulta": "FÓRMULA EXTERNA",
+                                        "rx_final_od": _od_ext,
+                                        "rx_final_oi": _oi_ext,
+                                        "adicion": historia.get("adicion") or "",
+                                        "dp": _dp_ext,
+                                        # Queda dicho de dónde salió y con qué
+                                        # factura, para que nadie la confunda
+                                        # con una refracción hecha aquí.
+                                        "observaciones": (
+                                            f"FÓRMULA EXTERNA, traída por el paciente. "
+                                            f"Registrada al facturar N° {num_factura}. "
+                                            f"No es una refracción tomada en la óptica."),
+                                        "origen": "ACTUAL",
+                                        "pendiente_revisar": False,
+                                    }).execute()
+                                    limpiar_cache_datos()
+                                    # Nada de st.info aquí: unas líneas más
+                                    # abajo hay un st.rerun() que se lo lleva
+                                    # por delante antes de que nadie lo lea.
+                                    # Es el mismo tropiezo que ya está
+                                    # documentado más arriba con el error de
+                                    # guardado. El aviso viaja en el mensaje
+                                    # de éxito, que sí sobrevive al rerun.
+                                    st.session_state.aviso_rx_externa_guardada = True
+                            except Exception as e:
+                                # La factura ya está guardada y hay que poder
+                                # entregarla. Esto se avisa, no se frena.
+                                st.warning(f"⚠️ La factura quedó bien, pero la fórmula externa "
+                                           f"NO se pudo guardar en el historial del paciente. "
+                                           f"Apúntala a mano en Consultorio.\n\nDetalle: {e}")
+
                         if venta_guardada:
                             pdf = FPDF(orientation="P", unit="mm", format="Letter")
                             pdf.set_compression(True)
@@ -6111,7 +6182,11 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 pdf.add_page(); dibujar_orden_laboratorio(pdf, paciente, hist_factura, venta_data, tipo_gafas.upper())
 
                             pdf_bytes = bytes(pdf.output())
-                            st.session_state.global_toast = f"Venta registrada. Factura #{num_factura}"
+                            _toast = f"Venta registrada. Factura #{num_factura}"
+                            if st.session_state.pop("aviso_rx_externa_guardada", False):
+                                _toast += (" · La fórmula externa quedó también en el "
+                                           "historial del paciente.")
+                            st.session_state.global_toast = _toast
                             # Se guarda el PDF y se limpia TODO el formulario (volviendo
                             # a la pantalla inicial de Nueva Venta) en vez de dejarlo
                             # embebido en pantalla indefinidamente. La búsqueda de
