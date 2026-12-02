@@ -1489,7 +1489,9 @@ def _buscar_candidatos_historial(query_texto):
             filtros_rl += filtro_nombre_por_palabras("nombre_norm", q_upper)
         if filtros_rl:
             rl_matches = supabase.table("registro_legado") \
-                .select("cedula,nombre,nombre_norm,celular") \
+                .select("id,cedula,nombre,nombre_norm,celular,hoja,fecha,"
+                        "numero_origen,numero_factura,formula,descripcion,"
+                        "tipo_lente,laboratorio,total,estado") \
                 .or_(",".join(filtros_rl)).limit(300).execute().data
     except Exception as e:
         error_busqueda = str(e)
@@ -1532,12 +1534,23 @@ def _buscar_candidatos_historial(query_texto):
         if v.get("origen") == "LEGADO":
             identidades[k]["n_legado"] += 1
 
+    # Trabajos del cuaderno que no llevan a nadie: ni cédula, ni nombre,
+    # ni celular. Son 1.118 filas, y 859 de ellas tienen fórmula y 676
+    # un importe, así que no son basura -- simplemente en el Excel nadie
+    # anotó de quién eran. Lo único que las identifica es el número que
+    # lleva la fila en el cuaderno, y ese número SÍ está guardado
+    # (numero_origen, en 1.106 de las 1.118).
+    #
+    # No pueden ser un candidato de la lista: un candidato es una
+    # PERSONA, y estas no lo son; juntarlas bajo una clave vacía las
+    # mezclaría todas en un solo renglón falso. Así que se devuelven
+    # aparte y se enseñan en su propio apartado, tal cual están.
+    trabajos_sueltos = []
     for r in rl_matches:
         nombre_r = r.get("nombre") or ""
-        # Las filas sin cédula y sin nombre (el libro de deuda del
-        # tercero: "2 BRAZOS", "CANCELADO TOTAL") no son una persona y
-        # agruparlas todas bajo una misma clave vacía las mezclaría.
-        if not (r.get("cedula") or nombre_r.strip()):
+        if not (r.get("cedula") or nombre_r.strip()
+                or (r.get("celular") or "").strip()):
+            trabajos_sueltos.append(r)
             continue
         k = _clave(r.get("cedula"), nombre_r)
         identidades.setdefault(k, {"documento": r.get("cedula"),
@@ -1582,7 +1595,7 @@ def _buscar_candidatos_historial(query_texto):
         for campo in ("documento", "nombre", "celular"):
             fusionada[campo] = fusionada.get(campo) or suelta.get(campo)
 
-    return identidades, error_busqueda
+    return identidades, error_busqueda, trabajos_sueltos
 
 
 def _cargar_detalle_historial(doc_sel, nombre_sel):
@@ -1740,6 +1753,55 @@ def _cargar_detalle_historial(doc_sel, nombre_sel):
     return pac_hist, hist_data, ventas_data, legado_data
 
 
+def mostrar_trabajos_sueltos(filas):
+    """
+    Enseña los trabajos del cuaderno que no llevan a ninguna persona.
+
+    En el Excel hay 1.118 filas sin cédula, sin nombre y sin celular, y
+    no son basura: 859 traen la fórmula y 676 un importe. Simplemente
+    nadie anotó de quién eran. Hasta ahora no se podían ver desde
+    ninguna parte de la aplicación -- el buscador los descartaba porque
+    no son una persona.
+
+    Lo único que los identifica es el número que llevan en el cuaderno,
+    y ese número está guardado en 1.106 de las 1.118. Tecleándolo
+    aparecen aquí, con lo que se anotó de ellos.
+
+    Se enseñan aparte de los pacientes, y se dice que no tienen nombre:
+    un trabajo sin dueño no se puede presentar como si fuera de la
+    persona que se está mirando al lado.
+    """
+    if not filas:
+        return
+    st.markdown(f"##### 📓 {len(filas)} trabajo(s) del cuaderno con ese número, "
+                f"sin nombre anotado")
+    st.caption("En el registro antiguo estas filas no tienen cédula, nombre ni "
+               "celular: no se puede saber de quién son. Se muestran tal cual "
+               "están anotadas.")
+    for r in filas[:25]:
+        with st.container(border=True):
+            numero = r.get("numero_factura") or r.get("numero_origen") or "—"
+            fecha = str(r.get("fecha") or "")[:10]
+            st.markdown(f"**N° {numero}**"
+                        + (f" · {fecha}" if fecha else "")
+                        + (f" · {r['hoja']}" if r.get("hoja") else ""))
+            if r.get("formula"):
+                st.markdown(f"**Fórmula:** `{r['formula']}`")
+            detalles = []
+            for etiqueta, clave in (("Lente", "tipo_lente"),
+                                    ("Descripción", "descripcion"),
+                                    ("Laboratorio", "laboratorio"),
+                                    ("Estado", "estado")):
+                if r.get(clave):
+                    detalles.append(f"{etiqueta}: {r[clave]}")
+            if r.get("total"):
+                detalles.append(f"Total: {format_currency_co(r['total'])}")
+            if detalles:
+                st.caption(" · ".join(detalles))
+    if len(filas) > 25:
+        st.caption(f"…y {len(filas) - 25} más. Afina la búsqueda si hacen falta.")
+
+
 def mostrar_buscador_historial(key_prefix, ambito="app"):
     """
     Renderiza el buscador de historial completo (búsqueda multi-criterio
@@ -1767,10 +1829,12 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
 
     if buscar_hist and query_hist:
         with st.spinner("Buscando..."):
-            identidades, error_busqueda = _buscar_candidatos_historial(query_hist)
+            (identidades, error_busqueda,
+             trabajos_sueltos) = _buscar_candidatos_historial(query_hist)
         if error_busqueda:
             st.caption(f"⚠️ Ocurrió un problema al buscar ({error_busqueda}).")
         st.session_state[f"{key_prefix}_candidatos"] = identidades
+        st.session_state[f"{key_prefix}_sueltos"] = trabajos_sueltos
         st.session_state[f"{key_prefix}_query_hecha"] = query_hist
         st.session_state[f"{key_prefix}_sel"] = None
 
@@ -1778,9 +1842,17 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
     if candidatos is None:
         return
 
-    if len(candidatos) == 0:
+    sueltos = st.session_state.get(f"{key_prefix}_sueltos") or []
+
+    if len(candidatos) == 0 and not sueltos:
         st.error(f"No se encontró ningún registro para "
                  f"“{st.session_state.get(f'{key_prefix}_query_hecha','')}”.")
+        return
+
+    if len(candidatos) == 0:
+        st.warning("Ese número no lleva a ningún paciente, pero sí a "
+                   "trabajos anotados en el cuaderno.")
+        mostrar_trabajos_sueltos(sueltos)
         return
 
     sel_info = None
@@ -1812,6 +1884,9 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
                     if cc3.button("Ver", key=f"{key_prefix}_ver_{k}", use_container_width=True):
                         st.session_state[f"{key_prefix}_sel"] = k
                         st.rerun(scope=ambito)
+
+    if sueltos:
+        mostrar_trabajos_sueltos(sueltos)
 
     if not sel_info:
         return
