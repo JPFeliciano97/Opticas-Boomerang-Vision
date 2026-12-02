@@ -4782,41 +4782,33 @@ CSS_PANEL_FLOTANTE = """
   .st-key-bv_flotante.bv-abierto {
       max-height: calc(100vh - 120px); overflow-y: auto; overflow-x: hidden;
   }
-  /* Cerrado ocupa solo su barra: no tapa nada de la pantalla. Y va en
-     rojo -- el mismo del módulo activo de la barra lateral -- porque en
-     blanco se confundía con el fondo de la página y había que buscarlo.
-     Abierto vuelve a blanco: ahí dentro hay texto que leer, y el rojo
-     detrás de una tabla de fórmulas no se lee. */
+  /* Cerrado no es una barra: es solo la pastilla del botón, del ancho
+     de su texto. Antes ocupaba los 430px enteros y en rojo, y aunque
+     se veía, pesaba demasiado en una pantalla donde lo que importa es
+     la historia clínica de detrás. El recuadro desaparece y queda el
+     botón solo: blanco, con el borde y la letra en el rojo de la casa,
+     y la sombra que lo despega de la página. */
   .st-key-bv_flotante:not(.bv-abierto) {
-      padding-bottom: 6px;
-      background: #D50000;
-      border-color: #D50000;
-      /* La sombra es la de antes, teñida de rojo y un poco más larga:
-         es lo que lo despega de la página. */
-      box-shadow: 0 10px 30px rgba(213,0,0,.42);
+      width: auto; padding: 0;
+      background: transparent; border: none; box-shadow: none;
   }
-  .st-key-bv_flotante:not(.bv-abierto) p,
-  .st-key-bv_flotante:not(.bv-abierto) strong {
-      color: #ffffff !important;
-  }
-  /* El botón, al revés: blanco sobre el rojo, que es donde se pulsa. */
   .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button {
-      background: #ffffff; color: #D50000;
-      border: none; font-weight: 700;
+      background: #ffffff;
+      border: 1px solid #f0c3c3;
+      border-radius: 999px;
+      padding: 7px 18px;
+      box-shadow: 0 4px 14px rgba(0,0,0,.16);
+      transition: border-color .15s ease, box-shadow .15s ease;
   }
-  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button:hover {
-      background: #ffe9e9; color: #b00000;
-  }
-  /* Streamlit mete la etiqueta del botón en su propio <p>, así que la
-     regla de texto blanco de arriba la pillaba también y el botón
-     quedaba en blanco sobre blanco: se veía un rectángulo vacío. */
+  /* Streamlit mete la etiqueta en su propio <p>: el color va ahí, no en
+     el botón. Ponerlo solo en el botón dejaba la letra del color por
+     defecto. */
   .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button p,
   .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button div {
-      color: #D50000 !important; font-weight: 700;
+      color: #D50000 !important; font-weight: 600;
   }
-  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button:hover p,
-  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button:hover div {
-      color: #b00000 !important;
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button:hover {
+      border-color: #D50000; box-shadow: 0 6px 18px rgba(213,0,0,.22);
   }
   .st-key-bv_flotante [data-testid="stDataFrame"] { font-size: 12px; }
   @media (max-width: 760px) {
@@ -4832,17 +4824,20 @@ def panel_historial_flotante():
     escribiendo. Ver la nota de arriba."""
     abierto = st.session_state.get("bv_flotante_abierto", False)
     with st.container(key="bv_flotante"):
-        c1, c2 = st.columns([5, 1], vertical_alignment="center")
-        # Sin coletilla: lo que hace ya lo dice el nombre, y la frase
-        # alargaba la barra sin añadir nada. Lo de "sin perder lo que
-        # llevas escrito" sigue en el globo de ayuda del botón y en el
-        # aviso de dentro, que es donde hace falta.
-        c1.markdown("**🔎 Consultar historial**")
-        if c2.button("✕" if abierto else "Abrir",
+        # Cerrado es solo la pastilla: ni título ni columnas, que es lo
+        # que lo hacía ancho. El título aparece al abrirlo, donde sí
+        # hace falta saber qué es ese recuadro.
+        if abierto:
+            c1, c2 = st.columns([5, 1], vertical_alignment="center")
+            c1.markdown("**🔎 Consultar historial**")
+            sitio = c2
+        else:
+            sitio = st
+        if sitio.button("✕" if abierto else "🔎 Historial",
                      key="bv_flotante_toggle",
                      help="Mira fórmulas, historias y trabajos de otro "
                           "paciente sin perder lo que llevas escrito",
-                     use_container_width=True):
+                     use_container_width=abierto):
             st.session_state.bv_flotante_abierto = not abierto
             st.rerun(scope="fragment")
         if abierto:
