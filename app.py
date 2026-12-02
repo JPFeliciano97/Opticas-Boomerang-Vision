@@ -1740,11 +1740,17 @@ def _cargar_detalle_historial(doc_sel, nombre_sel):
     return pac_hist, hist_data, ventas_data, legado_data
 
 
-def mostrar_buscador_historial(key_prefix):
+def mostrar_buscador_historial(key_prefix, ambito="app"):
     """
     Renderiza el buscador de historial completo (búsqueda multi-criterio
     + selector de candidatos + detalle). Reutilizable desde cualquier
     módulo -- key_prefix evita colisiones de session_state entre usos.
+
+    ambito="fragment" cuando esto vive dentro del panel flotante: así
+    pulsar "Ver" o "Volver" recarga SOLO el panel. Con el valor por
+    defecto recargaría la pantalla entera, y entonces consultar a otro
+    paciente volvería a ejecutar el formulario que se está llenando
+    detrás -- que es justo lo que el panel existe para evitar.
     """
     st.caption("Busca por cédula, nombre, celular o N° de factura/trabajo. Incluye "
                "historias e información de venta activas, y también registros de "
@@ -1789,7 +1795,7 @@ def mostrar_buscador_historial(key_prefix):
             sel_info = candidatos[sel_key]
             if st.button("🔙 Ver los demás resultados", key=f"{key_prefix}_volver"):
                 st.session_state[f"{key_prefix}_sel"] = None
-                st.rerun()
+                st.rerun(scope=ambito)
             st.caption(f"Mostrando: **{sel_info['nombre'] or '—'}** "
                        f"(de {len(candidatos)} coincidencias para "
                        f"“{st.session_state.get(f'{key_prefix}_query_hecha','')}”)")
@@ -1805,7 +1811,7 @@ def mostrar_buscador_historial(key_prefix):
                                  f"{info['n_legado']} registro(s) legado")
                     if cc3.button("Ver", key=f"{key_prefix}_ver_{k}", use_container_width=True):
                         st.session_state[f"{key_prefix}_sel"] = k
-                        st.rerun()
+                        st.rerun(scope=ambito)
 
     if not sel_info:
         return
@@ -4324,16 +4330,18 @@ if "current_module" not in st.session_state or st.session_state.current_module n
 
 def _limpiar_busquedas_historial():
     """
-    Limpia el estado de las búsquedas de 'Historial de un Paciente'
-    (Consultorio y Facturación) al cambiar de módulo. Sin esto, la
-    búsqueda anterior (texto + resultados) quedaba "pegada" la próxima
-    vez que se entraba a esas pantallas, incluso después de haber
-    trabajado en otra parte completamente distinta del sistema.
+    Limpia lo que no debe quedarse pegado al cambiar de módulo.
+
+    Antes esto borraba las búsquedas de las pestañas 'Historial' de
+    Consultorio y Facturación, que ya no existen: ese buscador vive
+    ahora en el panel flotante.
+
+    La búsqueda DEL PANEL no se borra, a propósito. El panel es el
+    mismo en toda la aplicación, y lo normal es consultar a alguien en
+    el consultorio y seguir mirándolo mientras se le factura. Borrarlo
+    al cambiar de pantalla obligaría a buscarlo otra vez, que es justo
+    lo que el panel vino a quitar. Se cierra con su ✕ cuando estorbe.
     """
-    prefijos = ("hist_consultorio_", "hist_facturacion_")
-    for key in list(st.session_state.keys()):
-        if key.startswith(prefijos):
-            del st.session_state[key]
     # Si se estaba revisando una pendiente y se sale sin guardar, se
     # descarta ese estado -- si no, el aviso "Datos de X cargados"
     # quedaría pegado en la próxima visita a Consultorio.
@@ -4602,7 +4610,7 @@ def panel_historial_flotante():
         if abierto:
             st.caption("Lo que busques aquí no toca lo que tengas a medio "
                        "escribir en la pantalla de atrás.")
-            mostrar_buscador_historial("flotante")
+            mostrar_buscador_historial("flotante", ambito="fragment")
     # La clase que abre o encoge el recuadro. Va por JS porque el
     # contenedor lo dibuja Streamlit y no se le puede poner una clase
     # desde Python.
@@ -4681,7 +4689,10 @@ if modulo == "👨‍⚕️ Consultorio":
                     f"ve a la pestaña **'📋 1. Admisión Paciente'** para completar y guardar la "
                     f"fórmula. Se marcará como revisada automáticamente al guardar.")
 
-    tab_adm, tab_ref, tab_cierre, tab_hist, tab_editar_hist = st.tabs(["📋 1. Admisión Paciente", "👁️ 2. Refracción (Rx)", "📝 3. Diagnóstico y Cierre", "📂 4. Historial", "✏️ Editar Historia"])
+    # El historial ya no es una pestaña: vive en el panel flotante,
+    # que hace exactamente lo mismo (la misma función) pero sin
+    # obligar a salir de la consulta a medio llenar.
+    tab_adm, tab_ref, tab_cierre, tab_editar_hist = st.tabs(["📋 1. Admisión Paciente", "👁️ 2. Refracción (Rx)", "📝 3. Diagnóstico y Cierre", "✏️ Editar Historia"])
     
     with tab_adm:
         col_doc_search, col_doc_btn = st.columns([3, 1])
@@ -4966,10 +4977,6 @@ if modulo == "👨‍⚕️ Consultorio":
                 limpiar_cache_datos()
                 st.rerun()
 
-    with tab_hist:
-        st.markdown("#### 🔍 Buscar Historial de un Paciente")
-        mostrar_buscador_historial("hist_consultorio")
-
     with tab_editar_hist:
         st.markdown("#### ✏️ Editar Historia Clínica")
         st.caption("Sin límite de antigüedad -- busca por documento y elige cuál historia corregir.")
@@ -5085,8 +5092,10 @@ if modulo == "👨‍⚕️ Consultorio":
 # ------------------------------------------
 elif modulo == "🛍️ Óptica y Facturación":
     styled_header("Facturación y Ventas", "🛍️")
-    tab_venta, tab_menor, tab_recaudo, tab_anular, tab_editar, tab_reimprimir, tab_hist_fact = st.tabs(
-        ["🛒 Nueva Venta", "🧦 Venta Menor", "💵 Recaudar Saldo", "🚫 Anular", "✏️ Editar Reciente", "🖨️ Reimprimir", "📜 Historial"]
+    # Sin pestaña de Historial: está en el panel flotante, que hace lo
+    # mismo y se puede abrir con una venta a medio facturar.
+    tab_venta, tab_menor, tab_recaudo, tab_anular, tab_editar, tab_reimprimir = st.tabs(
+        ["🛒 Nueva Venta", "🧦 Venta Menor", "💵 Recaudar Saldo", "🚫 Anular", "✏️ Editar Reciente", "🖨️ Reimprimir"]
     )
 
     with tab_venta:
@@ -6696,9 +6705,6 @@ elif modulo == "🛍️ Óptica y Facturación":
                                "con las dos copias.")
                     panel_impresion(_pdf_reimp)
 
-    with tab_hist_fact:
-        st.markdown("#### 🔍 Buscar Historial de un Paciente")
-        mostrar_buscador_historial("hist_facturacion")
 
 
 # ------------------------------------------
