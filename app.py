@@ -2037,12 +2037,66 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
         })
 
     _n_rx_trabajos = len(_filas_rx)
+
+    # --- Y las fórmulas que SOLO están en la factura ---
+    #
+    # Cuando el paciente llega con una fórmula hecha en otra parte, se
+    # teclea al facturar y se guarda en la VENTA. Hasta ahora esta tabla
+    # no miraba ahí: se armaba con las historias clínicas y el registro
+    # antiguo, nada más. Resultado real: la factura 5576 aparecía abajo
+    # en la lista de trabajos, con su fórmula dentro, y arriba no salía.
+    #
+    # Se añade la venta como tercera fuente, pero SOLO cuando esa
+    # graduación no esté ya en la tabla. Si vino de una historia clínica
+    # ("Fórmula del Sistema"), ya está arriba y repetirla sería ruido.
+    def _solo_rx(txt):
+        return (txt or "").replace("⚠️", "").strip()
+
+    _ya_estan = {(_solo_rx(f["Rx OD"]), _solo_rx(f["Rx OI"])) for f in _filas_rx}
+    _n_rx_facturas = 0
+    _hay_formato_dudoso = False
+    for v_ in (ventas_data or []):
+        if (v_.get("estado") or "").upper() == "ANULADA":
+            continue
+        _od_v = (v_.get("rx_final_od") or "").strip()
+        _oi_v = (v_.get("rx_final_oi") or "").strip()
+        if _od_v.upper() in ("", "N/A") and _oi_v.upper() in ("", "N/A"):
+            continue
+        _od_n, _ok_od_v = interpretar_rx(_od_v)
+        _oi_n, _ok_oi_v = interpretar_rx(_oi_v)
+        if (_solo_rx(_od_n), _solo_rx(_oi_n)) in _ya_estan:
+            continue
+        _ya_estan.add((_solo_rx(_od_n), _solo_rx(_oi_n)))
+        _add_v, _ok_add_v = interpretar_adicion(v_.get("adicion") or "")
+        _etq_v = ""
+        # La venta no guarda en qué formato se imprimió. Cuando la
+        # adición viene llena, el formato fue "Adición" o "Dos Pares" y
+        # la graduación es la de lejos, sin tocar. Cuando viene vacía,
+        # pudo ser "Lejos" (sin tocar) o "Cerca", y en "Cerca" la app le
+        # suma la adición a la esfera: esa fila NO es comparable con las
+        # de lejos. Como no se puede distinguir, se dice.
+        if not (v_.get("adicion") or "").strip():
+            _etq_v = " (lejos o cerca)"
+            _hay_formato_dudoso = True
+        _filas_rx.append({
+            "_orden": str(v_.get("fecha_venta") or "")[:10],
+            "Fecha": _fecha_corta(str(v_.get("fecha_venta") or "")[:10]) or "sin fecha",
+            "Rx OD": (_od_n or "—") + ("" if _ok_od_v else "  ⚠️"),
+            "Rx OI": (_oi_n or "—") + ("" if _ok_oi_v else "  ⚠️"),
+            "Adición": (_add_v or "—") + ("" if _ok_add_v else "  ⚠️"),
+            "D.P.": v_.get("dp") or "—",
+            "Origen": f"De la factura {v_.get('numero_factura') or ''}".strip() + _etq_v,
+        })
+        _n_rx_facturas += 1
+
     if hist_data or _filas_rx:
         _titulo = []
         if hist_data:
             _titulo.append(f"{len(hist_data)} historia(s) clínica(s)")
         if _n_rx_trabajos:
             _titulo.append(f"{_n_rx_trabajos} fórmula(s) de sus trabajos")
+        if _n_rx_facturas:
+            _titulo.append(f"{_n_rx_facturas} de sus facturas")
         st.markdown("##### 📋 " + " · ".join(_titulo))
 
         # Todas las formulas juntas y por fecha, para ver de un vistazo como
@@ -2092,7 +2146,11 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
                                for f in _filas_rx)
             st.caption("**Evolución de la fórmula** — de la más reciente a la más antigua."
                        + ("  ⚠️ = tal como se escribió: no se pudo interpretar."
-                          if _hay_dudosas else ""))
+                          if _hay_dudosas else "")
+                       + ("  «lejos o cerca» = esa factura no guardó en qué formato "
+                          "se imprimió; si fue de cerca, la esfera lleva sumada la "
+                          "adición y no se puede comparar con las demás."
+                          if _hay_formato_dudoso else ""))
             st.dataframe(_df_rx, use_container_width=True, hide_index=True)
 
         # Debajo de la tabla ya NO se repite la fórmula de cada consulta:
