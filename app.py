@@ -1489,7 +1489,9 @@ def _buscar_candidatos_historial(query_texto):
             filtros_rl += filtro_nombre_por_palabras("nombre_norm", q_upper)
         if filtros_rl:
             rl_matches = supabase.table("registro_legado") \
-                .select("cedula,nombre,nombre_norm,celular") \
+                .select("id,cedula,nombre,nombre_norm,celular,hoja,fecha,"
+                        "numero_origen,numero_factura,formula,descripcion,"
+                        "tipo_lente,laboratorio,total,estado") \
                 .or_(",".join(filtros_rl)).limit(300).execute().data
     except Exception as e:
         error_busqueda = str(e)
@@ -1532,12 +1534,23 @@ def _buscar_candidatos_historial(query_texto):
         if v.get("origen") == "LEGADO":
             identidades[k]["n_legado"] += 1
 
+    # Trabajos del cuaderno que no llevan a nadie: ni cédula, ni nombre,
+    # ni celular. Son 1.118 filas, y 859 de ellas tienen fórmula y 676
+    # un importe, así que no son basura -- simplemente en el Excel nadie
+    # anotó de quién eran. Lo único que las identifica es el número que
+    # lleva la fila en el cuaderno, y ese número SÍ está guardado
+    # (numero_origen, en 1.106 de las 1.118).
+    #
+    # No pueden ser un candidato de la lista: un candidato es una
+    # PERSONA, y estas no lo son; juntarlas bajo una clave vacía las
+    # mezclaría todas en un solo renglón falso. Así que se devuelven
+    # aparte y se enseñan en su propio apartado, tal cual están.
+    trabajos_sueltos = []
     for r in rl_matches:
         nombre_r = r.get("nombre") or ""
-        # Las filas sin cédula y sin nombre (el libro de deuda del
-        # tercero: "2 BRAZOS", "CANCELADO TOTAL") no son una persona y
-        # agruparlas todas bajo una misma clave vacía las mezclaría.
-        if not (r.get("cedula") or nombre_r.strip()):
+        if not (r.get("cedula") or nombre_r.strip()
+                or (r.get("celular") or "").strip()):
+            trabajos_sueltos.append(r)
             continue
         k = _clave(r.get("cedula"), nombre_r)
         identidades.setdefault(k, {"documento": r.get("cedula"),
@@ -1582,7 +1595,7 @@ def _buscar_candidatos_historial(query_texto):
         for campo in ("documento", "nombre", "celular"):
             fusionada[campo] = fusionada.get(campo) or suelta.get(campo)
 
-    return identidades, error_busqueda
+    return identidades, error_busqueda, trabajos_sueltos
 
 
 def _cargar_detalle_historial(doc_sel, nombre_sel):
@@ -1740,11 +1753,66 @@ def _cargar_detalle_historial(doc_sel, nombre_sel):
     return pac_hist, hist_data, ventas_data, legado_data
 
 
-def mostrar_buscador_historial(key_prefix):
+def mostrar_trabajos_sueltos(filas):
+    """
+    Enseña los trabajos del cuaderno que no llevan a ninguna persona.
+
+    En el Excel hay 1.118 filas sin cédula, sin nombre y sin celular, y
+    no son basura: 859 traen la fórmula y 676 un importe. Simplemente
+    nadie anotó de quién eran. Hasta ahora no se podían ver desde
+    ninguna parte de la aplicación -- el buscador los descartaba porque
+    no son una persona.
+
+    Lo único que los identifica es el número que llevan en el cuaderno,
+    y ese número está guardado en 1.106 de las 1.118. Tecleándolo
+    aparecen aquí, con lo que se anotó de ellos.
+
+    Se enseñan aparte de los pacientes, y se dice que no tienen nombre:
+    un trabajo sin dueño no se puede presentar como si fuera de la
+    persona que se está mirando al lado.
+    """
+    if not filas:
+        return
+    st.markdown(f"##### 📓 {len(filas)} trabajo(s) del cuaderno con ese número, "
+                f"sin nombre anotado")
+    st.caption("En el registro antiguo estas filas no tienen cédula, nombre ni "
+               "celular: no se puede saber de quién son. Se muestran tal cual "
+               "están anotadas.")
+    for r in filas[:25]:
+        with st.container(border=True):
+            numero = r.get("numero_factura") or r.get("numero_origen") or "—"
+            fecha = str(r.get("fecha") or "")[:10]
+            st.markdown(f"**N° {numero}**"
+                        + (f" · {fecha}" if fecha else "")
+                        + (f" · {r['hoja']}" if r.get("hoja") else ""))
+            if r.get("formula"):
+                st.markdown(f"**Fórmula:** `{r['formula']}`")
+            detalles = []
+            for etiqueta, clave in (("Lente", "tipo_lente"),
+                                    ("Descripción", "descripcion"),
+                                    ("Laboratorio", "laboratorio"),
+                                    ("Estado", "estado")):
+                if r.get(clave):
+                    detalles.append(f"{etiqueta}: {r[clave]}")
+            if r.get("total"):
+                detalles.append(f"Total: {format_currency_co(r['total'])}")
+            if detalles:
+                st.caption(" · ".join(detalles))
+    if len(filas) > 25:
+        st.caption(f"…y {len(filas) - 25} más. Afina la búsqueda si hacen falta.")
+
+
+def mostrar_buscador_historial(key_prefix, ambito="app"):
     """
     Renderiza el buscador de historial completo (búsqueda multi-criterio
     + selector de candidatos + detalle). Reutilizable desde cualquier
     módulo -- key_prefix evita colisiones de session_state entre usos.
+
+    ambito="fragment" cuando esto vive dentro del panel flotante: así
+    pulsar "Ver" o "Volver" recarga SOLO el panel. Con el valor por
+    defecto recargaría la pantalla entera, y entonces consultar a otro
+    paciente volvería a ejecutar el formulario que se está llenando
+    detrás -- que es justo lo que el panel existe para evitar.
     """
     st.caption("Busca por cédula, nombre, celular o N° de factura/trabajo. Incluye "
                "historias e información de venta activas, y también registros de "
@@ -1761,10 +1829,12 @@ def mostrar_buscador_historial(key_prefix):
 
     if buscar_hist and query_hist:
         with st.spinner("Buscando..."):
-            identidades, error_busqueda = _buscar_candidatos_historial(query_hist)
+            (identidades, error_busqueda,
+             trabajos_sueltos) = _buscar_candidatos_historial(query_hist)
         if error_busqueda:
             st.caption(f"⚠️ Ocurrió un problema al buscar ({error_busqueda}).")
         st.session_state[f"{key_prefix}_candidatos"] = identidades
+        st.session_state[f"{key_prefix}_sueltos"] = trabajos_sueltos
         st.session_state[f"{key_prefix}_query_hecha"] = query_hist
         st.session_state[f"{key_prefix}_sel"] = None
 
@@ -1772,9 +1842,17 @@ def mostrar_buscador_historial(key_prefix):
     if candidatos is None:
         return
 
-    if len(candidatos) == 0:
+    sueltos = st.session_state.get(f"{key_prefix}_sueltos") or []
+
+    if len(candidatos) == 0 and not sueltos:
         st.error(f"No se encontró ningún registro para "
                  f"“{st.session_state.get(f'{key_prefix}_query_hecha','')}”.")
+        return
+
+    if len(candidatos) == 0:
+        st.warning("Ese número no lleva a ningún paciente, pero sí a "
+                   "trabajos anotados en el cuaderno.")
+        mostrar_trabajos_sueltos(sueltos)
         return
 
     sel_info = None
@@ -1789,7 +1867,7 @@ def mostrar_buscador_historial(key_prefix):
             sel_info = candidatos[sel_key]
             if st.button("🔙 Ver los demás resultados", key=f"{key_prefix}_volver"):
                 st.session_state[f"{key_prefix}_sel"] = None
-                st.rerun()
+                st.rerun(scope=ambito)
             st.caption(f"Mostrando: **{sel_info['nombre'] or '—'}** "
                        f"(de {len(candidatos)} coincidencias para "
                        f"“{st.session_state.get(f'{key_prefix}_query_hecha','')}”)")
@@ -1805,7 +1883,10 @@ def mostrar_buscador_historial(key_prefix):
                                  f"{info['n_legado']} registro(s) legado")
                     if cc3.button("Ver", key=f"{key_prefix}_ver_{k}", use_container_width=True):
                         st.session_state[f"{key_prefix}_sel"] = k
-                        st.rerun()
+                        st.rerun(scope=ambito)
+
+    if sueltos:
+        mostrar_trabajos_sueltos(sueltos)
 
     if not sel_info:
         return
@@ -3252,6 +3333,200 @@ def interpretar_adicion(texto):
     return f"{abs(v):+.2f}", True
 
 
+def _rx_a_numeros(texto):
+    """
+    De la graduación de UN ojo escrita a mano saca (esfera, cilindro, eje)
+    en números, para poder sembrarla en los campos de Refracción.
+
+    En la base no hay ni una sola historia con las columnas numéricas
+    (esfera_od y compañía) llenas: las 3.546 guardan la graduación como
+    texto en rx_final_od / rx_final_oi, y escrito de todas las maneras
+    posibles -- "N", "NEUTRO", "-0,50", "-075" (que son -0,75),
+    "+250" (que son +2,50), "N-050 X 0". Por eso esto no lee el texto
+    directamente: se lo pasa a _rx_un_ojo(), que ya sabe normalizar todo
+    eso y además avisa cuando no se puede fiar, y solo interpreta su
+    salida, que tiene un único formato fijo.
+
+    Devuelve None cuando no se puede leer con seguridad. Preferible a
+    adivinar: una esfera mal sembrada se puede guardar como si fuera la
+    medida nueva del paciente.
+    """
+    # Dos maneras de escribir que _rx_un_ojo no reconoce y aquí sí hacen
+    # falta. El asterisco como eje importa más de lo que parece: sin
+    # cambiarlo, una fórmula del tipo "N -X,XX*90" se leía con eje 0 y
+    # el eje se perdía en silencio, que es peor que no leer la fórmula.
+    # Y "ESF" al final solo quiere decir que no hay cilindro.
+    crudo = re.sub(r"(?<=\d)\s*\*\s*(?=\d)", "X", str(texto or ""))
+    crudo = re.sub(r"\s+ESF\.?\s*$", "", crudo, flags=re.I)
+    norm, fiable = _rx_un_ojo(crudo)
+    if not norm or not fiable:
+        return None
+    if norm.upper().startswith("NEUTRO"):
+        esfera = 0.0
+        resto = norm[norm.upper().index("NEUTRO") + 6:]
+    else:
+        m = re.match(r"\s*([+-]\d+\.\d{2})", norm)
+        if not m:
+            return None
+        esfera = float(m.group(1))
+        resto = norm[m.end():]
+    m_cil = re.search(r"(-\d+\.\d{2})", resto)
+    cilindro = float(m_cil.group(1)) if m_cil else 0.0
+    m_eje = re.search(r"x\s*(\d{1,3})\s*°", resto, re.I)
+    eje = int(m_eje.group(1)) if m_eje else 0
+    if not (0 <= eje <= 180):
+        return None
+    return esfera, cilindro, eje
+
+
+def formula_anterior_de(documento):
+    """
+    Busca la última graduación conocida de un documento, para poder
+    dejarla puesta al abrir la consulta.
+
+    Antes, al teclear el documento, solo se rellenaban los datos
+    personales: nombre, celular, dirección. La graduación anterior no se
+    tocaba, ni siquiera de un paciente con diez historias, así que había
+    que teclearla de nuevo mirando el historial en otra pantalla. En un
+    control eso es casi todo el trabajo: la consulta empieza por la
+    fórmula de la vez pasada y se ajusta desde ahí.
+
+    Mira en dos sitios, en este orden:
+
+      1. La historia clínica más reciente que traiga graduación.
+      2. Si ninguna la trae, el trabajo más reciente del registro
+         antiguo. La mayoría de la gente del archivo viejo no tiene
+         historia -- su graduación está anotada en el trabajo.
+
+    De los 1.737 documentos de la base, 1.498 tienen fórmula en alguna
+    historia y 195 más solo la tienen en el registro antiguo: por el
+    primer camino se cubriría el 86%, por los dos el 97%. A los 44
+    restantes no hay nada que cargarles.
+
+    Devuelve None si no hay nada, o un diccionario con la graduación de
+    cada ojo en números, la adición, la DP y -- esto es lo importante --
+    de dónde y de cuándo salió. Quien atiende tiene que ver que lo que
+    hay en los campos es la medida VIEJA y no una medida de hoy; si no
+    se dice, se puede guardar tal cual creyendo que es la nueva.
+    """
+    if not documento:
+        return None
+
+    def _armar(od_txt, oi_txt, adicion_txt, dp_txt, fecha, de_donde):
+        od = _rx_a_numeros(od_txt)
+        oi = _rx_a_numeros(oi_txt)
+        if od is None and oi is None:
+            return None
+        add = 0.0
+        m_add = re.search(r"[+-]?\d+[.,]\d+", str(adicion_txt or ""))
+        if m_add:
+            try:
+                add = abs(float(m_add.group(0).replace(",", ".")))
+            except ValueError:
+                add = 0.0
+        dp_od, dp_oi = parse_dp_individual(dp_txt or "")
+        return {
+            "od": od, "oi": oi, "adicion": add,
+            "dp_od": "" if dp_od in ("N/A", "") else dp_od,
+            "dp_oi": "" if dp_oi in ("N/A", "") else dp_oi,
+            "fecha": str(fecha or "")[:10],
+            "de_donde": de_donde,
+            # Un ojo que no se pudo leer se avisa: su campo se queda en 0
+            # y eso no significa "neutro", significa "no se sabe".
+            "od_ilegible": od is None and bool(str(od_txt or "").strip()),
+            "oi_ilegible": oi is None and bool(str(oi_txt or "").strip()),
+        }
+
+    try:
+        historias = supabase.table("historias_clinicas").select(
+            "fecha, rx_final_od, rx_final_oi, adicion, dp").eq(
+            "paciente_documento", documento).order("fecha", desc=True).execute().data or []
+    except Exception:
+        historias = []
+    for h in historias:
+        armada = _armar(h.get("rx_final_od"), h.get("rx_final_oi"),
+                        h.get("adicion"), h.get("dp"), h.get("fecha"),
+                        "historia clínica")
+        if armada:
+            return armada
+
+    try:
+        trabajos = supabase.table("registro_legado").select(
+            "fecha, formula, numero_factura").eq(
+            "cedula", documento).order("fecha", desc=True).execute().data or []
+    except Exception:
+        trabajos = []
+    for t in trabajos:
+        od, oi, add, etiqueta, fiable = rx_del_trabajo(t.get("formula"))
+        if not fiable:
+            continue
+        # Una fórmula marcada CERCA no es la graduación de lejos: sembrarla
+        # en los campos de lejos sería cambiarle el significado.
+        if etiqueta and "CERCA" in etiqueta.upper():
+            continue
+        armada = _armar(od, oi, add, "", t.get("fecha"),
+                        "registro antiguo" + (f", trabajo {t.get('numero_factura')}"
+                                              if t.get("numero_factura") else ""))
+        if armada:
+            return armada
+    return None
+
+
+def sembrar_formula_anterior(documento):
+    """
+    Deja la graduación anterior puesta en los campos de Refracción y
+    devuelve de dónde salió, para poder avisarlo.
+
+    Las asignaciones a session_state van ANTES de que se dibujen esos
+    campos: esto se llama desde la pestaña de Admisión, que en el
+    script va por encima de la de Refracción, así que en la misma
+    pasada los campos nacen ya con el valor. Al revés Streamlit
+    reventaría (ver la regla de no asignar a la key de un widget ya
+    dibujado).
+
+    No se siembra nada cuando no hay graduación que leer: antes que
+    poner un cero, que en una fórmula significa "neutro" y no "no se
+    sabe", se deja el campo como estaba.
+    """
+    CLAVES_RX = ("esf_od", "cil_od", "eje_od", "esf_oi", "cil_oi", "eje_oi",
+                 "add_input")
+    datos = formula_anterior_de(documento)
+    if not datos:
+        # Sin graduación que cargar hay que VACIAR los campos, no dejarlos
+        # como estaban: se está cargando a otra persona, y lo que hubiera
+        # ahí es del paciente anterior. Dejarlo era peor que un cero --
+        # una fórmula ajena en pantalla sin ningún aviso.
+        for k in CLAVES_RX:
+            st.session_state[k] = 0 if k.startswith("eje") else 0.0
+        st.session_state.dp_od_input = ""
+        st.session_state.dp_oi_input = ""
+        st.session_state.formula_anterior_cargada = None
+        return None
+    # Lo mismo antes de sembrar: un ojo que no se pueda leer no se queda
+    # con el valor del paciente de antes.
+    for k in CLAVES_RX:
+        st.session_state[k] = 0 if k.startswith("eje") else 0.0
+    st.session_state.dp_od_input = ""
+    st.session_state.dp_oi_input = ""
+    for ojo, claves in (("od", ("esf_od", "cil_od", "eje_od")),
+                        ("oi", ("esf_oi", "cil_oi", "eje_oi"))):
+        valores = datos.get(ojo)
+        if not valores:
+            continue
+        esf, cil, eje = valores
+        st.session_state[claves[0]] = float(esf)
+        st.session_state[claves[1]] = float(cil)
+        st.session_state[claves[2]] = int(eje)
+    if datos.get("adicion"):
+        st.session_state.add_input = float(datos["adicion"])
+    if datos.get("dp_od"):
+        st.session_state.dp_od_input = str(datos["dp_od"])
+    if datos.get("dp_oi"):
+        st.session_state.dp_oi_input = str(datos["dp_oi"])
+    st.session_state.formula_anterior_cargada = datos
+    return datos
+
+
 # Por encima de esta medida, en milímetros, una cifra de DP ya no puede
 # ser de un solo ojo: es la distancia de los dos. Una DNP monocular
 # ronda los 30 mm y una DP binocular los 60, así que 40 cae en mitad del
@@ -4177,6 +4452,10 @@ if "trigger_clear_doc" in st.session_state and st.session_state.trigger_clear_do
     # Por seguridad: el habeas data NUNCA debe quedar "encendido" para el
     # siguiente paciente sin su confirmación verbal real.
     st.session_state.habeas_check = False
+    # El aviso de "esto es la graduación anterior" se va con los campos:
+    # si se queda, el siguiente paciente ve el aviso sobre unos campos en
+    # cero, que es exactamente lo contrario de lo que dice.
+    st.session_state.formula_anterior_cargada = None
     st.session_state.trigger_clear_doc = False
 
 if "trigger_clear_factura" in st.session_state and st.session_state.trigger_clear_factura:
@@ -4324,16 +4603,21 @@ if "current_module" not in st.session_state or st.session_state.current_module n
 
 def _limpiar_busquedas_historial():
     """
-    Limpia el estado de las búsquedas de 'Historial de un Paciente'
-    (Consultorio y Facturación) al cambiar de módulo. Sin esto, la
-    búsqueda anterior (texto + resultados) quedaba "pegada" la próxima
-    vez que se entraba a esas pantallas, incluso después de haber
-    trabajado en otra parte completamente distinta del sistema.
+    Limpia lo que no debe quedarse pegado al cambiar de módulo.
+
+    Antes esto borraba las búsquedas de las pestañas 'Historial' de
+    Consultorio y Facturación, que ya no existen: ese buscador vive
+    ahora en el panel flotante.
+
+    La búsqueda DEL PANEL no se borra, a propósito. El panel es el
+    mismo en toda la aplicación, y lo normal es consultar a alguien en
+    el consultorio y seguir mirándolo mientras se le factura. Borrarlo
+    al cambiar de pantalla obligaría a buscarlo otra vez, que es justo
+    lo que el panel vino a quitar. Se cierra con su ✕ cuando estorbe.
     """
-    prefijos = ("hist_consultorio_", "hist_facturacion_")
-    for key in list(st.session_state.keys()):
-        if key.startswith(prefijos):
-            del st.session_state[key]
+    # Lo mismo con el aviso de la graduación anterior: solo tiene sentido
+    # junto a los campos que describe.
+    st.session_state.formula_anterior_cargada = None
     # Si se estaba revisando una pendiente y se sale sin guardar, se
     # descarta ese estado -- si no, el aviso "Datos de X cargados"
     # quedaría pegado en la próxima visita a Consultorio.
@@ -4555,7 +4839,13 @@ with st.sidebar:
 # nombre entre versiones.
 CSS_PANEL_FLOTANTE = """
 <style>
-  .st-key-bv_flotante {
+  /* El selector lleva el data-testid delante a propósito. La regla
+     general de más arriba usa DOS atributos, así que pesa más que una
+     clase sola: con .st-key-bv_flotante a secas, el !important de abajo
+     perdía igual y la tarjeta salía con el borde gris de serie en vez
+     del rojo. Cerrado sí funcionaba, porque el :not() ya añadía peso.
+     Se vio midiendo el color en el navegador, no leyendo el CSS. */
+  [data-testid="stVerticalBlock"].st-key-bv_flotante {
       position: fixed !important;
       /* Arriba de los iconos propios de Streamlit Cloud, que viven
          pegados a esta misma esquina y tapaban el botón de abrir.
@@ -4565,16 +4855,51 @@ CSS_PANEL_FLOTANTE = """
       z-index: 9990;
       width: 430px; max-width: calc(100vw - 36px);
       background: #ffffff;
-      border: 1px solid #e57373;
-      border-radius: 12px;
+      /* Los !important no son adorno: hay una regla general más arriba
+         que le pinta borde gris y radio 10 a TODO contenedor vertical,
+         y lleva !important. Sin repetirlo aquí, esta tarjeta salía con
+         el borde gris de serie en vez del rojo de la casa. */
+      border: 1px solid #e57373 !important;
+      border-radius: 12px !important;
       box-shadow: 0 8px 28px rgba(0,0,0,.20);
-      padding: 6px 14px 10px 14px;
+      padding: 6px 14px 10px 14px !important;
   }
   .st-key-bv_flotante.bv-abierto {
       max-height: calc(100vh - 120px); overflow-y: auto; overflow-x: hidden;
   }
-  /* Cerrado ocupa solo su barra: no tapa nada de la pantalla. */
-  .st-key-bv_flotante:not(.bv-abierto) { padding-bottom: 6px; }
+  /* Cerrado no es una barra: es solo la pastilla del botón, del ancho
+     de su texto. Antes ocupaba los 430px enteros y en rojo, y aunque
+     se veía, pesaba demasiado en una pantalla donde lo que importa es
+     la historia clínica de detrás. El recuadro desaparece y queda el
+     botón solo: blanco, con el borde y la letra en el rojo de la casa,
+     y la sombra que lo despega de la página. */
+  .st-key-bv_flotante:not(.bv-abierto) {
+      width: auto;
+      background: transparent; box-shadow: none;
+      /* Cerrado no debe haber ningún recuadro: solo la pastilla. El
+         borde gris y el relleno de abajo venían de esa misma regla
+         general, y se veían como un marco de más alrededor del botón. */
+      border: none !important;
+      padding: 0 !important;
+  }
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button {
+      background: #ffffff;
+      border: 1px solid #f0c3c3;
+      border-radius: 999px;
+      padding: 7px 18px;
+      box-shadow: 0 4px 14px rgba(0,0,0,.16);
+      transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  /* Streamlit mete la etiqueta en su propio <p>: el color va ahí, no en
+     el botón. Ponerlo solo en el botón dejaba la letra del color por
+     defecto. */
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button p,
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button div {
+      color: #D50000 !important; font-weight: 600;
+  }
+  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button:hover {
+      border-color: #D50000; box-shadow: 0 6px 18px rgba(213,0,0,.22);
+  }
   .st-key-bv_flotante [data-testid="stDataFrame"] { font-size: 12px; }
   @media (max-width: 760px) {
       .st-key-bv_flotante { right: 8px; left: 8px; width: auto; bottom: 76px; }
@@ -4589,20 +4914,26 @@ def panel_historial_flotante():
     escribiendo. Ver la nota de arriba."""
     abierto = st.session_state.get("bv_flotante_abierto", False)
     with st.container(key="bv_flotante"):
-        c1, c2 = st.columns([5, 1], vertical_alignment="center")
-        c1.markdown("**🔎 Consultar historial**"
-                    + ("" if abierto else " · sin salir de aquí"))
-        if c2.button("✕" if abierto else "Abrir",
+        # Cerrado es solo la pastilla: ni título ni columnas, que es lo
+        # que lo hacía ancho. El título aparece al abrirlo, donde sí
+        # hace falta saber qué es ese recuadro.
+        if abierto:
+            c1, c2 = st.columns([5, 1], vertical_alignment="center")
+            c1.markdown("**🔎 Consultar historial**")
+            sitio = c2
+        else:
+            sitio = st
+        if sitio.button("✕" if abierto else "🔎 Historial",
                      key="bv_flotante_toggle",
                      help="Mira fórmulas, historias y trabajos de otro "
                           "paciente sin perder lo que llevas escrito",
-                     use_container_width=True):
+                     use_container_width=abierto):
             st.session_state.bv_flotante_abierto = not abierto
             st.rerun(scope="fragment")
         if abierto:
             st.caption("Lo que busques aquí no toca lo que tengas a medio "
                        "escribir en la pantalla de atrás.")
-            mostrar_buscador_historial("flotante")
+            mostrar_buscador_historial("flotante", ambito="fragment")
     # La clase que abre o encoge el recuadro. Va por JS porque el
     # contenedor lo dibuja Streamlit y no se le puede poner una clase
     # desde Python.
@@ -4668,6 +4999,10 @@ if modulo == "👨‍⚕️ Consultorio":
                         st.session_state.doc_input = pend.get("paciente_documento") or ""
                         st.session_state.nom_input = pend.get("nombre_legado") or ""
                         st.session_state.cel_input = pend.get("celular_legado") or ""
+                        # Por el mismo camino que al teclear el documento:
+                        # si la pendiente trae documento, su graduación
+                        # anterior se deja puesta.
+                        sembrar_formula_anterior(pend.get("paciente_documento") or "")
                         # Se contrae el desplegable automáticamente: sin esto,
                         # había que bajar manualmente con scroll hasta el
                         # formulario de Admisión, pasando por toda la lista
@@ -4681,7 +5016,10 @@ if modulo == "👨‍⚕️ Consultorio":
                     f"ve a la pestaña **'📋 1. Admisión Paciente'** para completar y guardar la "
                     f"fórmula. Se marcará como revisada automáticamente al guardar.")
 
-    tab_adm, tab_ref, tab_cierre, tab_hist, tab_editar_hist = st.tabs(["📋 1. Admisión Paciente", "👁️ 2. Refracción (Rx)", "📝 3. Diagnóstico y Cierre", "📂 4. Historial", "✏️ Editar Historia"])
+    # El historial ya no es una pestaña: vive en el panel flotante,
+    # que hace exactamente lo mismo (la misma función) pero sin
+    # obligar a salir de la consulta a medio llenar.
+    tab_adm, tab_ref, tab_cierre, tab_editar_hist = st.tabs(["📋 1. Admisión Paciente", "👁️ 2. Refracción (Rx)", "📝 3. Diagnóstico y Cierre", "✏️ Editar Historia"])
     
     with tab_adm:
         col_doc_search, col_doc_btn = st.columns([3, 1])
@@ -4705,6 +5043,10 @@ if modulo == "👨‍⚕️ Consultorio":
                         st.session_state.fecha_nac_input = None
                     st.toast("✅ Paciente cargado.")
                     st.session_state.doc_autofill_preview = None
+                    # Y la graduación de la vez pasada, que es por donde
+                    # empieza un control. Antes esto no se cargaba ni para
+                    # un paciente con diez historias.
+                    sembrar_formula_anterior(doc_autofill)
                 else:
                     # No está como paciente activo: buscamos en historial
                     # unificado (historias_clinicas y ventas_facturacion,
@@ -4736,12 +5078,24 @@ if modulo == "👨‍⚕️ Consultorio":
                         st.session_state.doc_autofill_preview = {
                             "n_historias": len(hc_prev), "n_ventas": len(vf_prev),
                         }
+                        sembrar_formula_anterior(doc_autofill)
                         st.info(f"📜 No está registrado como paciente activo, pero encontramos "
                                 f"{len(hc_prev)} historia(s) y {len(vf_prev)} venta(s) en el histórico. "
                                 f"Nombre y celular sugeridos abajo — verifícalos y completa el registro.")
                     else:
                         st.session_state.doc_autofill_preview = None
-                        st.warning("No encontrado, ni activo ni en el histórico.")
+                        # Último intento antes de darlo por nuevo: el
+                        # registro antiguo. Hay documentos que no tienen
+                        # historia ni venta a su nombre y sí un trabajo
+                        # anotado en el cuaderno.
+                        _fa = sembrar_formula_anterior(doc_autofill)
+                        if _fa:
+                            st.session_state.doc_input = doc_autofill
+                            st.info("📜 No está registrado y no tiene historias ni ventas, "
+                                    "pero en el registro antiguo hay un trabajo con su "
+                                    "graduación: se cargó en la pestaña de Refracción.")
+                        else:
+                            st.warning("No encontrado, ni activo ni en el histórico.")
 
         with st.container(border=True):
             col1, col2, col3 = st.columns(3)
@@ -4781,6 +5135,25 @@ if modulo == "👨‍⚕️ Consultorio":
         ultimo_control = col_ctrl.text_input("Último Control", key="ctrl_input")
 
     with tab_ref:
+        # Lo que hay en los campos puede ser la graduación de la vez
+        # pasada, no una medida de hoy. Sin decirlo se puede guardar tal
+        # cual creyendo que es la nueva, así que se dice con la fecha.
+        _fa_aviso = st.session_state.get("formula_anterior_cargada")
+        if _fa_aviso:
+            _de = _fa_aviso.get("de_donde") or "el historial"
+            _cuando = _fa_aviso.get("fecha")
+            st.warning(
+                f"👁️ Los campos traen la **graduación anterior** "
+                f"({_de}{', ' + _cuando if _cuando else ''}), no una medida de hoy. "
+                f"Ajústala con lo que midas.")
+            _ileg = [o for o, k in (("OD", "od_ilegible"), ("OI", "oi_ilegible"))
+                     if _fa_aviso.get(k)]
+            if _ileg:
+                # Un cero sembrado significaría "neutro". Si no se pudo
+                # leer, el campo se dejó quieto y hay que avisarlo: es la
+                # diferencia entre "no tiene graduación" y "no se sabe".
+                st.caption(f"⚠️ De {' y '.join(_ileg)} no se pudo leer la fórmula "
+                           f"anotada: ese ojo quedó sin cargar, míralo en el historial.")
         with st.container(border=True):
             st.markdown("**Ojo Derecho (OD)**")
             c1, c2, c3, sp, c4 = st.columns([2, 2, 2, 0.5, 2])
@@ -4966,10 +5339,6 @@ if modulo == "👨‍⚕️ Consultorio":
                 limpiar_cache_datos()
                 st.rerun()
 
-    with tab_hist:
-        st.markdown("#### 🔍 Buscar Historial de un Paciente")
-        mostrar_buscador_historial("hist_consultorio")
-
     with tab_editar_hist:
         st.markdown("#### ✏️ Editar Historia Clínica")
         st.caption("Sin límite de antigüedad -- busca por documento y elige cuál historia corregir.")
@@ -5085,8 +5454,10 @@ if modulo == "👨‍⚕️ Consultorio":
 # ------------------------------------------
 elif modulo == "🛍️ Óptica y Facturación":
     styled_header("Facturación y Ventas", "🛍️")
-    tab_venta, tab_menor, tab_recaudo, tab_anular, tab_editar, tab_reimprimir, tab_hist_fact = st.tabs(
-        ["🛒 Nueva Venta", "🧦 Venta Menor", "💵 Recaudar Saldo", "🚫 Anular", "✏️ Editar Reciente", "🖨️ Reimprimir", "📜 Historial"]
+    # Sin pestaña de Historial: está en el panel flotante, que hace lo
+    # mismo y se puede abrir con una venta a medio facturar.
+    tab_venta, tab_menor, tab_recaudo, tab_anular, tab_editar, tab_reimprimir = st.tabs(
+        ["🛒 Nueva Venta", "🧦 Venta Menor", "💵 Recaudar Saldo", "🚫 Anular", "✏️ Editar Reciente", "🖨️ Reimprimir"]
     )
 
     with tab_venta:
@@ -6696,9 +7067,6 @@ elif modulo == "🛍️ Óptica y Facturación":
                                "con las dos copias.")
                     panel_impresion(_pdf_reimp)
 
-    with tab_hist_fact:
-        st.markdown("#### 🔍 Buscar Historial de un Paciente")
-        mostrar_buscador_historial("hist_facturacion")
 
 
 # ------------------------------------------
