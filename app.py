@@ -1337,6 +1337,81 @@ def telefonos_de(texto):
     return fijos
 
 
+# Letras que suenan igual y se escriben distinto, para poder encontrar
+# a alguien sin copiar su nombre tal cual está guardado.
+#
+# Dos cosas se mezclan aquí:
+#
+#   · La TILDE. "PENA" tiene que encontrar a "PEÑA" y "GOMEZ" a
+#     "GÓMEZ": hay unas 500 filas con tilde entre pacientes, facturas
+#     e historias.
+#   · El SONIDO. En Colombia la misma persona aparece escrita de las
+#     dos maneras según quién teclee. El caso que lo destapó: un
+#     apellido escrito con S en el sistema y con Z en el registro
+#     antiguo -- la misma persona, confirmado por su celular. Lo
+#     mismo pasa con la B y la V, y con la I y la Y.
+#
+# No se mezcla la G con la J ni se hace opcional la H: ahí los falsos
+# positivos empiezan a salir más caros que los aciertos.
+_LETRAS_CON_TILDE = {"A": "AÁÀÂÄ", "E": "EÉÈÊË", "I": "IÍÌÎÏY",
+                     "O": "OÓÒÔÖ", "U": "UÚÙÛÜ", "N": "NÑ",
+                     "C": "CÇSZ", "S": "SZCÇ", "Z": "ZSCÇ",
+                     "B": "BV", "V": "VB", "Y": "YIÍÌÎÏ"}
+
+# Palabras más cortas que esto no se exigen: son los "DE", "LA", "DEL"
+# que unos escriben y otros no, y exigirlos deja fuera al paciente.
+LARGO_MINIMO_PALABRA = 3
+
+
+def _patron_con_tildes(palabra):
+    """Una palabra convertida en expresión regular tolerante a tildes."""
+    trozos = []
+    for ch in palabra:
+        variantes = _LETRAS_CON_TILDE.get(ch)
+        if variantes:
+            trozos.append("[" + variantes + "]")
+        elif ch.isalnum():
+            trozos.append(ch)
+        # Lo demás (puntos, guiones, comillas) se descarta: no ayuda a
+        # buscar y además son caracteres con significado en el filtro.
+    return "".join(trozos)
+
+
+def filtro_nombre_por_palabras(columna, texto):
+    """
+    Busca un nombre por PALABRAS SUELTAS, en cualquier orden.
+
+    Antes se exigía que lo escrito apareciera tal cual y SEGUIDO, así
+    que escribir el nombre y el último apellido no encontraba a quien
+    lleva un segundo nombre en medio.
+
+    Medido sobre la base: de 14.217 nombres de dos o más palabras,
+    así solo se hallaban 5.701. Fallaba en 8.516, el 60%.
+
+    Ahora cada palabra va por su cuenta y tienen que estar TODAS, en el
+    orden que sea y sin importar lo que haya en medio. Así se puede
+    escribir lo que se recuerde del paciente -- el nombre y un
+    apellido, o los dos apellidos -- sin copiarlo textual.
+
+    Las tildes dan igual en los dos sentidos: se escriban o no.
+    """
+    # Se parte por cualquier cosa que no sea letra o número, no solo
+    # por el espacio: "PEREZ-GOMEZ" y "PEREZ GOMEZ" son lo mismo para
+    # quien busca, y un guion no debe pegar las dos palabras en una.
+    palabras = [p for p in re.split(r"[^0-9A-ZÁÉÍÓÚÑÜ]+",
+                                    normalizar_texto_busqueda(texto)) if p]
+    largas = [p for p in palabras if len(p) >= LARGO_MINIMO_PALABRA]
+    # Si todo lo escrito son palabras cortas, se usan ésas: más vale
+    # buscar por "ANA" que no buscar por nada.
+    usar = largas or palabras
+    patrones = [x for x in (_patron_con_tildes(p) for p in usar) if x]
+    if not patrones:
+        return []
+    if len(patrones) == 1:
+        return [f"{columna}.imatch.{patrones[0]}"]
+    return ["and(" + ",".join(f"{columna}.imatch.{p}" for p in patrones) + ")"]
+
+
 def _buscar_candidatos_historial(query_texto):
     """
     Busca por documento, nombre, celular o N° de factura/trabajo en las
@@ -1364,7 +1439,7 @@ def _buscar_candidatos_historial(query_texto):
         if q_digits:
             filtros_pac += [f"documento.eq.{q_digits}", f"celular.eq.{q_digits}"]
         if q_upper:
-            filtros_pac.append(f"nombre_completo.ilike.%{q_upper}%")
+            filtros_pac += filtro_nombre_por_palabras("nombre_completo", q_upper)
         if filtros_pac:
             pac_matches = supabase.table("pacientes").select("*") \
                 .or_(",".join(filtros_pac)).limit(20).execute().data
@@ -1374,7 +1449,7 @@ def _buscar_candidatos_historial(query_texto):
             filtros_hc += [f"paciente_documento.eq.{q_digits}",
                             f"celular_legado.eq.{q_digits}"]
         if q_upper:
-            filtros_hc.append(f"nombre_legado.ilike.%{q_upper}%")
+            filtros_hc += filtro_nombre_por_palabras("nombre_legado", q_upper)
         if filtros_hc:
             hc_matches = supabase.table("historias_clinicas").select("*") \
                 .or_(",".join(filtros_hc)).limit(50).execute().data
@@ -1386,7 +1461,7 @@ def _buscar_candidatos_historial(query_texto):
                             f"titular_tel.eq.{q_digits}"]
             filtros_vf += filtro_busqueda_factura(q_digits)
         if q_upper:
-            filtros_vf.append(f"titular_nombre.ilike.%{q_upper}%")
+            filtros_vf += filtro_nombre_por_palabras("titular_nombre", q_upper)
         if filtros_vf:
             vf_matches = supabase.table("ventas_facturacion").select("*") \
                 .or_(",".join(filtros_vf)).limit(50).execute().data
@@ -1411,7 +1486,7 @@ def _buscar_candidatos_historial(query_texto):
                 filtros_rl.append(f"celular_norm.eq.{q_digits}")
             filtros_rl += filtro_busqueda_factura(q_digits)
         if q_upper:
-            filtros_rl.append(f"nombre_norm.ilike.%{q_upper}%")
+            filtros_rl += filtro_nombre_por_palabras("nombre_norm", q_upper)
         if filtros_rl:
             rl_matches = supabase.table("registro_legado") \
                 .select("cedula,nombre,nombre_norm,celular") \
