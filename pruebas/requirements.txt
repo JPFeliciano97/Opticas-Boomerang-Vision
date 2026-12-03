@@ -1,0 +1,12 @@
+# Lo que hace falta SOLO para correr las pruebas, además de lo que ya
+# pide el requirements.txt de la raíz. Esto no se instala en
+# producción: Streamlit Cloud solo lee el de la raíz.
+#
+#   pip install -r requirements.txt -r pruebas/requirements.txt
+#   python3 -m playwright install chromium
+#
+# Si la máquina ya trae un Chrome o Chromium, no hace falta el
+# "playwright install": basta indicar dónde está con
+# PRUEBAS_CHROME=/ruta/al/chrome
+
+playwright==1.65.2
