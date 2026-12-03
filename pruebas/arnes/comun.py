@@ -253,10 +253,14 @@ class AppViva:
 
 
 @contextlib.contextmanager
-def app_corriendo(base=None, espera=120):
+def app_corriendo(base=None, espera=120, entorno_extra=None):
     """
     Arranca app.py contra una copia de una base de demo y la apaga al
     salir del bloque.
+
+    `entorno_extra` añade variables de entorno a la app. Se usa sobre
+    todo con FAKE_FALLA, para provocar un fallo de guardado y comprobar
+    que la aplicación lo dice en vez de callárselo.
 
     Se trabaja sobre una COPIA: las pruebas escriben (facturas, abonos,
     gastos) y no deben ensuciar el fichero de datos del repositorio ni
@@ -295,6 +299,7 @@ def app_corriendo(base=None, espera=120):
         "STREAMLIT_BROWSER_GATHER_USAGE_STATS": "false",
         "STREAMLIT_GLOBAL_DEVELOPMENT_MODE": "false",
     })
+    entorno.update({k: str(v) for k, v in (entorno_extra or {}).items()})
 
     with open(registro, "w", encoding="utf-8") as salida:
         proceso = subprocess.Popen(

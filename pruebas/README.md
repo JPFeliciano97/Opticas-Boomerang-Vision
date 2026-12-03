@@ -20,6 +20,13 @@ la aplicación). En una máquina justa de memoria o de núcleos conviene
 bajarlo: `--a-la-vez 1`. Y `--callado` imprime el detalle solo de las
 que fallan.
 
+**Y se corren solas.** `.github/workflows/pruebas.yml` lanza las
+unitarias en cada pull request a `main`, así que una regresión se ve
+antes de llegar a producción. Las del navegador no corren en cada PR
+(necesitan Chromium y tardan unos 8 minutos): van en su propio trabajo,
+que se lanza a mano desde la pestaña Actions y una vez por semana. Si
+fallan, suben las capturas de pantalla como artefacto.
+
 Cada prueba es además un programa suelto, útil cuando se está
 arreglando algo concreto:
 
@@ -213,6 +220,22 @@ Dos reglas que valen más que cualquier otra cosa:
    que escríbelo neutro -- el valor medido, `f"stock: {n}"` -- y no como
    mensaje de error. Un `[ok]` seguido de "no se ven los 200.000" se lee
    al revés de lo que pasó.
+
+## Provocar un fallo a propósito
+
+Que la aplicación no se caiga es la mitad; la otra mitad es que **cuando algo
+no se puede guardar, lo diga**. Para probar eso hay que provocar el fallo:
+
+```python
+with app_corriendo(None, entorno_extra={"FAKE_FALLA": "movimientos_inventario:insert"}) as app:
+    ...
+```
+
+El Supabase de mentira revienta esa escritura (la operación es opcional: sin
+ella falla cualquiera de la tabla). `prueba_fallos_visibles.py` lo usa para
+comprobar dos cosas a la vez: que la venta **sí** quedó guardada, y que el
+aviso de lo que **no** se pudo anotar aparece en pantalla y no se lo lleva la
+siguiente recarga.
 
 ## Si una prueba falla
 

@@ -18,6 +18,7 @@ from datetime import datetime, timezone, timedelta, time
 import bcrypt
 import hmac
 import hashlib
+import logging
 
 # =====================================================================
 # 1. CONFIGURACIÓN INICIAL DE PÁGINA Y ESTILOS (MODO CLARO CON ACENTOS SUAVES)
@@ -1033,6 +1034,58 @@ def filtro_busqueda_factura(termino):
     return condiciones
 
 
+# =====================================================================
+# CUANDO ALGO FALLA, QUE SE SEPA
+# =====================================================================
+# Había trece sitios que escribían en la base dentro de un try y, si
+# fallaba, seguían como si nada: ni un aviso en pantalla ni una línea en
+# ningún registro. El peor caso no es que falle -- es que el usuario vea
+# "guardado" y no lo esté. Eso no se descubre nunca mirando la pantalla.
+#
+# Esta función hace dos cosas con un fallo:
+#
+#   1. Lo escribe en el registro del servidor (en Streamlit Cloud se ve
+#      en "Manage app" -> los logs), con la traza completa y quién
+#      estaba usando la aplicación. Es lo único que queda después de
+#      cerrar el navegador.
+#   2. Lo apunta en la sesión para mostrarlo EN PANTALLA y que no se lo
+#      lleve el próximo st.rerun(). Un st.warning suelto antes de un
+#      rerun no se ve nunca (y un toast se desvanece en segundos): para
+#      un fallo eso no sirve.
+_REGISTRO = logging.getLogger("boomerang")
+if not _REGISTRO.handlers:
+    _mano = logging.StreamHandler()
+    _mano.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s boomerang | %(message)s"))
+    _REGISTRO.addHandler(_mano)
+    _REGISTRO.setLevel(logging.INFO)
+
+MAX_FALLOS_EN_PANTALLA = 5
+
+
+def reportar_fallo(que_no_se_pudo, error, aviso=True):
+    """
+    Deja constancia de un fallo en vez de tragárselo.
+
+    `que_no_se_pudo` se le muestra al usuario tal cual, así que se
+    escribe en claro y diciendo qué quedó sin hacer: no "error en
+    update", sino "no se pudo anotar el movimiento de inventario".
+    """
+    quien = (st.session_state.get("user_info") or {}).get("nombre", "sin sesión")
+    _REGISTRO.error("%s | usuario: %s | %s: %s", que_no_se_pudo, quien,
+                    type(error).__name__, error, exc_info=True)
+    if not aviso:
+        return
+    fallos = st.session_state.setdefault("fallos_recientes", [])
+    detalle = f"{type(error).__name__}: {error}"
+    # Sin repetir el mismo fallo cinco veces si la pantalla se recarga.
+    if any(f["que"] == que_no_se_pudo and f["detalle"] == detalle for f in fallos):
+        return
+    fallos.append({"hora": now_co().strftime("%H:%M"),
+                   "que": que_no_se_pudo, "detalle": detalle})
+    del fallos[:-MAX_FALLOS_EN_PANTALLA]
+
+
 def traer_todas_las_filas(tabla, filtros_fn=None, orden_col=None, orden_desc=True, columnas="*"):
     """
     Trae TODAS las filas de una tabla, sin importar el límite de 1000
@@ -1404,7 +1457,7 @@ def filtro_nombre_por_palabras(columna, texto):
     # por el espacio: "PEREZ-GOMEZ" y "PEREZ GOMEZ" son lo mismo para
     # quien busca, y un guion no debe pegar las dos palabras en una.
     palabras = [p for p in re.split(r"[^0-9A-ZÁÉÍÓÚÑÜ]+",
-                                    normalizar_texto_busqueda(texto)) if p]
+                                    normalizar_texto_busqueda(texto)) if p]
     largas = [p for p in palabras if len(p) >= LARGO_MINIMO_PALABRA]
     # Si todo lo escrito son palabras cortas, se usan ésas: más vale
     # buscar por "ANA" que no buscar por nada.
@@ -3088,6 +3141,93 @@ def convert_df_to_excel(df, sheet_name="Reporte"):
     with pd.ExcelWriter(output, engine='openpyxl') as writer: df.to_excel(writer, index=False, sheet_name=sheet_name)
     return output.getvalue()
 
+
+# =====================================================================
+# RESPALDO COMPLETO DE LA BASE
+# =====================================================================
+# Supabase en plan gratuito NO hace copias automáticas: el único
+# respaldo que existe es el que se baje el dueño. Antes este respaldo
+# se llamaba "completo" y llevaba cinco tablas de veintiséis -- se
+# habrían perdido los abonos, los pagos a laboratorios, el cuaderno
+# viejo entero y nueve años de histórico, y encima sin que nadie se
+# enterara, porque el archivo se descargaba igual.
+#
+# La lista va aquí, en un solo sitio, y hay una prueba que comprueba
+# que toda tabla que la aplicación toca está en esta lista. Si algún
+# día se añade una tabla nueva y se olvida aquí, la prueba lo dice.
+TABLAS_RESPALDO = (
+    # (tabla, hoja del Excel, grupo para el informe)
+    ("pacientes",                 "Pacientes",               "Negocio"),
+    ("historias_clinicas",        "HistoriasClinicas",       "Negocio"),
+    ("ventas_facturacion",        "VentasFacturacion",       "Negocio"),
+    ("pagos_saldos",              "PagosSaldos",             "Negocio"),
+    ("gastos_caja",               "GastosCaja",              "Negocio"),
+    ("inventario",                "Inventario",              "Negocio"),
+    ("movimientos_inventario",    "MovimientosInventario",   "Negocio"),
+    ("laboratorios",              "Laboratorios",            "Negocio"),
+    ("facturas_laboratorio",      "FacturasLaboratorio",     "Negocio"),
+    ("pagos_laboratorio",         "PagosLaboratorio",        "Negocio"),
+    ("registro_legado",           "RegistroLegado",          "Negocio"),
+    ("configuracion",             "Configuracion",           "Negocio"),
+    ("auditoria_diaria",          "AuditoriaDiaria",         "Histórico"),
+    ("excepciones_no_procesadas", "ExcepcionesNoProcesadas", "Histórico"),
+    ("historico_ventas",          "HistoricoVentas",         "Histórico"),
+    ("historico_gastos",          "HistoricoGastos",         "Histórico"),
+    ("historico_control_diario",  "HistoricoControlDiario",  "Histórico"),
+    ("historico_monturas",        "HistoricoMonturas",       "Histórico"),
+    ("respaldo_cedulas_registro", "RespCedulasRegistro",     "Migraciones"),
+    ("respaldo_fichas_creadas",   "RespFichasCreadas",       "Migraciones"),
+    ("respaldo_documentos_pacientes", "RespDocumentosPacientes", "Migraciones"),
+    ("respaldo_facturas_prueba",  "RespFacturasPrueba",      "Migraciones"),
+    ("respaldo_fechas_1995",      "RespFechas1995",          "Migraciones"),
+    ("respaldo_gastos_corregidos", "RespGastosCorregidos",   "Migraciones"),
+    ("respaldo_gastos_repetidos", "RespGastosRepetidos",     "Migraciones"),
+    ("respaldo_laboratorios",     "RespLaboratorios",        "Migraciones"),
+    ("respaldo_marcas_lente_contacto", "RespMarcasLenteContacto", "Migraciones"),
+)
+
+# Excel no admite celdas de más de 32.767 caracteres ni caracteres de
+# control; una celda así tumba la generación del archivo entero.
+_CONTROL_EXCEL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _celda_para_excel(v):
+    if v is None or isinstance(v, (int, float, bool)):
+        return v
+    texto = v if isinstance(v, str) else str(v)   # dicts y listas, a texto
+    texto = _CONTROL_EXCEL.sub("", texto)
+    return texto[:32000]
+
+
+def armar_respaldo_completo():
+    """
+    Arma el .xlsx con TODAS las tablas y devuelve (bytes, informe).
+
+    El informe lleva una fila por tabla con cuántas filas salieron, o el
+    error si no se pudo leer. Eso se le muestra al usuario: un respaldo
+    al que le falta una tabla tiene que verse, no descargarse en
+    silencio como si estuviera completo.
+    """
+    informe = []
+    salida = io.BytesIO()
+    with pd.ExcelWriter(salida, engine="openpyxl") as writer:
+        for tabla, hoja, grupo in TABLAS_RESPALDO:
+            try:
+                filas = traer_todas_las_filas(tabla)
+            except Exception as e:
+                informe.append({"grupo": grupo, "tabla": tabla, "hoja": hoja,
+                                "filas": None, "error": f"{type(e).__name__}: {e}"})
+                continue
+            df = pd.DataFrame(filas) if filas else pd.DataFrame()
+            if not df.empty:
+                df = df.map(_celda_para_excel)
+            # Una tabla vacía también lleva su hoja: así se ve que se
+            # miró y que estaba vacía, en vez de dejar la duda.
+            df.to_excel(writer, index=False, sheet_name=hoja)
+            informe.append({"grupo": grupo, "tabla": tabla, "hoja": hoja,
+                            "filas": len(filas), "error": None})
+    return salida.getvalue(), informe
+
 def styled_header(text, icon="", badge_html=""):
     st.markdown(f"""
         <div style="display:flex; align-items:center; justify-content:space-between;
@@ -3920,10 +4060,15 @@ def anotar_movimiento(codigo, delta, resultante, motivo, factura=None):
             "registrado_por": st.session_state.get(
                 "user_info", {}).get("nombre", "Desconocido"),
         }).execute()
-    except Exception:
-        # El stock ya cambió y eso es lo que no puede perderse. Que falle
-        # la anotación no debe deshacer ni frenar una venta.
-        pass
+    except Exception as e:
+        # El stock ya cambió y eso es lo que no puede perderse: que falle
+        # la anotación no debe deshacer ni frenar una venta. Pero sin
+        # anotación el inventario queda con un hueco que nadie puede
+        # explicar después, así que se dice.
+        reportar_fallo(
+            f"No se pudo anotar el movimiento de inventario de {codigo} "
+            f"({motivo}). El stock sí quedó actualizado, pero ese cambio "
+            "no aparecerá en el historial de movimientos", e)
 
 
 def _revertir_movimientos_de(numero_factura, montura_codigo=None):
@@ -4663,6 +4808,25 @@ if "global_toast" in st.session_state:
     st.toast(st.session_state.global_toast, icon=st.session_state.get("global_toast_icon", "✅"))
     del st.session_state.global_toast
     if "global_toast_icon" in st.session_state: del st.session_state.global_toast_icon
+
+# Los fallos que antes se tragaba un `except: pass` se muestran aquí, y
+# se quedan hasta que alguien los lea y pulse "Entendido". A diferencia
+# de un toast, esto sobrevive a los st.rerun(): si un guardado no se
+# hizo, enterarse no puede depender de estar mirando la pantalla en el
+# segundo justo.
+if st.session_state.get("fallos_recientes"):
+    _fallos = st.session_state.fallos_recientes
+    with st.container(border=True):
+        st.error(f"⚠️ {'Algo no se pudo guardar' if len(_fallos) == 1 else f'{len(_fallos)} cosas no se pudieron guardar'}. "
+                 "Lo demás sí quedó guardado.")
+        for _f in _fallos:
+            st.markdown(f"- **{_f['hora']}** — {_f['que']}")
+            st.caption(f"   {_f['detalle']}")
+        st.caption("Si vuelve a pasar, pásame este detalle: queda también "
+                   "en los registros del servidor.")
+        if st.button("Entendido, quitar el aviso", key="btn_limpiar_fallos"):
+            st.session_state.fallos_recientes = []
+            st.rerun()
 
 # =====================================================================
 # 7. BARRA LATERAL (SECCIONADA Y CONDICIONAL)
@@ -5406,8 +5570,18 @@ if modulo == "👨‍⚕️ Consultorio":
                 except Exception:
                     # Reintento sin 'edad', por si la columna no existe
                     # todavía en esta base.
-                    supabase.table("pacientes").upsert(
-                        {k: v for k, v in _ficha_paciente.items() if k != "edad"}).execute()
+                    try:
+                        supabase.table("pacientes").upsert(
+                            {k: v for k, v in _ficha_paciente.items()
+                             if k != "edad"}).execute()
+                    except Exception as e:
+                        # Si tampoco pasa el reintento, antes saltaba una
+                        # traza cruda en medio de la pantalla. La historia
+                        # clínica ya se guardó: lo que falta es la ficha.
+                        reportar_fallo(
+                            "La historia clínica se guardó, pero la ficha del "
+                            f"paciente {doc_up} (nombre, celular, dirección) "
+                            "no se pudo actualizar", e)
 
                 # La ficha de lentes de contacto solo se guarda si se
                 # lleno algo: una historia sin lentes de contacto no tiene
@@ -5424,8 +5598,11 @@ if modulo == "👨‍⚕️ Consultorio":
                 try:
                     supabase.table("historias_clinicas").update({"pendiente_revisar": False}) \
                         .eq("paciente_documento", doc_up).eq("pendiente_revisar", True).execute()
-                except Exception:
-                    pass
+                except Exception as e:
+                    reportar_fallo(
+                        "La historia se guardó, pero no se pudieron cerrar "
+                        "las revisiones pendientes anteriores de este "
+                        "paciente: van a seguir apareciendo como pendientes", e)
 
                 # Si se llegó aquí desde el botón "Revisar" de una pendiente
                 # específica, se cierra ESA fila puntual por fecha original --
@@ -5441,8 +5618,11 @@ if modulo == "👨‍⚕️ Consultorio":
                         else:
                             q_cerrar = q_cerrar.eq("nombre_legado", rp_activa.get("nombre_legado", ""))
                         q_cerrar.eq("fecha", rp_activa["fecha"]).execute()
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        reportar_fallo(
+                            "La historia se guardó, pero la pendiente que "
+                            "estabas revisando no se pudo cerrar: va a "
+                            "volver a aparecer en la lista", e)
                     st.session_state.revisando_pendiente = None
                     st.session_state.expander_pendientes_abierto = False
 
@@ -6924,8 +7104,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                                         "nombre_completo": e_pac_nombre, "celular": e_pac_tel,
                                         **sello_auditoria(),
                                     }).eq("documento", doc_final).execute()
-                                except Exception:
-                                    pass
+                                except Exception as e:
+                                    reportar_fallo(
+                                        "La factura se guardó, pero el nombre "
+                                        "y el celular NO se actualizaron en la "
+                                        f"ficha del paciente {doc_final}: ahí "
+                                        "siguen los datos anteriores", e)
 
                             # La misma fórmula, a la consulta que la originó.
                             # Solo se escriben los campos que de verdad
@@ -8685,8 +8869,16 @@ elif modulo == "🔬 Control de Trabajos":
                                     try:
                                         supabase.table(_tabla).update({_col: _nvo}) \
                                             .eq(_col, _nom).execute()
-                                    except Exception:
-                                        pass
+                                    except Exception as e:
+                                        # Justo lo que la cascada evita: sin
+                                        # esto, el historial queda apuntando
+                                        # a un laboratorio que ya no existe
+                                        # con ese nombre.
+                                        reportar_fallo(
+                                            f"El laboratorio pasó a llamarse "
+                                            f"{_nvo}, pero en {_tabla} siguen "
+                                            f"{_nom}: ese historial va a "
+                                            "aparecer como de otro laboratorio", e)
                                 st.session_state.global_toast = f"{_nom} ahora es {_nvo}."
                                 limpiar_cache_datos()
                                 st.rerun()
@@ -10523,8 +10715,18 @@ elif modulo == "📅 CRM y Fidelización":
                 supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
                 st.success("¡Plantillas guardadas permanentemente en la base de datos!")
-            except Exception:
-                st.success("¡Plantillas actualizadas para esta sesión! (Para persistencia crea la tabla 'configuracion' con columnas clave/valor en Supabase)")
+            except Exception as e:
+                # Antes esto mostraba st.success: un mensaje verde para un
+                # guardado que NO ocurrió. La plantilla se perdía al
+                # cerrar la sesión y el usuario creía que estaba guardada.
+                st.warning(
+                    "⚠️ Las plantillas quedaron cambiadas **solo para esta "
+                    "sesión**: no se pudieron guardar en la base, así que al "
+                    "cerrar se pierden.")
+                reportar_fallo(
+                    "No se pudieron guardar las plantillas de WhatsApp en la "
+                    "base de datos (hay que crear la tabla 'configuracion' "
+                    "con columnas clave/valor)", e, aviso=False)
 
 # ------------------------------------------
 # MÓDULO 7: ANALÍTICA Y GRÁFICO AGRUPADO
@@ -11898,38 +12100,91 @@ elif modulo == "📈 Analítica y Estadísticas":
     # PESTAÑA: RESPALDO
     # =================================================================
     with tab_an_respaldo:
-        st.markdown("### 💾 Respaldo Total de Base de Datos (Master Backup)")
-        st.caption("Descarga un archivo Excel con todas las tablas críticas del sistema para tu respaldo local.")
+        st.markdown("### 💾 Respaldo completo de la base de datos")
+        st.caption("Supabase, en el plan gratuito, **no hace copias "
+                   "automáticas**: el único respaldo que existe es el que "
+                   "descargues aquí. Hazlo cada tanto y guárdalo fuera del "
+                   "computador.")
         st.warning("🔒 Este archivo lleva la historia clínica y los datos personales "
                    "de tus pacientes. Es para tu respaldo, en tu computador. "
                    "**No lo compartas con nadie** -- ni conmigo, ni por correo, ni "
                    "por WhatsApp. Si lo que quieres es que alguien revise las "
                    "cifras, usa la exportación de abajo.")
-        if st.button("📥 Generar Respaldo Completo en Excel", type="primary"):
-            output = io.BytesIO()
-            with pd.ExcelWriter(output, engine='openpyxl') as writer:
-                p_data = traer_todas_las_filas("pacientes")
-                if p_data: pd.DataFrame(p_data).to_excel(writer, index=False, sheet_name="Pacientes")
-            
-                h_data = traer_todas_las_filas("historias_clinicas")
-                if h_data: pd.DataFrame(h_data).to_excel(writer, index=False, sheet_name="HistoriasClinicas")
-            
-                v_data = traer_todas_las_filas("ventas_facturacion")
-                if v_data: pd.DataFrame(v_data).to_excel(writer, index=False, sheet_name="VentasFacturacion")
-            
-                i_data = traer_todas_las_filas("inventario")
-                if i_data: pd.DataFrame(i_data).to_excel(writer, index=False, sheet_name="Inventario")
-            
-                g_data = traer_todas_las_filas("gastos_caja")
-                if g_data: pd.DataFrame(g_data).to_excel(writer, index=False, sheet_name="GastosCaja")
-        
-            excel_bytes = output.getvalue()
+        st.caption(f"Son **{len(TABLAS_RESPALDO)} tablas**, cada una en su hoja: "
+                   "los pacientes y sus historias, las facturas y sus abonos, "
+                   "la caja, el inventario y sus movimientos, los laboratorios "
+                   "y lo que se les paga, el cuaderno viejo entero y el "
+                   "histórico del Excel.")
+
+        if st.button("📥 Generar Respaldo Completo en Excel", type="primary",
+                     key="btn_generar_respaldo"):
+            with st.spinner(f"Leyendo {len(TABLAS_RESPALDO)} tablas..."):
+                try:
+                    datos, informe = armar_respaldo_completo()
+                    st.session_state.respaldo_bytes = datos
+                    st.session_state.respaldo_informe = informe
+                    st.session_state.respaldo_hora = now_co()
+                except Exception as e:
+                    # Si el respaldo no se puede armar, hay que decirlo y
+                    # no dejar a medias el archivo anterior.
+                    st.session_state.pop("respaldo_bytes", None)
+                    st.session_state.pop("respaldo_informe", None)
+                    st.error(f"No se pudo armar el respaldo: {type(e).__name__}: {e}")
+
+        # El archivo se guarda en la sesión: así el botón de descarga no
+        # desaparece al pulsarlo y se puede volver a bajar sin esperar
+        # otra vez la lectura de todas las tablas.
+        if st.session_state.get("respaldo_bytes"):
+            informe = st.session_state.get("respaldo_informe") or []
+            fallaron = [r for r in informe if r["error"]]
+            total_filas = sum(r["filas"] or 0 for r in informe)
+            _bytes = len(st.session_state.respaldo_bytes)
+            peso = (f"{_bytes / (1024 * 1024):.1f} MB" if _bytes >= 1024 * 1024
+                    else f"{_bytes / 1024:.0f} KB")
+            hora = st.session_state.get("respaldo_hora") or now_co()
+
+            if fallaron:
+                st.error(
+                    f"⚠️ El respaldo salió INCOMPLETO: {len(fallaron)} de "
+                    f"{len(informe)} tablas no se pudieron leer. Lo que falta "
+                    "no está en el archivo:\n\n"
+                    + "\n".join(f"- **{r['tabla']}**: {r['error']}" for r in fallaron))
+            else:
+                st.success(
+                    f"Respaldo listo: **{len(informe)} tablas**, "
+                    f"**{total_filas:,}** filas, {peso} "
+                    f"(generado a las {hora.strftime('%H:%M')})".replace(",", "."))
+
             st.download_button(
-                label="📥 Descargar Master Backup (.xlsx)",
-                data=excel_bytes,
-                file_name=f"MasterBackup_BoomerangVision_{now_co().strftime('%d-%m-%Y')}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            )
+                label="📥 Descargar Respaldo Completo (.xlsx)",
+                data=st.session_state.respaldo_bytes,
+                file_name=f"RespaldoCompleto_BoomerangVision_"
+                          f"{hora.strftime('%Y-%m-%d_%H%M')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary", key="btn_bajar_respaldo")
+
+            st.caption("Guárdalo FUERA del computador (una memoria USB, un "
+                       "disco externo, tu correo personal). Un respaldo que "
+                       "vive en el mismo equipo que todo lo demás no es un "
+                       "respaldo.")
+
+            with st.expander(f"Ver qué lleva el archivo ({total_filas:,} filas)"
+                             .replace(",", ".")):
+                for grupo in ("Negocio", "Histórico", "Migraciones"):
+                    delgrupo = [r for r in informe if r["grupo"] == grupo]
+                    if not delgrupo:
+                        continue
+                    st.markdown(f"**{grupo}** — "
+                                f"{sum(r['filas'] or 0 for r in delgrupo):,} filas"
+                                .replace(",", "."))
+                    st.dataframe(
+                        pd.DataFrame([{
+                            "Tabla": r["tabla"],
+                            "Hoja del Excel": r["hoja"],
+                            "Filas": "no se pudo leer" if r["error"]
+                                     else f"{r['filas']:,}".replace(",", "."),
+                        } for r in delgrupo]),
+                        hide_index=True, use_container_width=True)
 
 
         st.divider()

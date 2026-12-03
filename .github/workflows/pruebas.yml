@@ -1,0 +1,82 @@
+# Corre las pruebas solo, sin que nadie se acuerde.
+#
+# Las pruebas vivían fuera del repositorio y dependían de que alguien
+# las lanzara a mano. Esto cierra el círculo: en cada pull request a
+# main se corren las unitarias (unos 15 segundos) y, si algo se rompe,
+# el PR lo dice antes de que llegue a producción.
+#
+# Las del navegador NO corren aquí en cada PR a propósito: necesitan
+# Chromium y tardan unos 8 minutos, y los minutos de Actions en un
+# repositorio privado son limitados. Van en su propio trabajo, que se
+# lanza a mano cuando hace falta ("Run workflow" en la pestaña Actions)
+# y una vez por semana por si acaso.
+name: Pruebas
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Lunes a las 9:12 UTC (4:12 de la mañana en Colombia).
+    - cron: "12 9 * * 1"
+  workflow_dispatch:
+
+jobs:
+  unitarias:
+    name: Unitarias (rápidas)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      # Instalar el requirements.txt de verdad también comprueba que las
+      # versiones fijas se pueden instalar: si alguien sube una versión
+      # que no existe o no es compatible, se ve aquí y no en el
+      # despliegue.
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Correr las pruebas unitarias
+        run: python3 pruebas/ejecutar.py --unitarias
+
+  navegador:
+    name: Navegador (completas)
+    # Solo a mano o en el repaso semanal: tardan unos 8 minutos.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt -r pruebas/requirements.txt
+
+      - name: Instalar Chromium
+        run: python3 -m playwright install --with-deps chromium
+
+      - name: Leer los PDF de las facturas
+        run: sudo apt-get install -y --no-install-recommends poppler-utils
+
+      - name: Correr todas las pruebas
+        run: python3 pruebas/ejecutar.py --a-la-vez 2 --callado
+
+      # Si algo falla, las capturas de pantalla explican el fallo mucho
+      # mejor que el texto.
+      - name: Guardar las capturas
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capturas-de-las-pruebas
+          path: /tmp/pruebas-bv/
+          if-no-files-found: ignore
+          retention-days: 7
