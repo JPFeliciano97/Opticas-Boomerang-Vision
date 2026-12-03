@@ -434,6 +434,20 @@ eran de dar por supuesto algo de los datos. Esto está medido sobre la base real
   elegante, pero es el único dato que los distingue.
 - **Hay cuatro tablas `historico_*` con 23.714 filas que la app no lee nunca.**
   Antes de "arreglar" algo que falta, comprueba si el dato está ahí.
+- **El nombre de la FICHA manda sobre el de la historia en todas las pantallas.**
+  De ahí que crear una ficha con el nombre equivocado sea PEOR que no crearla:
+  empieza a tapar el nombre correcto del paciente. Por eso las migraciones de
+  fichas dejan fuera, a propósito, todo documento con dudas.
+- **Las fichas se crearon en dos fases y queda una cola de revisión.** La
+  `pacientes` tenía 168 fichas contra 2.854 documentos con historia; la fase 23
+  creó 2.573 y la fase 24 otras 85, hasta **2.826**. Siguen sin ficha 81
+  documentos: **76 con varios nombres que decide una persona** y 5 cuyo "nombre"
+  no es un nombre. Esos 76 viven en la tabla `revision_nombres_duplicados`
+  (`decision`: `misma_persona` / `personas_distintas` / `por_decidir`) y se
+  resuelven en **CRM → 🔍 Nombres por revisar**, que al marcar "misma persona"
+  crea la ficha con el nombre elegido y lo apunta en `respaldo_fichas_creadas`.
+  Lo que el script `tools/clasificar_nombres_duplicados.py` pudo decidir solo
+  (un apellido que falta, una letra de más) ya está hecho.
 
 ## La factura no es HTML: es un PDF dentro de un componente
 
@@ -458,16 +472,16 @@ Esto cambió y hay código (y había pruebas) mirando el diseño viejo:
 ## Las pruebas: existen, están en el repositorio y hay que correrlas
 
 ```bash
-python3 pruebas/ejecutar.py --unitarias   # 11 pruebas, ~15 segundos
-python3 pruebas/ejecutar.py              # las 33, con navegador (~8 min)
+python3 pruebas/ejecutar.py --unitarias   # 13 pruebas, ~15 segundos
+python3 pruebas/ejecutar.py              # las 38, con navegador (~4 min con --a-la-vez 4)
 python3 pruebas/ejecutar.py -k factura   # solo las que hablen de facturas
 ```
 
-- Las 22 del navegador levantan `app.py` de verdad en un Chrome de verdad contra
+- Las 25 del navegador levantan `app.py` de verdad en un Chrome de verdad contra
   un Supabase de mentira (`pruebas/arnes/fakesupabase.py`, guarda en un JSON),
   cada una sobre su propia **copia** de una base de demo y en un puerto libre.
   **Nunca tocan la base real.**
-- Las 11 unitarias no arrancan la interfaz: sacan de `app.py` solo las funciones
+- Las 13 unitarias no arrancan la interfaz: sacan de `app.py` solo las funciones
   que necesitan con `comun.funciones_de_app`. Si una función que una prueba pide
   ya no existe (se renombró, o se movió dentro de otra función), la prueba
   **falla** en vez de seguir con la mitad.
@@ -569,9 +583,33 @@ Van en `migraciones/faseNN_descripcion.sql`, numeradas, y cada una lleva:
 La base de producción tiene datos clínicos reales: primero se mira, después se
 escribe, y nada destructivo sin confirmación explícita del usuario.
 
+Y dos reglas que salieron de equivocarse de verdad en la fase 24:
+
+- **Se aplica EL FICHERO, nunca lo que uno recuerda del fichero.** Teclear el SQL
+  a mano dentro de la llamada de migración, "con una corrección de última hora",
+  creó 16 fichas que no estaban en el fichero y dejó sin crear 15 que sí. Se
+  detectó comparando la base contra el fichero, y hubo que deshacerlo entero.
+  Lee el fichero y aplícalo tal cual; si hay que corregir algo, se corrige en el
+  fichero y se vuelve a leer.
+- **Ni un nombre ni una cédula de paciente dentro del fichero `.sql`.** Si la
+  migración necesita una lista de personas, la lista vive en una tabla de la
+  base (como `revision_nombres_duplicados`) y el fichero solo lleva el SQL que
+  la usa; si hace falta un criterio que el SQL no sabe expresar, va en un script
+  de `tools/` que lee la base. Después de aplicarla, comprueba que ninguna fila
+  creada tiene un dato que no estuviera ya en la base:
+
+```sql
+-- tiene que dar 0
+select count(*) from pacientes p
+ where p.modificado_por = 'Migración fase NN'
+   and not exists (select 1 from historias_clinicas h
+                    where h.paciente_documento = p.documento
+                      and upper(trim(h.nombre_legado)) = upper(trim(p.nombre_completo)));
+```
+
 ## `app.py` es 100 % CRLF
 
-El archivo tiene 12.056 saltos de línea y los 12.056 son CRLF. Si editas con un
+El archivo tiene unas 11.400 líneas y **todos** sus saltos de línea son CRLF, sin una sola excepción. Si editas con un
 script (sed, python, un reemplazo masivo), **vuelve a normalizar y comprueba que
 quedan 0 LF sueltos** antes de dar el cambio por bueno:
 
