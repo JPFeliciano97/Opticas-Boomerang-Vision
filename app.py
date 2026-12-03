@@ -2515,6 +2515,23 @@ ALIAS_LAB = [
 
 def normalizar_lab(x):
     """Nombre canónico de un laboratorio a partir de como se escribió."""
+    # El NaN de pandas es VERDADERO para Python, así que `x or ""` lo
+    # deja pasar y str() lo convierte en el texto "nan". Resultado: en
+    # la gráfica "A qué laboratorios les mandas trabajo" aparecía un
+    # laboratorio llamado NAN, y era el más grande de todos -- eran los
+    # trabajos sin laboratorio asignado, disfrazados de proveedor.
+    # Peor que un hueco en la gráfica: un dato falso con nombre propio.
+    #
+    # pd.isna cubre los tres vacíos que llegan de una tabla: None, el
+    # NaN de numpy y el NA de pandas. El try está porque pd.isna sobre
+    # una lista devuelve un array y el if reventaría; aquí siempre llega
+    # un valor suelto, pero la función la llaman siete sitios y no se
+    # va a caer la pantalla por un tipo inesperado.
+    try:
+        if x is None or pd.isna(x):
+            x = ""
+    except (TypeError, ValueError):
+        pass
     t = unicodedata.normalize("NFKD", str(x or ""))
     t = "".join(c for c in t if not unicodedata.combining(c))
     t = re.sub(r"[^A-Z0-9]+", " ", t.upper()).strip()
@@ -8771,8 +8788,23 @@ elif modulo == "🔬 Control de Trabajos":
         # Trabajos que llevan demasiado tiempo abiertos. Casi siempre es
         # que ya se entregaron y nadie cambió el estado; el aviso está
         # para que no se acumulen otra vez sin que nadie los mire.
+        #
+        # Solo cuentan los registrados EN la aplicación. Los que vienen
+        # de la migración entraron con el estado que tuvieran el día del
+        # volcado y nadie los va a cerrar uno por uno: contándolos, el
+        # aviso decía 98 trabajos y el más antiguo llevaba 2.789 días --
+        # siete años y medio. Un número así no es una alerta, es ruido:
+        # nadie va a ir a buscar un trabajo de 2019, y mezclarlos tapaba
+        # los que de verdad hay que mirar.
+        def _es_migrado(t):
+            return str((t or {}).get("origen") or "").upper() == "LEGADO"
+
         _estancados = [t for t in trabajos_todos
-                       if (dias_abierto(t) or 0) > DIAS_TRABAJO_ESTANCADO]
+                       if (dias_abierto(t) or 0) > DIAS_TRABAJO_ESTANCADO
+                       and not _es_migrado(t)]
+        _estancados_migrados = [t for t in trabajos_todos
+                                if (dias_abierto(t) or 0) > DIAS_TRABAJO_ESTANCADO
+                                and _es_migrado(t)]
         if _estancados:
             _mas_viejo = max(dias_abierto(t) or 0 for t in _estancados)
             st.warning(
@@ -8782,6 +8814,13 @@ elif modulo == "🔬 Control de Trabajos":
                 f"entregaron y quedó el estado sin cambiar. Van marcados abajo "
                 f"con ⏳."
             )
+        if _estancados_migrados:
+            # No se esconden, se dicen aparte: el dato existe y alguien
+            # puede querer mirarlo, pero no es una tarea pendiente.
+            st.caption(
+                f"No se cuentan aquí {len(_estancados_migrados)} trabajo(s) "
+                f"que vienen del registro antiguo y quedaron sin cerrar en la "
+                f"migración. Siguen en la lista, pero no son algo por hacer.")
 
         if trabajos_todos:
             st.caption(f"**{total_trab}** trabajo(s) · Página **{pag_trab}** de **{total_pags_trab}**")
@@ -8817,7 +8856,10 @@ elif modulo == "🔬 Control de Trabajos":
                     # en HTML plano se renderiza siempre.
                     _dias_ab = dias_abierto(t)
                     _sello_viejo = ""
-                    if (_dias_ab or 0) > DIAS_TRABAJO_ESTANCADO:
+                    # El sello sigue al recuento: si el migrado no cuenta
+                    # arriba, tampoco se marca abajo. Marcarlo sin contarlo
+                    # haría ver 98 sellos bajo un aviso que dice 21.
+                    if (_dias_ab or 0) > DIAS_TRABAJO_ESTANCADO and not _es_migrado(t):
                         _sello_viejo = (
                             f'<span style="background-color:#fff3e0; color:#e65100;'
                             f' padding:4px 12px; border-radius:20px; font-weight:700;'
@@ -9164,10 +9206,44 @@ elif modulo == "🧾 Pagos a Laboratorios":
 
                 st.divider()
                 st.markdown("#### Facturas por pagar")
-                st.caption("De la más antigua a la más reciente: primero lo que "
-                           "lleva más tiempo esperando.")
 
-                for f in sorted(_pendientes, key=lambda x: str(x.get("fecha_factura") or "")):
+                # Un botón por laboratorio al que se le debe algo. La
+                # gráfica de arriba dice a quién le debes más; esto deja
+                # ver SOLO sus facturas, que es lo que hace falta cuando
+                # ese laboratorio llama a cobrar. Cada botón trae su
+                # saldo, para no tener que ir a buscarlo a la gráfica.
+                #
+                # Van ordenados por lo que se les debe, de mayor a menor:
+                # el mismo orden de las barras de arriba, para que las dos
+                # cosas se lean juntas.
+                _labs_pend = sorted(_por_lab.items(), key=lambda kv: -kv[1])
+                _OPC_TODOS = "Todos"
+                _etq_lab = {f"{_l} · ${format_currency_co(_s)}": _l
+                            for _l, _s in _labs_pend}
+                _elegido = st.pills(
+                    "Ver solo un laboratorio",
+                    [_OPC_TODOS] + list(_etq_lab.keys()),
+                    default=_OPC_TODOS, key="pend_lab_filtro")
+                # st.pills se APAGA al volver a pulsar la opción marcada y
+                # devuelve None. Aquí eso no es un problema que avisar
+                # sino el gesto natural de "quitar el filtro": sin ninguno
+                # puesto, se ven todas.
+                _lab_sel = _etq_lab.get(_elegido) if _elegido else None
+
+                _lista_pend = [f for f in _pendientes
+                               if _lab_sel is None
+                               or str(f.get("laboratorio") or "").strip().upper() == _lab_sel]
+
+                if _lab_sel:
+                    _suma_sel = sum(_saldo_de(f) for f in _lista_pend)
+                    st.caption(f"**{len(_lista_pend)}** factura(s) de **{_lab_sel}** · "
+                               f"debes **${format_currency_co(_suma_sel)}**. "
+                               f"De la más antigua a la más reciente.")
+                else:
+                    st.caption("De la más antigua a la más reciente: primero lo que "
+                               "lleva más tiempo esperando.")
+
+                for f in sorted(_lista_pend, key=lambda x: str(x.get("fecha_factura") or "")):
                     _id = f.get("id_factura_lab")
                     _saldo = _saldo_de(f)
                     _ab = _abonado_por.get(_id, 0)

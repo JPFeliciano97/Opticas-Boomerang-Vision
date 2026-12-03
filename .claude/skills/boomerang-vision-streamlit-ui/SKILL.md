@@ -252,9 +252,25 @@ por encima, que además es lo que hace falta en tablet.
    seleccionado, si un panel debe estar abierto, si hay una edición en curso),
    usa una key de session_state explícita y verifica CADA punto del código que
    la lea o escriba antes de dar el cambio por terminado (regla 5).
-4. **Después de implementar, valida sintaxis** con `python3 -m py_compile` como
-   mínimo. Si vas a levantar un entorno de pruebas con `AppTest`, recuerda la
-   limitación de `st.dialog()` (regla 7) para no perseguir un falso bug.
+4. **Después de implementar, corre las pruebas del repositorio.** Existen y
+   están en `pruebas/`:
+
+   ```bash
+   python3 pruebas/ejecutar.py --unitarias   # ~15 segundos, siempre
+   python3 pruebas/ejecutar.py              # todo, incluido el navegador
+   ```
+
+   Las unitarias son tan rápidas que no hay excusa para no correrlas tras
+   cualquier cambio. Las del navegador levantan `app.py` de verdad en un
+   Chrome de verdad contra un Supabase de mentira (`pruebas/arnes/`), así
+   que nunca tocan la base real. `python3 -m py_compile` es el mínimo
+   absoluto, no un sustituto. Detalle de qué cubre cada una y cómo añadir
+   una nueva: `pruebas/README.md`.
+
+   Un resultado `NO SE PUDO` **no es un aprobado**: significa que la prueba
+   no llegó a ejecutarse. Si vas a levantar un entorno con `AppTest` en vez
+   de con el arnés, recuerda la limitación de `st.dialog()` (regla 7) para
+   no perseguir un falso bug.
 5. **No repitas un intento de CSS/layout que ya falló.** Si ya se intentó algo
    parecido antes en este proyecto (ver reglas 3-4), no lo reintentes con una
    variación menor esperando un resultado distinto -- cambia de enfoque o
