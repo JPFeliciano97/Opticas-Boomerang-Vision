@@ -2616,6 +2616,8 @@ TABLAS_RESPALDO = (
     ("historico_gastos",          "HistoricoGastos",         "Histórico"),
     ("historico_control_diario",  "HistoricoControlDiario",  "Histórico"),
     ("historico_monturas",        "HistoricoMonturas",       "Histórico"),
+    ("importado_excel_historias", "ImportadoExcelHistorias", "Migraciones"),
+    ("respaldo_fase26_rellenados", "RespFase26Rellenados",  "Migraciones"),
     ("respaldo_cedulas_registro", "RespCedulasRegistro",     "Migraciones"),
     ("respaldo_fichas_creadas",   "RespFichasCreadas",       "Migraciones"),
     ("respaldo_documentos_pacientes", "RespDocumentosPacientes", "Migraciones"),

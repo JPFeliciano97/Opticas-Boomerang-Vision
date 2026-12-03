@@ -347,6 +347,8 @@ A futuro esto debería vivir en la base (un rol por usuario), no en el código.
   reemplazó ~250 líneas de `!important` y hace que Streamlit genere los estilos
   correctos para todos los widgets. Antes de escribir CSS para un color, un
   fondo o una tipografía, mira si es una opción del tema.
+- **Al dueño se le habla de TÚ**, no de usted -- él lo pidió así. Vale tanto
+  para la conversación como para los textos de la aplicación.
 - **Idioma**: todo en español (Colombia), incluyendo mensajes de error,
   `st.warning`/`st.error`/`st.success`, labels de campos y nombres de columnas
   mostradas al usuario.
@@ -441,6 +443,18 @@ eran de dar por supuesto algo de los datos. Esto está medido sobre la base real
   cuánta gente hay en cada uno. Si añades un tramo, que no deje huecos ni se
   pise con otro: `pruebas/unitarias/prueba_hace_cuanto.py` lo comprueba día a
   día hasta los 16 años.
+- **La ocupación y la dirección salieron del Excel, no del sistema.** La hoja
+  HISTORIAS CLINICAS las traía y la base las tenía casi vacías (94 fichas con
+  ocupación, 116 con dirección). La fase 26 las subió: **2.301 y 1.666**. La
+  tabla `importado_excel_historias` guarda las dos versiones, la del Excel tal
+  cual y la limpia, y `tools/importar_excel_historias.py` rehace el proceso.
+- **Al limpiar texto escrito a mano, lo que importa es lo que NO se corrige.**
+  Un corrector por parecido convierte "SOLDADO PROFESIONAL" (grado militar) en
+  "SOLDADOR", "EST. PSICOLOGIA" en "PSICOLOGA", y CONTADOR en CONTADORA, que
+  es cambiarle el género a la persona. La regla que lo evita: **solo se
+  corrige una palabra si el cambio es INTERIOR** (las dos últimas letras
+  coinciden). Las erratas de dedo caen en medio; las diferencias de
+  terminación son otra palabra. Está en `prueba_limpiar_ocupacion.py`.
 - **La fecha de un gasto migrado no tiene hora.** Los que vienen del volcado
   tienen `00:00:00`, y de ahí sale la heurística `_registrado_en_sistema`. No es
   elegante, pero es el único dato que los distingue.
@@ -486,8 +500,8 @@ Esto cambió y hay código (y había pruebas) mirando el diseño viejo:
 ## Las pruebas: existen, están en el repositorio y hay que correrlas
 
 ```bash
-python3 pruebas/ejecutar.py --unitarias   # 14 pruebas, ~15 segundos
-python3 pruebas/ejecutar.py              # las 40, con navegador (~4 min con --a-la-vez 5)
+python3 pruebas/ejecutar.py --unitarias   # 15 pruebas, ~15 segundos
+python3 pruebas/ejecutar.py              # las 41, con navegador (~4 min con --a-la-vez 5)
 python3 pruebas/ejecutar.py -k factura   # solo las que hablen de facturas
 ```
 
@@ -495,7 +509,7 @@ python3 pruebas/ejecutar.py -k factura   # solo las que hablen de facturas
   un Supabase de mentira (`pruebas/arnes/fakesupabase.py`, guarda en un JSON),
   cada una sobre su propia **copia** de una base de demo y en un puerto libre.
   **Nunca tocan la base real.**
-- Las 14 unitarias no arrancan la interfaz: sacan de `app.py` solo las funciones
+- Las 15 unitarias no arrancan la interfaz: sacan de `app.py` solo las funciones
   que necesitan con `comun.funciones_de_app`. Si una función que una prueba pide
   ya no existe (se renombró, o se movió dentro de otra función), la prueba
   **falla** en vez de seguir con la mitad.
