@@ -452,9 +452,11 @@ eran de dar por supuesto algo de los datos. Esto está medido sobre la base real
   fichas dejan fuera, a propósito, todo documento con dudas.
 - **Las fichas se crearon en dos fases y queda una cola de revisión.** La
   `pacientes` tenía 168 fichas contra 2.854 documentos con historia; la fase 23
-  creó 2.573 y la fase 24 otras 85, hasta **2.826**. Siguen sin ficha 81
-  documentos: **76 con varios nombres que decide una persona** y 5 cuyo "nombre"
-  no es un nombre. Esos 76 viven en la tabla `revision_nombres_duplicados`
+  creó 2.573, la fase 24 otras 85 y la fase 25 las 3 últimas, hasta **2.829**.
+  Siguen sin ficha 78 documentos: **76 con varios nombres que decide una
+  persona**, uno cuyo nombre es una fecha y otro que es solo un nombre de pila.
+  A esos dos no se les crea ficha a propósito: una ficha con un nombre que no
+  distingue a nadie tapa el de la historia sin aportar nada. Esos 76 viven en la tabla `revision_nombres_duplicados`
   (`decision`: `misma_persona` / `personas_distintas` / `por_decidir`) y se
   resuelven en **CRM → 🔍 Nombres por revisar**, que al marcar "misma persona"
   crea la ficha con el nombre elegido y lo apunta en `respaldo_fichas_creadas`.
