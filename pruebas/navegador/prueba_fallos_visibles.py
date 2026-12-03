@@ -169,6 +169,116 @@ async def caso_inventario(url):
         await nav.close()
 
 
+# =====================================================================
+# 3. El gasto enlazado a un abono de laboratorio
+# =====================================================================
+# Este es el que toca dinero. Al corregir un abono a un laboratorio, el
+# gasto de caja que nació con ese abono se mueve con él. Si ese segundo
+# guardado falla, el abono queda corregido y el gasto con el importe
+# viejo: la caja deja de cuadrar.
+#
+# Y lo peor no era el fallo: la función devolvía False tanto cuando no
+# había gasto enlazado como cuando el guardado reventaba, así que la
+# pantalla decía "Ojo: no tenía gasto enlazado que ajustar" -- una
+# frase falsa que daba el problema por resuelto.
+async def caso_gasto_del_abono(url):
+    async with async_playwright() as p:
+        nav, pg, errores = await entrar_app(p, url)
+        await pg.get_by_role(
+            "button", name=re.compile("Pagos a Laboratorios")).first.click()
+        await pg.wait_for_timeout(7000)
+        await pg.get_by_role("tab", name=re.compile("Corregir")).first.click()
+        await pg.wait_for_timeout(5000)
+
+        await pg.get_by_role("radio", name=re.compile("Un abono")).first.click(force=True)
+        await pg.wait_for_timeout(5000)
+        # Sin los anulados: el primero de la lista sería uno anulado, que
+        # no deja corregir el monto.
+        casilla = pg.get_by_role("checkbox", name=re.compile("Ver anulados"))
+        if await casilla.count():
+            await casilla.first.click(force=True)
+            await pg.wait_for_timeout(4000)
+
+        sel = pg.get_by_label("¿Qué abono?", exact=True).locator("visible=true").first
+        await sel.click()
+        await pg.wait_for_timeout(1200)
+        await pg.get_by_role("option").first.click()
+        await pg.wait_for_timeout(5000)
+        for _ in range(8):
+            if not await pg.get_by_role("option").count():
+                break
+            await pg.keyboard.press("Escape")
+            await pg.wait_for_timeout(400)
+
+        antes = datos_actuales()
+        pagos_antes = {x["id_pago"]: x for x in antes.get("pagos_laboratorio", [])}
+        gastos_antes = {x["id_gasto"]: x for x in antes.get("gastos_caja", [])}
+
+        puesto = await escribir(pg, "Monto corregido ($)", "77000")
+        ok("se pudo escribir el monto nuevo del abono", puesto,
+           "" if puesto else "no se encontró el campo: la navegación cambió")
+
+        boton = pg.get_by_role("button", name=re.compile("Guardar la corrección"))
+        ok("está el botón de guardar", await boton.count() > 0)
+        recien = ""
+        if await boton.count():
+            await boton.first.click()
+            # El aviso de la barra se desvanece a los pocos segundos, asi
+            # que hay que mirarlo RECIEN pasado el guardado. El panel de
+            # fallos, que si se queda, se mira despues.
+            await pg.wait_for_timeout(6000)
+            recien = await pg.inner_text("body")
+            await pg.wait_for_timeout(6000)
+
+        cuerpo = await pg.inner_text("body") + "\n" + recien
+        despues = datos_actuales()
+        pagos = {x["id_pago"]: x for x in despues.get("pagos_laboratorio", [])}
+        gastos = {x["id_gasto"]: x for x in despues.get("gastos_caja", [])}
+
+        # 1. Lo que sí se podía guardar, se guardó.
+        corregido = [i for i, pg_ in pagos.items()
+                     if pg_.get("monto") == 77000
+                     and pagos_antes.get(i, {}).get("monto") != 77000]
+        ok("el abono sí quedó corregido", bool(corregido),
+           "" if corregido else
+           f"ningún abono quedó en 77000; montos: "
+           f"{sorted({x.get('monto') for x in pagos.values()})}")
+
+        # 2. El gasto NO se movió -- que es justo lo que hay que avisar.
+        if corregido:
+            gid = pagos[corregido[0]].get("id_gasto")
+            if gid and gid in gastos:
+                ok("y el gasto enlazado se quedó como estaba (el fallo provocado)",
+                   gastos[gid].get("monto") == gastos_antes.get(gid, {}).get("monto"),
+                   f"{gastos_antes.get(gid, {}).get('monto')} -> {gastos[gid].get('monto')}")
+
+        # 3. Y la pantalla lo dice, sin mentir.
+        print("   lo que dice la pantalla:",
+              " | ".join(l.strip() for l in cuerpo.split("\n")
+                         if "gasto" in l.lower())[:220])
+        # El aviso tiene que estar en el panel que SE QUEDA, no solo en
+        # la barra que se desvanece: esto es dinero que deja de cuadrar
+        # y nadie tiene por qué estar mirando la pantalla en ese
+        # segundo.
+        ok("el aviso de que el gasto NO se ajustó se queda en pantalla",
+           "NO se pudo ajustar" in cuerpo,
+           "el abono cambió y el gasto no: eso tiene que decirse, y "
+           "quedarse dicho")
+        ok("y dice que el abono sí quedó guardado",
+           "abono SÍ quedó" in cuerpo or "abono sí quedó" in cuerpo)
+        ok("y NO dice la mentira de que no había gasto enlazado",
+           "no tenía gasto enlazado que ajustar" not in cuerpo,
+           "ese era el mensaje que tapaba el fallo")
+        ok("dice qué hacer para cuadrar la caja",
+           "Cuadre de Caja" in cuerpo)
+        ok("y el fallo queda en el panel de avisos",
+           "no se pudieron guardar" in cuerpo or "no se pudo guardar" in cuerpo)
+
+        ok("sin errores de javascript", not errores, str(errores[:2]))
+        await pg.screenshot(path=str(S / "fallo_gasto_abono.png"), full_page=True)
+        await nav.close()
+
+
 print("== 1. Guardar las plantillas de WhatsApp falla ==")
 with app_corriendo(None, entorno_extra={"FAKE_FALLA": "configuracion:upsert"}) as app:
     asyncio.run(caso_plantillas(app.url))
@@ -177,5 +287,10 @@ print("\n== 2. Anotar el movimiento de inventario falla ==")
 with app_corriendo(None,
                    entorno_extra={"FAKE_FALLA": "movimientos_inventario:insert"}) as app:
     asyncio.run(caso_inventario(app.url))
+
+print("\n== 3. Mover el gasto enlazado a un abono de laboratorio falla ==")
+with app_corriendo("db_lab.json",
+                   entorno_extra={"FAKE_FALLA": "gastos_caja:update"}) as app:
+    asyncio.run(caso_gasto_del_abono(app.url))
 
 terminar()
