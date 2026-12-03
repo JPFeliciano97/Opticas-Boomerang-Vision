@@ -50,6 +50,8 @@ from nucleo.graduaciones import (_rx_a_numeros,
                                  tiene_formula)
 from nucleo.formato import (ENTREGA_PENDIENTE,
                             ESTADO_LAB_ENTREGADO,
+                            FECHA_DEL_VOLCADO,
+                            TRAMOS_CONTROL,
                             TZ_CO,
                             clean_numeric_string,
                             dias_abierto,
@@ -60,7 +62,9 @@ from nucleo.formato import (ENTREGA_PENDIENTE,
                             formatear_campo_money,
                             formatear_entrega,
                             formatear_numero_factura_display,
+                            hace_cuanto,
                             hora_co,
+                            tramo_contiene,
                             now_co,
                             orden_por_entrega,
                             parse_money_co,
@@ -9430,9 +9434,15 @@ elif modulo == "📅 CRM y Fidelización":
                     "celular_legado": h.get("celular_legado"),
                 }
 
-        pacientes_para_llamar = []
+        # TODOS los que ya pasaron el año, no solo los de 330 a 400 días.
+        # Con el tope de 400 días, quien llevaba más tiempo sin volver no
+        # salía en ninguna lista -- justo el que más falta hace contactar.
+        # Son 27 personas en el tramo de siempre contra 2.315 fuera de él,
+        # así que no caben en una sola lista: se eligen por tramo.
+        candidatos_control = []
         for doc, info in ultima_visita.items():
-            if not (330 <= (hoy.date() - info["fecha"]).days <= 400):
+            dias_sin_venir = (hoy.date() - info["fecha"]).days
+            if dias_sin_venir < TRAMOS_CONTROL[0][1]:
                 continue
             p_activo = pacientes_idx.get(doc)
             # Se prioriza el dato del paciente activo (más probable que esté
@@ -9442,12 +9452,31 @@ elif modulo == "📅 CRM y Fidelización":
             celular = (p_activo or {}).get("celular") or info.get("celular_legado") or ""
             if not nombre:
                 continue
-            pacientes_para_llamar.append({
+            candidatos_control.append({
                 "Documento": doc, "Nombre": nombre, "Celular": celular,
+                "Dias": dias_sin_venir,
                 "Ultima_Consulta": info["fecha"].strftime("%d/%m/%Y"),
+                # 537 pacientes tienen como fecha más reciente la del
+                # volcado del cuaderno: eso no es una visita, es "no se
+                # sabe". Enseñarla como última visita sería mentir.
+                "FechaDesconocida": info["fecha"].isoformat() == FECHA_DEL_VOLCADO,
                 "Activo": p_activo is not None,
             })
-        pacientes_para_llamar.sort(key=lambda x: x["Ultima_Consulta"])
+        # Primero el que MENOS lleva sin venir: es el más fácil de
+        # recuperar. Antes se ordenaba por el texto "dd/mm/aaaa", o sea
+        # por el día del mes, que no es ningún orden.
+        candidatos_control.sort(key=lambda x: x["Dias"])
+
+        etiquetas_tramo = [
+            f"{etiqueta}  ·  {sum(1 for c in candidatos_control if tramo_contiene(c['Dias'], desde, hasta))}"
+            for etiqueta, desde, hasta in TRAMOS_CONTROL
+        ]
+        tramo_elegido = st.selectbox("¿A quién quieres contactar?",
+                                     etiquetas_tramo, index=0,
+                                     key="crm_tramo_control")
+        _etq, desde_sel, hasta_sel = TRAMOS_CONTROL[etiquetas_tramo.index(tramo_elegido)]
+        pacientes_para_llamar = [c for c in candidatos_control
+                                 if tramo_contiene(c["Dias"], desde_sel, hasta_sel)]
 
         # Historial de compras por documento -- se trae UNA sola vez para
         # todos los pacientes de la lista (evita una consulta por tarjeta).
@@ -9482,12 +9511,26 @@ elif modulo == "📅 CRM y Fidelización":
 
             for item in pagina_anual_actual:
                 nombre_corto = item['Nombre'].split()[0]
-                msg_final = st.session_state.tpl_anual.replace("[NOMBRE]", nombre_corto)
+                # [TIEMPO] es opcional en la plantilla: sirve para no
+                # decirle "ha pasado un año" a quien lleva seis sin
+                # aparecer. Si la fecha es la del volcado no se sabe
+                # cuánto hace, y se dice de forma vaga a propósito.
+                cuanto_hace = ("bastante tiempo" if item["FechaDesconocida"]
+                               else hace_cuanto(item["Dias"]).replace("hace ", ""))
+                msg_final = (st.session_state.tpl_anual
+                             .replace("[NOMBRE]", nombre_corto)
+                             .replace("[TIEMPO]", cuanto_hace))
                 compras = compras_por_doc.get(item["Documento"])
                 with st.container(border=True):
                     c1, c2, c3 = st.columns([3, 2, 2])
                     etiqueta_legado = "" if item["Activo"] else "  ·  📜 solo en histórico"
-                    c1.markdown(f"**👤 {str(item['Nombre']).upper()}**{etiqueta_legado}\n\nCédula: {item['Documento']} | Última visita: {item['Ultima_Consulta']}")
+                    if item["FechaDesconocida"]:
+                        cuando = ("Última visita: **no se sabe** -- la fecha que "
+                                  "trae es la del volcado del cuaderno")
+                    else:
+                        cuando = (f"Última visita: {item['Ultima_Consulta']} "
+                                  f"({hace_cuanto(item['Dias'])})")
+                    c1.markdown(f"**👤 {str(item['Nombre']).upper()}**{etiqueta_legado}\n\nCédula: {item['Documento']} | {cuando}")
                     if compras:
                         c1.caption(f"🛍️ {compras['cantidad']} compra(s) -- ${format_currency_co(compras['total'])} en total")
                     else:
@@ -9510,7 +9553,10 @@ elif modulo == "📅 CRM y Fidelización":
                     st.session_state.anual_pagina = pag_anual + 1; st.rerun()
                 if nva5.button("Última ⏭", key="anual_last", disabled=(pag_anual == total_pags_anual)):
                     st.session_state.anual_pagina = total_pags_anual; st.rerun()
-        else: st.info("No hay pacientes cumpliendo un año de su última consulta.")
+        elif candidatos_control:
+            st.info("No hay pacientes en este tramo. Prueba con otro.")
+        else:
+            st.info("No hay pacientes cumpliendo un año de su última consulta.")
 
     with tab_cumple:
         with st.spinner("Cargando directorio..."):
@@ -9852,7 +9898,12 @@ elif modulo == "📅 CRM y Fidelización":
     with tab_plantillas:
         st.markdown("### Personaliza tus Mensajes de WhatsApp")
         st.caption("Usa la etiqueta [NOMBRE] para insertar automáticamente el nombre del paciente.")
-        st.session_state.tpl_anual = st.text_area("Plantilla Control Anual", value=st.session_state.tpl_anual, height=100)
+        st.session_state.tpl_anual = st.text_area(
+            "Plantilla Control Anual", value=st.session_state.tpl_anual, height=100,
+            help="Aquí también puedes usar [TIEMPO]: se cambia por el tiempo real "
+                 "que lleva ese paciente sin venir ('1 año', '3 años y 2 meses'). "
+                 "Sirve para no decirle 'ha pasado un año' a quien lleva seis sin "
+                 "aparecer. Ejemplo: 'Han pasado [TIEMPO] desde tu último examen'.")
         st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=100)
         if st.button("💾 Guardar Plantillas", type="primary"):
             try:

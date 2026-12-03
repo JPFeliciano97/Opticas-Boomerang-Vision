@@ -291,3 +291,64 @@ def dias_en_vitrina(fecha_ingreso):
     except (TypeError, ValueError):
         return None
     return (now_co().date() - d).days
+
+
+# ---------------------------------------------------------------------
+# Control anual: cuánto hace que no viene un paciente
+# ---------------------------------------------------------------------
+
+# El volcado del cuaderno viejo puso esta fecha a las historias que no
+# traían una. No es la última visita de nadie: es "no se sabe". Hay 798
+# historias con ella, y para 537 pacientes es la fecha más reciente que
+# tienen, así que enseñarla como "última visita" sería mentir.
+FECHA_DEL_VOLCADO = "2019-01-01"
+
+# Los tramos del control anual. Antes la pantalla solo miraba de 330 a
+# 400 días: quien llevaba más de 400 sin volver no salía en ninguna
+# lista -- justo el que más falta hace contactar. Son 2.315 personas
+# contra las 27 del tramo de siempre, así que no se pueden mezclar en
+# una sola lista: se eligen por tramo.
+#
+# (etiqueta, desde_dias, hasta_dias o None si no hay tope)
+TRAMOS_CONTROL = (
+    ("Justo al año (330 a 400 días)",        330,  400),
+    ("Más de un año (401 días a 2 años)",    401,  730),
+    ("Entre 2 y 4 años",                     731, 1460),
+    ("Más de 4 años",                       1461, None),
+    ("Todos los que ya pasaron el año",      330, None),
+)
+
+
+def tramo_contiene(dias, desde, hasta):
+    """¿Caen `dias` dentro del tramo? `hasta=None` es sin tope."""
+    if dias is None or dias < desde:
+        return False
+    return hasta is None or dias <= hasta
+
+
+def hace_cuanto(dias):
+    """
+    'hace 8 meses', 'hace 1 año y 2 meses', 'hace 3 años'.
+
+    Para que quien va a escribir por WhatsApp vea de un vistazo si le
+    está diciendo "ha pasado un año" a alguien que lleva seis sin
+    aparecer.
+    """
+    if dias is None or dias < 0:
+        return ""
+    if dias < 30:
+        return "hace unos días" if dias else "hoy"
+    # Se redondea al mes más cercano, y nunca a cero: 30 días son "1
+    # mes", no "0 meses". 365 días salen como "1 año", que es lo que
+    # diría una persona.
+    meses_totales = max(1, round(dias / 30.44))
+    anios, meses = divmod(meses_totales, 12)
+
+    def plural(n, uno, varios):
+        return f"{n} {uno if n == 1 else varios}"
+
+    if not anios:
+        return "hace " + plural(meses, "mes", "meses")
+    if not meses:
+        return "hace " + plural(anios, "año", "años")
+    return f"hace {plural(anios, 'año', 'años')} y {plural(meses, 'mes', 'meses')}"
