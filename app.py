@@ -2225,7 +2225,13 @@ def registrar_laboratorio(nombre):
         supabase.table("laboratorios").insert({"nombre": nombre}).execute()
         limpiar_cache_datos()
         return True
-    except Exception:
+    except Exception as e:
+        # Devolver False a secas confundía dos cosas distintas: "ya
+        # estaba en el catálogo" y "no se pudo guardar". Quien llama
+        # enseña el mismo mensaje en los dos casos, así que un fallo de
+        # guardado pasaba por un duplicado y el laboratorio no volvía a
+        # aparecer en el desplegable.
+        reportar_fallo(f"guardar el laboratorio '{nombre}' en el catálogo", e)
         return False
 
 
@@ -2610,6 +2616,8 @@ TABLAS_RESPALDO = (
     ("historico_gastos",          "HistoricoGastos",         "Histórico"),
     ("historico_control_diario",  "HistoricoControlDiario",  "Histórico"),
     ("historico_monturas",        "HistoricoMonturas",       "Histórico"),
+    ("importado_excel_historias", "ImportadoExcelHistorias", "Migraciones"),
+    ("respaldo_fase26_rellenados", "RespFase26Rellenados",  "Migraciones"),
     ("respaldo_cedulas_registro", "RespCedulasRegistro",     "Migraciones"),
     ("respaldo_fichas_creadas",   "RespFichasCreadas",       "Migraciones"),
     ("respaldo_documentos_pacientes", "RespDocumentosPacientes", "Migraciones"),
@@ -9023,17 +9031,40 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                         f"{'saldada' if (_otros + _nuevo_monto) >= _max_pg - 0.5 else 'debiendo $' + format_currency_co(_max_pg - _otros - _nuevo_monto)}.")
 
                             def _mover_gasto_del_pago(pago, cambios):
-                                """El gasto que nació con el abono se mueve con él."""
+                                """
+                                El gasto que nació con el abono se mueve con él.
+
+                                Devuelve "movido", "sin_gasto" o "fallo", que
+                                son TRES cosas distintas. Antes devolvía solo
+                                True/False y un fallo de guardado se enseñaba
+                                como "no tenía gasto enlazado": el abono
+                                quedaba corregido, el gasto con el importe
+                                viejo, y la pantalla decía que todo estaba
+                                bien. La caja dejaba de cuadrar sin que nadie
+                                se enterara.
+                                """
                                 _gid = pago.get("id_gasto")
                                 if not _gid or _gid == "ERROR":
-                                    return False
+                                    return "sin_gasto"
                                 try:
                                     supabase.table("gastos_caja").update(
                                         {**cambios, **sello_auditoria()}
                                     ).eq("id_gasto", _gid).execute()
-                                    return True
-                                except Exception:
-                                    return False
+                                    return "movido"
+                                except Exception as e:
+                                    # El aviso va aquí y no solo en la barra
+                                    # de arriba: la barra se desvanece a los
+                                    # pocos segundos y esto es dinero que
+                                    # deja de cuadrar. El panel de fallos se
+                                    # queda hasta que alguien lo lee y lo
+                                    # quita.
+                                    reportar_fallo(
+                                        f"ajustar el gasto de caja enlazado a este "
+                                        f"abono (gasto {_gid}). El abono SÍ quedó "
+                                        f"guardado y el gasto NO se pudo ajustar, "
+                                        f"así que la caja no cuadra hasta que lo "
+                                        f"corrijas a mano en Cuadre de Caja", e)
+                                    return "fallo"
 
                             if st.button("💾 Guardar la corrección", type="primary",
                                          use_container_width=True, key=f"btn_corr_{_pg_id}",
@@ -9056,8 +9087,11 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     })
                                     st.session_state.global_toast = (
                                         f"Abono corregido a ${format_currency_co(_nuevo_monto)}."
-                                        + (" El gasto se ajustó igual." if _con_gasto else
-                                           " Ojo: no tenía gasto enlazado que ajustar."))
+                                        + {"movido": " El gasto se ajustó igual.",
+                                           "sin_gasto": " Ojo: no tenía gasto enlazado que ajustar.",
+                                           "fallo": " ⚠️ PERO el gasto enlazado NO se pudo ajustar: "
+                                                    "sigue con el importe viejo y la caja no cuadra. "
+                                                    "Corrígelo a mano en Cuadre de Caja."}[_con_gasto])
                                     limpiar_cache_datos()
                                     st.rerun()
 
@@ -9085,8 +9119,11 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                             f"Abono de ${format_currency_co(_pg.get('monto'))} anulado. "
                                             f"La deuda con "
                                             f"{str(_fac_pg.get('laboratorio') or '').upper()} vuelve a subir."
-                                            + ("" if _con_gasto else
-                                               " Ojo: no tenía gasto enlazado que anular."))
+                                            + {"movido": "",
+                                               "sin_gasto": " Ojo: no tenía gasto enlazado que anular.",
+                                               "fallo": " ⚠️ PERO el gasto enlazado NO se pudo anular: "
+                                                        "sigue contando en la caja. Anúlalo a mano en "
+                                                        "Cuadre de Caja."}[_con_gasto])
                                         limpiar_cache_datos()
                                         st.rerun()
                             elif _pg_anulado and _hay_estado_pago:
@@ -9095,8 +9132,12 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     supabase.table("pagos_laboratorio").update({
                                         "estado": "ACTIVO", **sello_auditoria(),
                                     }).eq("id_pago", _pg_id).execute()
-                                    _mover_gasto_del_pago(_pg, {"estado": "ACTIVO"})
-                                    st.session_state.global_toast = "Abono reactivado."
+                                    _react = _mover_gasto_del_pago(_pg, {"estado": "ACTIVO"})
+                                    st.session_state.global_toast = (
+                                        "Abono reactivado."
+                                        + (" ⚠️ PERO el gasto enlazado NO se pudo reactivar: "
+                                           "falta en la caja. Reactívalo a mano en Cuadre de "
+                                           "Caja." if _react == "fallo" else ""))
                                     limpiar_cache_datos()
                                     st.rerun()
 
