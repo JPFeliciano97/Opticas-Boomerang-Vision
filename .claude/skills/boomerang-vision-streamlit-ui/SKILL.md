@@ -368,6 +368,19 @@ A futuro esto debería vivir en la base (un rol por usuario), no en el código.
   guardados (anular, editar, corregir un dato) debe incluir
   `**sello_auditoria()` en el diccionario del update -- ya existe esta función
   auxiliar y registra quién hizo el cambio y cuándo.
+- **Si un guardado puede fallar, úsalo con `reportar_fallo()`**, nunca con un
+  `except: pass`. Esa función deja el fallo en el registro del servidor (con
+  traza y usuario) y lo apunta en la sesión para que se vea en pantalla hasta
+  que alguien lo lea. Lo que se le pasa como primer argumento se le muestra al
+  usuario tal cual, así que se escribe diciendo **qué quedó sin hacer**: no
+  "error en update", sino "la factura se guardó, pero el nombre no se actualizó
+  en la ficha del paciente". Un `st.warning` suelto no sirve si después hay un
+  `st.rerun()` (regla 11), y un `st.toast` se desvanece: para un fallo eso es
+  insuficiente.
+  - Un `except: pass` sigue estando bien cuando lo que falla es interpretar un
+    dato y hay un valor de reserva razonable (una fecha que no se puede leer se
+    queda como está). La regla es por consecuencia, no por forma: **si el
+    usuario podría creer que guardó algo que no está, hay que decirlo.**
 - **Validar antes de guardar, no después**: los campos de documento de
   identificación deben pasar por `documento_parece_valido()` (Consultorio, admite
   alfanumérico) o `es_documento_numerico()` (Facturación, solo dígitos) antes de
@@ -467,6 +480,11 @@ python3 pruebas/ejecutar.py -k factura   # solo las que hablen de facturas
   el sistema roto. Si escribes una prueba nueva, asegúrate de que hay un `ok()`
   que pueda dar falso, y de paso comprueba a mano que falla si rompes el código a
   propósito.
+- **Se puede provocar un fallo a propósito** para comprobar que la aplicación lo
+  dice en vez de callárselo: `app_corriendo(entorno_extra={"FAKE_FALLA":
+  "movimientos_inventario:insert"})` hace que esa escritura reviente. Así está
+  probado que una venta se guarda aunque falle su anotación de inventario, y que
+  el aviso aparece en pantalla. Úsalo cada vez que toques un `reportar_fallo`.
 - Detalle de qué cubre cada una, cómo añadir una y qué datos pueden entrar:
   `pruebas/README.md`.
 
@@ -509,6 +527,35 @@ cambio de interfaz), estas te van a pasar:
   Streamlit Cloud. El `.gitignore` ya cubre `.env` y `.streamlit/secrets.toml`.
 - Si necesitas un dato real para investigar, úsalo en la carpeta temporal de la
   sesión y no lo copies al repositorio.
+
+## RLS: ya está cerrado, no hay nada que tapar
+
+Esto ya se revisó y se documentó en `migraciones/fase22_revision_rls.sql`.
+Resumen, para no volver a abrir el tema:
+
+Las 26 tablas tienen **RLS activo y cero políticas**. En Postgres eso **niega
+todo**: las políticas solo CONCEDEN, así que la ausencia de políticas es el "no"
+más cerrado que hay. La clave pública (anon) no puede leer ni escribir nada;
+solo pasa la clave de servicio, que salta el RLS. Escribir políticas "deny all"
+no añadiría nada -- sería trabajo decorativo sobre una puerta ya cerrada.
+
+Y algo propio de Streamlit que lo refuerza: **el navegador nunca habla con
+Supabase**. El script corre en el servidor y al navegador solo le llega la
+pantalla dibujada, así que aquí no existe el caso de "la clave viaja al
+navegador".
+
+Supabase clasifica `rls_enabled_no_policy` como INFO, no como vulnerabilidad.
+
+Lo único que hay que vigilar: **una tabla nueva sin RLS sí sería un agujero**.
+Al crear cualquier tabla (incluidas las de respaldo de una migración):
+
+```sql
+alter table <nueva> enable row level security;
+```
+
+Políticas de verdad harán falta el día que la aplicación deje de usar la clave
+de servicio y pase a la autenticación de Supabase. Hasta entonces el control de
+acceso es el rol de la sesión de la propia aplicación.
 
 ## Migraciones de datos
 

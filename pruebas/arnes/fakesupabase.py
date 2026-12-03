@@ -167,6 +167,18 @@ class _Q:
         return True
 
     def execute(self):
+        # Fallos a propósito, para probar que la aplicación los cuenta en
+        # vez de tragárselos. Se le pasa por FAKE_FALLA una lista como
+        # "movimientos_inventario:insert,configuracion:upsert" (la
+        # operación es opcional: sin ella falla cualquiera de la tabla).
+        reglas = os.environ.get("FAKE_FALLA", "")
+        if reglas:
+            for regla in reglas.split(","):
+                tabla, _, op = regla.strip().partition(":")
+                if tabla == self.tabla and (not op or op == self.op):
+                    raise RuntimeError(
+                        f"fallo de prueba provocado en {self.tabla}.{self.op}")
+
         # Contador de consultas: apunta cada ida a la base en un archivo,
         # para poder medir cuantas se disparan en CADA clic. El numero de
         # consultas SI es representativo de produccion aunque los tiempos

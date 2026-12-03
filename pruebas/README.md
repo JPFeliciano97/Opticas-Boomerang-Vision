@@ -221,6 +221,22 @@ Dos reglas que valen más que cualquier otra cosa:
    mensaje de error. Un `[ok]` seguido de "no se ven los 200.000" se lee
    al revés de lo que pasó.
 
+## Provocar un fallo a propósito
+
+Que la aplicación no se caiga es la mitad; la otra mitad es que **cuando algo
+no se puede guardar, lo diga**. Para probar eso hay que provocar el fallo:
+
+```python
+with app_corriendo(None, entorno_extra={"FAKE_FALLA": "movimientos_inventario:insert"}) as app:
+    ...
+```
+
+El Supabase de mentira revienta esa escritura (la operación es opcional: sin
+ella falla cualquiera de la tabla). `prueba_fallos_visibles.py` lo usa para
+comprobar dos cosas a la vez: que la venta **sí** quedó guardada, y que el
+aviso de lo que **no** se pudo anotar aparece en pantalla y no se lo lleva la
+siguiente recarga.
+
 ## Si una prueba falla
 
 Primero mirar **qué caso** falló: el mensaje dice lo que se esperaba y

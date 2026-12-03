@@ -18,6 +18,7 @@ from datetime import datetime, timezone, timedelta, time
 import bcrypt
 import hmac
 import hashlib
+import logging
 
 # =====================================================================
 # 1. CONFIGURACIÓN INICIAL DE PÁGINA Y ESTILOS (MODO CLARO CON ACENTOS SUAVES)
@@ -1031,6 +1032,58 @@ def filtro_busqueda_factura(termino):
     if t.startswith("TR") and t[2:].isdigit():
         condiciones.append(f"numero_factura.eq.LEG-TR{t[2:].zfill(5)}")
     return condiciones
+
+
+# =====================================================================
+# CUANDO ALGO FALLA, QUE SE SEPA
+# =====================================================================
+# Había trece sitios que escribían en la base dentro de un try y, si
+# fallaba, seguían como si nada: ni un aviso en pantalla ni una línea en
+# ningún registro. El peor caso no es que falle -- es que el usuario vea
+# "guardado" y no lo esté. Eso no se descubre nunca mirando la pantalla.
+#
+# Esta función hace dos cosas con un fallo:
+#
+#   1. Lo escribe en el registro del servidor (en Streamlit Cloud se ve
+#      en "Manage app" -> los logs), con la traza completa y quién
+#      estaba usando la aplicación. Es lo único que queda después de
+#      cerrar el navegador.
+#   2. Lo apunta en la sesión para mostrarlo EN PANTALLA y que no se lo
+#      lleve el próximo st.rerun(). Un st.warning suelto antes de un
+#      rerun no se ve nunca (y un toast se desvanece en segundos): para
+#      un fallo eso no sirve.
+_REGISTRO = logging.getLogger("boomerang")
+if not _REGISTRO.handlers:
+    _mano = logging.StreamHandler()
+    _mano.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s boomerang | %(message)s"))
+    _REGISTRO.addHandler(_mano)
+    _REGISTRO.setLevel(logging.INFO)
+
+MAX_FALLOS_EN_PANTALLA = 5
+
+
+def reportar_fallo(que_no_se_pudo, error, aviso=True):
+    """
+    Deja constancia de un fallo en vez de tragárselo.
+
+    `que_no_se_pudo` se le muestra al usuario tal cual, así que se
+    escribe en claro y diciendo qué quedó sin hacer: no "error en
+    update", sino "no se pudo anotar el movimiento de inventario".
+    """
+    quien = (st.session_state.get("user_info") or {}).get("nombre", "sin sesión")
+    _REGISTRO.error("%s | usuario: %s | %s: %s", que_no_se_pudo, quien,
+                    type(error).__name__, error, exc_info=True)
+    if not aviso:
+        return
+    fallos = st.session_state.setdefault("fallos_recientes", [])
+    detalle = f"{type(error).__name__}: {error}"
+    # Sin repetir el mismo fallo cinco veces si la pantalla se recarga.
+    if any(f["que"] == que_no_se_pudo and f["detalle"] == detalle for f in fallos):
+        return
+    fallos.append({"hora": now_co().strftime("%H:%M"),
+                   "que": que_no_se_pudo, "detalle": detalle})
+    del fallos[:-MAX_FALLOS_EN_PANTALLA]
 
 
 def traer_todas_las_filas(tabla, filtros_fn=None, orden_col=None, orden_desc=True, columnas="*"):
@@ -4006,10 +4059,15 @@ def anotar_movimiento(codigo, delta, resultante, motivo, factura=None):
             "registrado_por": st.session_state.get(
                 "user_info", {}).get("nombre", "Desconocido"),
         }).execute()
-    except Exception:
-        # El stock ya cambió y eso es lo que no puede perderse. Que falle
-        # la anotación no debe deshacer ni frenar una venta.
-        pass
+    except Exception as e:
+        # El stock ya cambió y eso es lo que no puede perderse: que falle
+        # la anotación no debe deshacer ni frenar una venta. Pero sin
+        # anotación el inventario queda con un hueco que nadie puede
+        # explicar después, así que se dice.
+        reportar_fallo(
+            f"No se pudo anotar el movimiento de inventario de {codigo} "
+            f"({motivo}). El stock sí quedó actualizado, pero ese cambio "
+            "no aparecerá en el historial de movimientos", e)
 
 
 def _revertir_movimientos_de(numero_factura, montura_codigo=None):
@@ -4749,6 +4807,25 @@ if "global_toast" in st.session_state:
     st.toast(st.session_state.global_toast, icon=st.session_state.get("global_toast_icon", "✅"))
     del st.session_state.global_toast
     if "global_toast_icon" in st.session_state: del st.session_state.global_toast_icon
+
+# Los fallos que antes se tragaba un `except: pass` se muestran aquí, y
+# se quedan hasta que alguien los lea y pulse "Entendido". A diferencia
+# de un toast, esto sobrevive a los st.rerun(): si un guardado no se
+# hizo, enterarse no puede depender de estar mirando la pantalla en el
+# segundo justo.
+if st.session_state.get("fallos_recientes"):
+    _fallos = st.session_state.fallos_recientes
+    with st.container(border=True):
+        st.error(f"⚠️ {'Algo no se pudo guardar' if len(_fallos) == 1 else f'{len(_fallos)} cosas no se pudieron guardar'}. "
+                 "Lo demás sí quedó guardado.")
+        for _f in _fallos:
+            st.markdown(f"- **{_f['hora']}** — {_f['que']}")
+            st.caption(f"   {_f['detalle']}")
+        st.caption("Si vuelve a pasar, pásame este detalle: queda también "
+                   "en los registros del servidor.")
+        if st.button("Entendido, quitar el aviso", key="btn_limpiar_fallos"):
+            st.session_state.fallos_recientes = []
+            st.rerun()
 
 # =====================================================================
 # 7. BARRA LATERAL (SECCIONADA Y CONDICIONAL)
@@ -5492,8 +5569,18 @@ if modulo == "👨‍⚕️ Consultorio":
                 except Exception:
                     # Reintento sin 'edad', por si la columna no existe
                     # todavía en esta base.
-                    supabase.table("pacientes").upsert(
-                        {k: v for k, v in _ficha_paciente.items() if k != "edad"}).execute()
+                    try:
+                        supabase.table("pacientes").upsert(
+                            {k: v for k, v in _ficha_paciente.items()
+                             if k != "edad"}).execute()
+                    except Exception as e:
+                        # Si tampoco pasa el reintento, antes saltaba una
+                        # traza cruda en medio de la pantalla. La historia
+                        # clínica ya se guardó: lo que falta es la ficha.
+                        reportar_fallo(
+                            "La historia clínica se guardó, pero la ficha del "
+                            f"paciente {doc_up} (nombre, celular, dirección) "
+                            "no se pudo actualizar", e)
 
                 # La ficha de lentes de contacto solo se guarda si se
                 # lleno algo: una historia sin lentes de contacto no tiene
@@ -5510,8 +5597,11 @@ if modulo == "👨‍⚕️ Consultorio":
                 try:
                     supabase.table("historias_clinicas").update({"pendiente_revisar": False}) \
                         .eq("paciente_documento", doc_up).eq("pendiente_revisar", True).execute()
-                except Exception:
-                    pass
+                except Exception as e:
+                    reportar_fallo(
+                        "La historia se guardó, pero no se pudieron cerrar "
+                        "las revisiones pendientes anteriores de este "
+                        "paciente: van a seguir apareciendo como pendientes", e)
 
                 # Si se llegó aquí desde el botón "Revisar" de una pendiente
                 # específica, se cierra ESA fila puntual por fecha original --
@@ -5527,8 +5617,11 @@ if modulo == "👨‍⚕️ Consultorio":
                         else:
                             q_cerrar = q_cerrar.eq("nombre_legado", rp_activa.get("nombre_legado", ""))
                         q_cerrar.eq("fecha", rp_activa["fecha"]).execute()
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        reportar_fallo(
+                            "La historia se guardó, pero la pendiente que "
+                            "estabas revisando no se pudo cerrar: va a "
+                            "volver a aparecer en la lista", e)
                     st.session_state.revisando_pendiente = None
                     st.session_state.expander_pendientes_abierto = False
 
@@ -7010,8 +7103,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                                         "nombre_completo": e_pac_nombre, "celular": e_pac_tel,
                                         **sello_auditoria(),
                                     }).eq("documento", doc_final).execute()
-                                except Exception:
-                                    pass
+                                except Exception as e:
+                                    reportar_fallo(
+                                        "La factura se guardó, pero el nombre "
+                                        "y el celular NO se actualizaron en la "
+                                        f"ficha del paciente {doc_final}: ahí "
+                                        "siguen los datos anteriores", e)
 
                             # La misma fórmula, a la consulta que la originó.
                             # Solo se escriben los campos que de verdad
@@ -8771,8 +8868,16 @@ elif modulo == "🔬 Control de Trabajos":
                                     try:
                                         supabase.table(_tabla).update({_col: _nvo}) \
                                             .eq(_col, _nom).execute()
-                                    except Exception:
-                                        pass
+                                    except Exception as e:
+                                        # Justo lo que la cascada evita: sin
+                                        # esto, el historial queda apuntando
+                                        # a un laboratorio que ya no existe
+                                        # con ese nombre.
+                                        reportar_fallo(
+                                            f"El laboratorio pasó a llamarse "
+                                            f"{_nvo}, pero en {_tabla} siguen "
+                                            f"{_nom}: ese historial va a "
+                                            "aparecer como de otro laboratorio", e)
                                 st.session_state.global_toast = f"{_nom} ahora es {_nvo}."
                                 limpiar_cache_datos()
                                 st.rerun()
@@ -10609,8 +10714,18 @@ elif modulo == "📅 CRM y Fidelización":
                 supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
                 st.success("¡Plantillas guardadas permanentemente en la base de datos!")
-            except Exception:
-                st.success("¡Plantillas actualizadas para esta sesión! (Para persistencia crea la tabla 'configuracion' con columnas clave/valor en Supabase)")
+            except Exception as e:
+                # Antes esto mostraba st.success: un mensaje verde para un
+                # guardado que NO ocurrió. La plantilla se perdía al
+                # cerrar la sesión y el usuario creía que estaba guardada.
+                st.warning(
+                    "⚠️ Las plantillas quedaron cambiadas **solo para esta "
+                    "sesión**: no se pudieron guardar en la base, así que al "
+                    "cerrar se pierden.")
+                reportar_fallo(
+                    "No se pudieron guardar las plantillas de WhatsApp en la "
+                    "base de datos (hay que crear la tabla 'configuracion' "
+                    "con columnas clave/valor)", e, aviso=False)
 
 # ------------------------------------------
 # MÓDULO 7: ANALÍTICA Y GRÁFICO AGRUPADO
