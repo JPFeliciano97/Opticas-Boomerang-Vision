@@ -9387,330 +9387,496 @@ elif modulo == "🧾 Pagos a Laboratorios":
         # -------------------------------------------------------------
         with tab_lab_edit:
             # -------------------------------------------------------
-            # CORREGIR O ANULAR UN ABONO
+            # CORREGIR: UNA FACTURA O UN ABONO
             # -------------------------------------------------------
-            # Hasta ahora un abono solo se podia crear. Un cero de mas o un
-            # abono cargado a la factura equivocada no tenian arreglo desde
-            # la aplicacion, y habia que entrar a la base de datos.
+            # Antes esta pestaña escondía la mitad de lo que hace. Al
+            # entrar solo se veía una barra gris plegada ("Corregir o
+            # anular un abono ya registrado") y, debajo, un desplegable
+            # con TODAS las facturas en una sola lista: 30 hoy, y
+            # subiendo. Sin filtro, sin orden y sin saber de un vistazo
+            # cuál debe dinero. Para arreglar un abono había que
+            # adivinar que estaba detrás de esa barra.
             #
-            # Cada abono creo ademas un gasto: si se corrige uno y no el
-            # otro, la analitica y el abono dejan de contar lo mismo. Por
-            # eso los dos se mueven juntos, siempre.
-            _pagos_ord = sorted(
-                _pagos_todos, key=lambda p: str(p.get("fecha_pago") or ""), reverse=True)
-            _fac_por_id = {f.get("id_factura_lab"): f for f in _facturas_lab}
+            # Ahora se elige primero QUÉ se va a arreglar -- las dos
+            # opciones a la vista, ninguna escondida -- y la lista se
+            # puede filtrar y ordenar antes de buscar en ella.
+            #
+            # La lógica de guardado, las validaciones y el enlace con el
+            # gasto no cambian: es la misma de antes, movida de sitio.
 
-            with st.expander("💵 Corregir o anular un abono ya registrado"):
-                if not _pagos_ord:
-                    st.info("Todavía no hay abonos registrados.")
-                else:
-                    def _etiqueta_pago(p):
-                        _f = _fac_por_id.get(p.get("id_factura_lab")) or {}
-                        _anulado = str(p.get("estado") or "ACTIVO").upper() == "ANULADO"
-                        return (f"{hora_co(p.get('fecha_pago'), '%d/%m/%Y')} · "
-                                f"{str(_f.get('laboratorio') or '?').upper()} · "
-                                f"{_f.get('numero_factura_lab') or 'sin número'} · "
-                                f"${format_currency_co(p.get('monto'))} · "
-                                f"{p.get('metodo_pago') or ''}"
-                                + ("  (ANULADO)" if _anulado else ""))
+            def _dmy(v):
+                """Una fecha guardada como texto, en dd/mm/aaaa."""
+                try:
+                    return datetime.strptime(str(v)[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+                except Exception:
+                    return str(v or "")[:10] or "sin fecha"
 
-                    _idx_pago = st.selectbox(
-                        "¿Qué abono?", range(len(_pagos_ord)), index=None,
-                        format_func=lambda i: _etiqueta_pago(_pagos_ord[i]),
-                        key="pago_lab_corregir",
-                        placeholder="Elige el abono que hay que arreglar")
+            def _estado_fac(f):
+                if str(f.get("estado")) == "ANULADA":
+                    return "Anuladas"
+                return "Pagadas" if _saldo_de(f) <= 0.5 else "Por pagar"
 
-                    if _idx_pago is not None:
-                        _pg = _pagos_ord[_idx_pago]
-                        _pg_id = _pg.get("id_pago")
-                        _pg_anulado = str(_pg.get("estado") or "ACTIVO").upper() == "ANULADO"
-                        _fac_pg = _fac_por_id.get(_pg.get("id_factura_lab")) or {}
-                        _hay_estado_pago = columna_existe("pagos_laboratorio", "estado")
-
-                        st.caption(f"Registrado por **{_pg.get('registrado_por') or '—'}** "
-                                   f"el {hora_co(_pg.get('fecha_pago'), '%d/%m/%Y a las %H:%M')}"
-                                   + (f" · gasto enlazado nº {_pg.get('id_gasto')}"
-                                      if _pg.get("id_gasto") else
-                                      " · sin gasto enlazado"))
-
-                        if _pg_anulado:
-                            st.warning("Este abono está **anulado**: no cuenta para el "
-                                       "saldo de la factura ni para los gastos.")
-                        elif not _hay_estado_pago:
-                            st.caption("ℹ️ Para poder anular abonos falta añadir la "
-                                       "columna `estado` en Supabase "
-                                       "(`migraciones/fase12_correcciones_noviembre.sql`).")
-
-                        _max_pg = float(_fac_pg.get("total") or 0)
-                        pc1, pc2 = st.columns(2)
-                        _nuevo_monto = pc1.number_input(
-                            "Monto corregido ($)", min_value=0, step=1000,
-                            value=int(float(_pg.get("monto") or 0)),
-                            key=f"monto_corr_{_pg_id}", disabled=_pg_anulado)
-                        _nuevo_metodo = pc2.selectbox(
-                            "Forma de pago", METODOS_PAGO_GASTO,
-                            index=(METODOS_PAGO_GASTO.index(_pg.get("metodo_pago"))
-                                   if _pg.get("metodo_pago") in METODOS_PAGO_GASTO else 0),
-                            key=f"metodo_corr_{_pg_id}", disabled=_pg_anulado)
-
-                        # Lo ya abonado sin contar este, para no dejar la
-                        # factura pagada de mas al corregir.
-                        _otros = sum(float(p.get("monto") or 0) for p in _pagos_lab
-                                     if p.get("id_factura_lab") == _pg.get("id_factura_lab")
-                                     and p.get("id_pago") != _pg_id)
-                        if not _pg_anulado and (_otros + _nuevo_monto) > _max_pg + 0.5:
-                            st.error(f"⚠️ Con ese monto la factura quedaría pagada de más: "
-                                     f"su total es ${format_currency_co(_max_pg)} y entre "
-                                     f"todos los abonos sumarían "
-                                     f"${format_currency_co(_otros + _nuevo_monto)}.")
-                            _monto_ok = False
-                        else:
-                            _monto_ok = True
-
-                        def _mover_gasto_del_pago(pago, cambios):
-                            """El gasto que nacio con el abono se mueve con el."""
-                            _gid = pago.get("id_gasto")
-                            if not _gid or _gid == "ERROR":
-                                return False
-                            try:
-                                supabase.table("gastos_caja").update(
-                                    {**cambios, **sello_auditoria()}
-                                ).eq("id_gasto", _gid).execute()
-                                return True
-                            except Exception:
-                                return False
-
-                        bc1, bc2 = st.columns(2)
-                        if bc1.button("💾 Guardar la corrección", type="primary",
-                                      use_container_width=True, key=f"btn_corr_{_pg_id}",
-                                      disabled=_pg_anulado or not _monto_ok):
-                            if _nuevo_monto <= 0:
-                                st.error("⚠️ El monto tiene que ser mayor que cero. Si el "
-                                         "abono no debió existir, anúlalo.")
-                            else:
-                                supabase.table("pagos_laboratorio").update({
-                                    "monto": int(_nuevo_monto),
-                                    "metodo_pago": _nuevo_metodo,
-                                    **(sello_auditoria()
-                                       if columna_existe("pagos_laboratorio", "modificado_por")
-                                       else {}),
-                                }).eq("id_pago", _pg_id).execute()
-                                _con_gasto = _mover_gasto_del_pago(_pg, {
-                                    "monto": int(_nuevo_monto),
-                                    "metodo_pago": _nuevo_metodo,
-                                    "tipo_gasto": "DIARIO" if _nuevo_metodo == "EFECTIVO" else "MENSUAL",
-                                })
-                                st.session_state.global_toast = (
-                                    f"Abono corregido a ${format_currency_co(_nuevo_monto)}."
-                                    + (" El gasto se ajustó igual." if _con_gasto else
-                                       " Ojo: no tenía gasto enlazado que ajustar."))
-                                limpiar_cache_datos()
-                                st.rerun()
-
-                        if not _pg_anulado and _hay_estado_pago:
-                            with bc2:
-                                _ok_anular = st.checkbox(
-                                    "Sí, este abono no debió existir",
-                                    key=f"conf_anular_pago_{_pg_id}")
-                                if st.button("🚫 Anular el abono", use_container_width=True,
-                                             key=f"btn_anular_pago_{_pg_id}",
-                                             disabled=not _ok_anular):
-                                    supabase.table("pagos_laboratorio").update({
-                                        "estado": "ANULADO", **sello_auditoria(),
-                                    }).eq("id_pago", _pg_id).execute()
-                                    _con_gasto = _mover_gasto_del_pago(_pg, {"estado": "ANULADO"})
-                                    st.session_state.global_toast = (
-                                        f"Abono de ${format_currency_co(_pg.get('monto'))} anulado. "
-                                        f"La deuda con "
-                                        f"{str(_fac_pg.get('laboratorio') or '').upper()} vuelve a subir."
-                                        + ("" if _con_gasto else
-                                           " Ojo: no tenía gasto enlazado que anular."))
-                                    limpiar_cache_datos()
-                                    st.rerun()
-                        elif _pg_anulado and _hay_estado_pago:
-                            if bc2.button("♻️ Reactivar el abono", use_container_width=True,
-                                          key=f"btn_react_pago_{_pg_id}"):
-                                supabase.table("pagos_laboratorio").update({
-                                    "estado": "ACTIVO", **sello_auditoria(),
-                                }).eq("id_pago", _pg_id).execute()
-                                _mover_gasto_del_pago(_pg, {"estado": "ACTIVO"})
-                                st.session_state.global_toast = "Abono reactivado."
-                                limpiar_cache_datos()
-                                st.rerun()
+            _que_corregir = st.radio(
+                "¿Qué hay que arreglar?",
+                ["🧾 Una factura del laboratorio", "💵 Un abono que le hiciste"],
+                horizontal=True, key="lab_que_corregir")
 
             st.divider()
 
-            if not _facturas_lab:
-                st.info("Todavía no hay facturas que corregir.")
+            # ===========================================================
+            # CORREGIR UNA FACTURA
+            # ===========================================================
+            if _que_corregir.startswith("🧾"):
+                if not _facturas_lab:
+                    st.info("Todavía no hay facturas que corregir.")
+                else:
+                    _labs_con_fac = sorted({str(f.get("laboratorio") or "").upper()
+                                            for f in _facturas_lab if f.get("laboratorio")})
+                    fc1, fc2, fc3 = st.columns([2, 2, 3])
+                    _lab_fil = fc1.selectbox(
+                        "Laboratorio", ["Todos"] + _labs_con_fac, key="corr_fac_lab")
+                    # Por pagar primero, a propósito: es el estado en el
+                    # que casi siempre se entra a corregir algo.
+                    _est_fil = fc2.selectbox(
+                        "Estado", ["Por pagar", "Pagadas", "Anuladas", "Todas"],
+                        key="corr_fac_estado")
+                    _orden_fil = fc3.selectbox(
+                        "Ordenar por",
+                        ["Lo que falta por pagar (de mayor a menor)",
+                         "Vencimiento más próximo",
+                         "Más recientes primero",
+                         "Laboratorio (A-Z)"],
+                        key="corr_fac_orden")
+
+                    _lista = [f for f in _facturas_lab
+                              if (_lab_fil == "Todos"
+                                  or str(f.get("laboratorio") or "").upper() == _lab_fil)
+                              and (_est_fil == "Todas" or _estado_fac(f) == _est_fil)]
+
+                    if _orden_fil.startswith("Lo que falta"):
+                        _lista.sort(key=_saldo_de, reverse=True)
+                    elif _orden_fil.startswith("Vencimiento"):
+                        # Las que no tienen vencimiento van al final: no
+                        # tienen plazo, no corre prisa por ellas.
+                        _lista.sort(key=lambda f: (not f.get("fecha_vencimiento"),
+                                                   str(f.get("fecha_vencimiento") or "")))
+                    elif _orden_fil.startswith("Más recientes"):
+                        _lista.sort(key=lambda f: str(f.get("fecha_factura") or ""),
+                                    reverse=True)
+                    else:
+                        _lista.sort(key=lambda f: (str(f.get("laboratorio") or "").upper(),
+                                                   str(f.get("fecha_factura") or "")))
+
+                    _falta = sum(_saldo_de(f) for f in _lista if _estado_fac(f) == "Por pagar")
+                    st.caption(
+                        f"**{len(_lista)}** factura(s) con ese filtro"
+                        + (f" · falta por pagar **${format_currency_co(_falta)}**"
+                           if _falta > 0.5 else "")
+                        + " — aquí se corrige el laboratorio, el número, las fechas "
+                          "o el total. Los abonos ya hechos no se tocan.")
+
+                    if not _lista:
+                        st.info("Ninguna factura cumple ese filtro. Prueba con "
+                                "**Estado: Todas**.")
+                    else:
+                        def _etiqueta_fac(f):
+                            _s = _saldo_de(f)
+                            _d = _dias_vencida(f)
+                            if str(f.get("estado")) == "ANULADA":
+                                _ico, _est = "⚪", "anulada"
+                            elif _s <= 0.5:
+                                _ico, _est = "✅", "pagada"
+                            elif (_d or -1) > 0:
+                                _ico = "🔴"
+                                _est = (f"debe ${format_currency_co(_s)} · "
+                                        f"vencida hace {_d} día(s)")
+                            else:
+                                _ico, _est = "🟡", f"debe ${format_currency_co(_s)}"
+                            return (f"{_ico} {str(f.get('laboratorio') or '').upper()} · "
+                                    f"{f.get('numero_factura_lab') or 'sin número'} · "
+                                    f"{_dmy(f.get('fecha_factura'))} · {_est}")
+
+                        # Se elige por posición y no por texto: dos facturas del
+                        # mismo laboratorio, mismo día y mismo importe darían la
+                        # misma etiqueta, y una de las dos sería inalcanzable.
+                        _idx_fac = st.selectbox(
+                            "¿Cuál factura?", range(len(_lista)), index=None,
+                            format_func=lambda i: _etiqueta_fac(_lista[i]),
+                            key="editar_fac_lab_sel",
+                            placeholder="Elige la factura que quieres corregir")
+
+                        if _idx_fac is not None:
+                            _f = _lista[_idx_fac]
+                            _fid = _f.get("id_factura_lab")
+                            _ab_f = _abonado_por.get(_fid, 0)
+                            _anulada = str(_f.get("estado")) == "ANULADA"
+                            _n_abonos = len([p for p in _pagos_lab
+                                             if p.get("id_factura_lab") == _fid])
+
+                            # Las tres cifras que hay que tener delante al
+                            # corregir un total: sin ellas no se sabe hasta
+                            # dónde se puede bajar.
+                            with st.container(border=True):
+                                mc1, mc2, mc3 = st.columns(3)
+                                mc1.metric("Total de la factura",
+                                           f"${format_currency_co(_f.get('total'))}")
+                                mc2.metric("Ya abonado",
+                                           f"${format_currency_co(_ab_f)}",
+                                           help=f"{_n_abonos} abono(s)")
+                                mc3.metric("Falta por pagar",
+                                           f"${format_currency_co(max(_saldo_de(_f), 0))}")
+                                _dv = _dias_vencida(_f)
+                                if _anulada:
+                                    st.warning("Esta factura está **anulada**: no cuenta "
+                                               "como deuda. Puedes reactivarla más abajo.")
+                                elif _saldo_de(_f) > 0.5 and (_dv or -1) > 0:
+                                    st.error(f"🔴 Vencida hace **{_dv} día(s)** "
+                                             f"(vencía el {_dmy(_f.get('fecha_vencimiento'))}).")
+                                if _ab_f > 0.5:
+                                    st.caption(f"El total no puede quedar por debajo de los "
+                                               f"${format_currency_co(_ab_f)} ya abonados.")
+
+                            _lab_act = str(_f.get("laboratorio") or "").strip().upper()
+
+                            with st.form(f"form_editar_fac_lab_{_fid}"):
+                                ec1, ec2 = st.columns([3, 2])
+                                _e_lab = ec1.selectbox(
+                                    "Laboratorio", _opciones_lab,
+                                    index=(_opciones_lab.index(_lab_act)
+                                           if _lab_act in _opciones_lab else None),
+                                    accept_new_options=True, key=f"ed_lab_{_fid}",
+                                    placeholder="Elige el laboratorio")
+                                _e_num = ec2.text_input(
+                                    "N° de factura del laboratorio",
+                                    value=_f.get("numero_factura_lab") or "",
+                                    key=f"ed_num_{_fid}")
+
+                                ee1, ee2, ee3 = st.columns([2, 2, 3])
+                                _e_ff = ee1.date_input(
+                                    "Fecha de la factura",
+                                    value=_fecha_o_none(_f.get("fecha_factura")),
+                                    key=f"ed_ffac_{_fid}")
+                                _e_fv = ee2.date_input(
+                                    "Vence el",
+                                    value=_fecha_o_none(_f.get("fecha_vencimiento")),
+                                    key=f"ed_fven_{_fid}")
+                                _e_tot = ee3.text_input(
+                                    "Total de la factura ($)",
+                                    value=str(int(float(_f.get("total") or 0))),
+                                    key=f"ed_total_{_fid}")
+                                st.caption("Deja el vencimiento vacío si el "
+                                           "laboratorio no dio plazo.")
+                                _e_obs = st.text_input(
+                                    "Observaciones (opcional)",
+                                    value=_f.get("observaciones") or "",
+                                    key=f"ed_obs_{_fid}")
+                                _guardar_e = st.form_submit_button(
+                                    "💾 Guardar cambios", type="primary",
+                                    use_container_width=True)
+
+                            if _guardar_e:
+                                _lab_f = str(_e_lab or "").strip().upper()
+                                _num_f = str(_e_num or "").strip().upper()
+                                _tot_f = parse_money_co(_e_tot)
+                                # El duplicado se busca contra las DEMÁS: sin
+                                # excluirse a sí misma, guardar sin cambiar nada
+                                # daría "ya existe".
+                                _dup_e = [g for g in _facturas_lab
+                                          if g.get("id_factura_lab") != _fid
+                                          and str(g.get("estado") or "ACTIVA") != "ANULADA"
+                                          and str(g.get("laboratorio") or "").strip().upper() == _lab_f
+                                          and str(g.get("numero_factura_lab") or "").strip().upper() == _num_f
+                                          and _num_f]
+                                if not _lab_f:
+                                    st.warning("⚠️ Falta el laboratorio.")
+                                elif not _e_ff:
+                                    st.warning("⚠️ La factura necesita una fecha. "
+                                               "El vencimiento sí puede ir vacío.")
+                                elif _tot_f <= 0:
+                                    st.warning("⚠️ El total tiene que ser mayor que cero.")
+                                elif _tot_f < _ab_f - 0.5:
+                                    # Si el total baja de lo abonado, el saldo queda
+                                    # negativo: la factura pasaría a decir que el
+                                    # laboratorio te debe a ti.
+                                    st.error(f"⚠️ El total no puede quedar por debajo de "
+                                             f"lo ya abonado "
+                                             f"(${format_currency_co(_ab_f)}). "
+                                             f"Si el importe correcto es menor, primero "
+                                             f"hay que revisar los abonos.")
+                                elif _dup_e:
+                                    st.error(f"⚠️ Ya hay otra factura `{_num_f}` de "
+                                             f"{_lab_f}. Revisa el número.")
+                                else:
+                                    supabase.table("facturas_laboratorio").update({
+                                        "laboratorio": _lab_f,
+                                        "numero_factura_lab": _num_f or None,
+                                        "fecha_factura": str(_e_ff),
+                                        "fecha_vencimiento": str(_e_fv) if _e_fv else None,
+                                        "total": _tot_f,
+                                        "observaciones": _e_obs or None,
+                                        **sello_auditoria(),
+                                    }).eq("id_factura_lab", _fid).execute()
+                                    st.session_state.global_toast = (
+                                        f"Factura de {_lab_f} actualizada.")
+                                    st.session_state.trigger_clear_editar_fac_lab = _fid
+                                    limpiar_cache_datos()
+                                    st.rerun()
+
+                            if _f.get("modificado_por"):
+                                st.caption(f"✏️ Última corrección: {_f['modificado_por']} · "
+                                           f"{hora_co(_f.get('modificado_fecha'), '%d/%m/%Y %H:%M')}")
+
+                            # --- Lo que no se puede deshacer, al final y aparte ---
+                            if _anulada:
+                                if st.button("♻️ Reactivar esta factura",
+                                             key=f"react_fac_lab_{_fid}",
+                                             use_container_width=True):
+                                    supabase.table("facturas_laboratorio").update({
+                                        "estado": "ACTIVA", **sello_auditoria(),
+                                    }).eq("id_factura_lab", _fid).execute()
+                                    st.session_state.global_toast = "Factura reactivada."
+                                    st.session_state.trigger_clear_editar_fac_lab = _fid
+                                    limpiar_cache_datos()
+                                    st.rerun()
+                            elif _ab_f > 0.5:
+                                st.caption("🚫 Esta factura no se puede anular: ya tiene "
+                                           "abonos, y ese dinero salió de la caja de "
+                                           "verdad. Si el problema es el importe, "
+                                           "corrige el total arriba.")
+                            else:
+                                with st.expander("🚫 Anular esta factura"):
+                                    st.caption("Anular no borra nada: la factura deja de "
+                                               "contar como deuda pero sigue en el "
+                                               "historial, y se puede reactivar. Es para "
+                                               "una factura que se registró por error o "
+                                               "que el laboratorio dio de baja.")
+                                    _ok_anular = st.checkbox(
+                                        "Sí, esta factura no se debe pagar",
+                                        key=f"conf_anular_fac_lab_{_fid}")
+                                    if st.button("Anular", key=f"btn_anular_fac_lab_{_fid}",
+                                                 disabled=not _ok_anular):
+                                        supabase.table("facturas_laboratorio").update({
+                                            "estado": "ANULADA", **sello_auditoria(),
+                                        }).eq("id_factura_lab", _fid).execute()
+                                        st.session_state.global_toast = "Factura anulada."
+                                        st.session_state.trigger_clear_editar_fac_lab = _fid
+                                        limpiar_cache_datos()
+                                        st.rerun()
+
+            # ===========================================================
+            # CORREGIR O ANULAR UN ABONO
+            # ===========================================================
             else:
-                st.caption("Para arreglar una factura mal registrada: el "
-                           "laboratorio equivocado, un número mal escrito, un "
-                           "total con un cero de más. Los abonos ya hechos no "
-                           "se tocan.")
+                # Cada abono creó además un gasto: si se corrige uno y no
+                # el otro, la analítica y el abono dejan de contar lo
+                # mismo. Por eso los dos se mueven juntos, siempre.
+                _fac_por_id = {f.get("id_factura_lab"): f for f in _facturas_lab}
 
-                def _etiqueta_fac(f):
-                    _s = _saldo_de(f)
-                    if str(f.get("estado")) == "ANULADA":
-                        _est = "anulada"
-                    elif _s <= 0.5:
-                        _est = "pagada"
+                if not _pagos_todos:
+                    st.info("Todavía no hay abonos registrados.")
+                else:
+                    _labs_con_pago = sorted({
+                        str((_fac_por_id.get(p.get("id_factura_lab")) or {}).get("laboratorio") or "").upper()
+                        for p in _pagos_todos
+                        if (_fac_por_id.get(p.get("id_factura_lab")) or {}).get("laboratorio")})
+                    ac1, ac2, ac3 = st.columns([2, 3, 2])
+                    _lab_pag = ac1.selectbox(
+                        "Laboratorio", ["Todos"] + _labs_con_pago, key="corr_pago_lab")
+                    _orden_pag = ac2.selectbox(
+                        "Ordenar por",
+                        ["Más recientes primero", "Monto (de mayor a menor)",
+                         "Más antiguos primero"],
+                        key="corr_pago_orden")
+                    with ac3:
+                        st.write("")
+                        _ver_anulados = st.checkbox("Ver anulados", value=True,
+                                                    key="corr_pago_anulados")
+
+                    def _lab_del_pago(p):
+                        return str((_fac_por_id.get(p.get("id_factura_lab")) or {})
+                                   .get("laboratorio") or "").upper()
+
+                    _pagos_ord = [
+                        p for p in _pagos_todos
+                        if (_lab_pag == "Todos" or _lab_del_pago(p) == _lab_pag)
+                        and (_ver_anulados
+                             or str(p.get("estado") or "ACTIVO").upper() != "ANULADO")]
+
+                    if _orden_pag.startswith("Monto"):
+                        _pagos_ord.sort(key=lambda p: float(p.get("monto") or 0), reverse=True)
+                    elif _orden_pag.startswith("Más antiguos"):
+                        _pagos_ord.sort(key=lambda p: str(p.get("fecha_pago") or ""))
                     else:
-                        _est = f"debe ${format_currency_co(_s)}"
-                    return (f"{str(f.get('laboratorio') or '').upper()} · "
-                            f"{f.get('numero_factura_lab') or 'sin número'} · "
-                            f"{str(f.get('fecha_factura'))[:10]} · "
-                            f"${format_currency_co(f.get('total'))} · {_est}")
+                        _pagos_ord.sort(key=lambda p: str(p.get("fecha_pago") or ""),
+                                        reverse=True)
 
-                # Se elige por posición y no por texto: dos facturas del mismo
-                # laboratorio, mismo día y mismo importe darían la misma
-                # etiqueta, y una de las dos sería inalcanzable.
-                _idx_fac = st.selectbox(
-                    "¿Cuál factura?", range(len(_facturas_lab)), index=None,
-                    format_func=lambda i: _etiqueta_fac(_facturas_lab[i]),
-                    key="editar_fac_lab_sel",
-                    placeholder="Elige la factura que quieres corregir")
+                    st.caption(f"**{len(_pagos_ord)}** abono(s) con ese filtro — aquí se "
+                               f"corrige el monto o la forma de pago de un abono ya "
+                               f"hecho, o se anula si no debió existir. El gasto que "
+                               f"nació con él se mueve igual.")
 
-                if _idx_fac is not None:
-                    _f = _facturas_lab[_idx_fac]
-                    _fid = _f.get("id_factura_lab")
-                    _ab_f = _abonado_por.get(_fid, 0)
-                    _anulada = str(_f.get("estado")) == "ANULADA"
-
-                    if _ab_f > 0.5:
-                        st.info(f"Esta factura ya tiene "
-                                f"${format_currency_co(_ab_f)} abonados en "
-                                f"{len([p for p in _pagos_lab if p.get('id_factura_lab') == _fid])} "
-                                f"pago(s). El total no puede quedar por debajo "
-                                f"de esa cifra.")
-                    if _anulada:
-                        st.warning("Esta factura está **anulada**: no cuenta "
-                                   "como deuda. Puedes reactivarla más abajo.")
-
-                    _lab_act = str(_f.get("laboratorio") or "").strip().upper()
-
-                    with st.form(f"form_editar_fac_lab_{_fid}"):
-                        ec1, ec2 = st.columns([3, 2])
-                        _e_lab = ec1.selectbox(
-                            "Laboratorio", _opciones_lab,
-                            index=(_opciones_lab.index(_lab_act)
-                                   if _lab_act in _opciones_lab else None),
-                            accept_new_options=True, key=f"ed_lab_{_fid}",
-                            placeholder="Elige el laboratorio")
-                        _e_num = ec2.text_input(
-                            "N° de factura del laboratorio",
-                            value=_f.get("numero_factura_lab") or "",
-                            key=f"ed_num_{_fid}")
-
-                        ee1, ee2, ee3 = st.columns([2, 2, 3])
-                        _e_ff = ee1.date_input(
-                            "Fecha de la factura",
-                            value=_fecha_o_none(_f.get("fecha_factura")),
-                            key=f"ed_ffac_{_fid}")
-                        _e_fv = ee2.date_input(
-                            "Vence el",
-                            value=_fecha_o_none(_f.get("fecha_vencimiento")),
-                            key=f"ed_fven_{_fid}")
-                        _e_tot = ee3.text_input(
-                            "Total de la factura ($)",
-                            value=str(int(float(_f.get("total") or 0))),
-                            key=f"ed_total_{_fid}")
-                        st.caption("Deja el vencimiento vacío si el "
-                                   "laboratorio no dio plazo.")
-                        _e_obs = st.text_input(
-                            "Observaciones (opcional)",
-                            value=_f.get("observaciones") or "",
-                            key=f"ed_obs_{_fid}")
-                        _guardar_e = st.form_submit_button(
-                            "💾 Guardar cambios", type="primary",
-                            use_container_width=True)
-
-                    if _guardar_e:
-                        _lab_f = str(_e_lab or "").strip().upper()
-                        _num_f = str(_e_num or "").strip().upper()
-                        _tot_f = parse_money_co(_e_tot)
-                        # El duplicado se busca contra las DEMÁS: sin excluirse
-                        # a sí misma, guardar sin cambiar nada daría "ya existe".
-                        _dup_e = [g for g in _facturas_lab
-                                  if g.get("id_factura_lab") != _fid
-                                  and str(g.get("estado") or "ACTIVA") != "ANULADA"
-                                  and str(g.get("laboratorio") or "").strip().upper() == _lab_f
-                                  and str(g.get("numero_factura_lab") or "").strip().upper() == _num_f
-                                  and _num_f]
-                        if not _lab_f:
-                            st.warning("⚠️ Falta el laboratorio.")
-                        elif not _e_ff:
-                            st.warning("⚠️ La factura necesita una fecha. "
-                                       "El vencimiento sí puede ir vacío.")
-                        elif _tot_f <= 0:
-                            st.warning("⚠️ El total tiene que ser mayor que cero.")
-                        elif _tot_f < _ab_f - 0.5:
-                            # Si el total baja de lo abonado, el saldo queda
-                            # negativo: la factura pasaría a decir que el
-                            # laboratorio te debe a ti.
-                            st.error(f"⚠️ El total no puede quedar por debajo de "
-                                     f"lo ya abonado "
-                                     f"(${format_currency_co(_ab_f)}). "
-                                     f"Si el importe correcto es menor, primero "
-                                     f"hay que revisar los abonos.")
-                        elif _dup_e:
-                            st.error(f"⚠️ Ya hay otra factura `{_num_f}` de "
-                                     f"{_lab_f}. Revisa el número.")
-                        else:
-                            supabase.table("facturas_laboratorio").update({
-                                "laboratorio": _lab_f,
-                                "numero_factura_lab": _num_f or None,
-                                "fecha_factura": str(_e_ff),
-                                "fecha_vencimiento": str(_e_fv) if _e_fv else None,
-                                "total": _tot_f,
-                                "observaciones": _e_obs or None,
-                                **sello_auditoria(),
-                            }).eq("id_factura_lab", _fid).execute()
-                            st.session_state.global_toast = (
-                                f"Factura de {_lab_f} actualizada.")
-                            st.session_state.trigger_clear_editar_fac_lab = _fid
-                            limpiar_cache_datos()
-                            st.rerun()
-
-                    st.divider()
-                    if _anulada:
-                        if st.button("♻️ Reactivar esta factura",
-                                     key=f"react_fac_lab_{_fid}",
-                                     use_container_width=True):
-                            supabase.table("facturas_laboratorio").update({
-                                "estado": "ACTIVA", **sello_auditoria(),
-                            }).eq("id_factura_lab", _fid).execute()
-                            st.session_state.global_toast = "Factura reactivada."
-                            st.session_state.trigger_clear_editar_fac_lab = _fid
-                            limpiar_cache_datos()
-                            st.rerun()
-                    elif _ab_f > 0.5:
-                        st.caption("🚫 Esta factura no se puede anular: ya tiene "
-                                   "abonos, y ese dinero salió de la caja de "
-                                   "verdad. Si el problema es el importe, "
-                                   "corrige el total arriba.")
+                    if not _pagos_ord:
+                        st.info("Ningún abono cumple ese filtro.")
                     else:
-                        with st.expander("🚫 Anular esta factura"):
-                            st.caption("Anular no borra nada: la factura deja de "
-                                       "contar como deuda pero sigue en el "
-                                       "historial, y se puede reactivar. Es para "
-                                       "una factura que se registró por error o "
-                                       "que el laboratorio dio de baja.")
-                            _ok_anular = st.checkbox(
-                                "Sí, esta factura no se debe pagar",
-                                key=f"conf_anular_fac_lab_{_fid}")
-                            if st.button("Anular", key=f"btn_anular_fac_lab_{_fid}",
-                                         disabled=not _ok_anular):
-                                supabase.table("facturas_laboratorio").update({
-                                    "estado": "ANULADA", **sello_auditoria(),
-                                }).eq("id_factura_lab", _fid).execute()
-                                st.session_state.global_toast = "Factura anulada."
-                                st.session_state.trigger_clear_editar_fac_lab = _fid
-                                limpiar_cache_datos()
-                                st.rerun()
+                        def _etiqueta_pago(p):
+                            _f = _fac_por_id.get(p.get("id_factura_lab")) or {}
+                            _anu = str(p.get("estado") or "ACTIVO").upper() == "ANULADO"
+                            return (("⚪ " if _anu else "💵 ")
+                                    + f"{hora_co(p.get('fecha_pago'), '%d/%m/%Y')} · "
+                                    f"{str(_f.get('laboratorio') or '?').upper()} · "
+                                    f"{_f.get('numero_factura_lab') or 'sin número'} · "
+                                    f"${format_currency_co(p.get('monto'))} · "
+                                    f"{p.get('metodo_pago') or ''}"
+                                    + ("  (ANULADO)" if _anu else ""))
 
-                    if _f.get("modificado_por"):
-                        st.caption(f"✏️ Última corrección: {_f['modificado_por']} · "
-                                   f"{hora_co(_f.get('modificado_fecha'), '%d/%m/%Y %H:%M')}")
+                        _idx_pago = st.selectbox(
+                            "¿Qué abono?", range(len(_pagos_ord)), index=None,
+                            format_func=lambda i: _etiqueta_pago(_pagos_ord[i]),
+                            key="pago_lab_corregir",
+                            placeholder="Elige el abono que hay que arreglar")
+
+                        if _idx_pago is not None:
+                            _pg = _pagos_ord[_idx_pago]
+                            _pg_id = _pg.get("id_pago")
+                            _pg_anulado = str(_pg.get("estado") or "ACTIVO").upper() == "ANULADO"
+                            _fac_pg = _fac_por_id.get(_pg.get("id_factura_lab")) or {}
+                            _hay_estado_pago = columna_existe("pagos_laboratorio", "estado")
+
+                            # La factura a la que pertenece, con sus cifras: sin
+                            # esto no se sabe hasta cuánto se puede subir el abono.
+                            with st.container(border=True):
+                                st.markdown(
+                                    f"**Factura {_fac_pg.get('numero_factura_lab') or 'sin número'}** "
+                                    f"· {str(_fac_pg.get('laboratorio') or '?').upper()} "
+                                    f"· {_dmy(_fac_pg.get('fecha_factura'))}")
+                                pm1, pm2, pm3 = st.columns(3)
+                                pm1.metric("Total de la factura",
+                                           f"${format_currency_co(_fac_pg.get('total'))}")
+                                pm2.metric("Abonado en total",
+                                           f"${format_currency_co(_abonado_por.get(_pg.get('id_factura_lab'), 0))}")
+                                pm3.metric("Este abono",
+                                           f"${format_currency_co(_pg.get('monto'))}")
+                                st.caption(
+                                    f"Registrado por **{_pg.get('registrado_por') or '—'}** "
+                                    f"el {hora_co(_pg.get('fecha_pago'), '%d/%m/%Y a las %H:%M')}"
+                                    + (f" · gasto enlazado nº {_pg.get('id_gasto')}"
+                                       if _pg.get("id_gasto") else
+                                       " · sin gasto enlazado"))
+                                if _pg_anulado:
+                                    st.warning("Este abono está **anulado**: no cuenta para "
+                                               "el saldo de la factura ni para los gastos.")
+                                elif not _hay_estado_pago:
+                                    st.caption("ℹ️ Para poder anular abonos falta añadir la "
+                                               "columna `estado` en Supabase "
+                                               "(`migraciones/fase12_correcciones_noviembre.sql`).")
+
+                            _max_pg = float(_fac_pg.get("total") or 0)
+                            pc1, pc2 = st.columns(2)
+                            _nuevo_monto = pc1.number_input(
+                                "Monto corregido ($)", min_value=0, step=1000,
+                                value=int(float(_pg.get("monto") or 0)),
+                                key=f"monto_corr_{_pg_id}", disabled=_pg_anulado)
+                            _nuevo_metodo = pc2.selectbox(
+                                "Forma de pago", METODOS_PAGO_GASTO,
+                                index=(METODOS_PAGO_GASTO.index(_pg.get("metodo_pago"))
+                                       if _pg.get("metodo_pago") in METODOS_PAGO_GASTO else 0),
+                                key=f"metodo_corr_{_pg_id}", disabled=_pg_anulado)
+
+                            # Lo ya abonado sin contar este, para no dejar la
+                            # factura pagada de más al corregir.
+                            _otros = sum(float(p.get("monto") or 0) for p in _pagos_lab
+                                         if p.get("id_factura_lab") == _pg.get("id_factura_lab")
+                                         and p.get("id_pago") != _pg_id)
+                            if not _pg_anulado and (_otros + _nuevo_monto) > _max_pg + 0.5:
+                                st.error(f"⚠️ Con ese monto la factura quedaría pagada de más: "
+                                         f"su total es ${format_currency_co(_max_pg)} y entre "
+                                         f"todos los abonos sumarían "
+                                         f"${format_currency_co(_otros + _nuevo_monto)}.")
+                                _monto_ok = False
+                            else:
+                                _monto_ok = True
+                                if not _pg_anulado:
+                                    st.caption(
+                                        f"Con este monto la factura quedaría "
+                                        f"{'saldada' if (_otros + _nuevo_monto) >= _max_pg - 0.5 else 'debiendo $' + format_currency_co(_max_pg - _otros - _nuevo_monto)}.")
+
+                            def _mover_gasto_del_pago(pago, cambios):
+                                """El gasto que nació con el abono se mueve con él."""
+                                _gid = pago.get("id_gasto")
+                                if not _gid or _gid == "ERROR":
+                                    return False
+                                try:
+                                    supabase.table("gastos_caja").update(
+                                        {**cambios, **sello_auditoria()}
+                                    ).eq("id_gasto", _gid).execute()
+                                    return True
+                                except Exception:
+                                    return False
+
+                            if st.button("💾 Guardar la corrección", type="primary",
+                                         use_container_width=True, key=f"btn_corr_{_pg_id}",
+                                         disabled=_pg_anulado or not _monto_ok):
+                                if _nuevo_monto <= 0:
+                                    st.error("⚠️ El monto tiene que ser mayor que cero. Si el "
+                                             "abono no debió existir, anúlalo.")
+                                else:
+                                    supabase.table("pagos_laboratorio").update({
+                                        "monto": int(_nuevo_monto),
+                                        "metodo_pago": _nuevo_metodo,
+                                        **(sello_auditoria()
+                                           if columna_existe("pagos_laboratorio", "modificado_por")
+                                           else {}),
+                                    }).eq("id_pago", _pg_id).execute()
+                                    _con_gasto = _mover_gasto_del_pago(_pg, {
+                                        "monto": int(_nuevo_monto),
+                                        "metodo_pago": _nuevo_metodo,
+                                        "tipo_gasto": "DIARIO" if _nuevo_metodo == "EFECTIVO" else "MENSUAL",
+                                    })
+                                    st.session_state.global_toast = (
+                                        f"Abono corregido a ${format_currency_co(_nuevo_monto)}."
+                                        + (" El gasto se ajustó igual." if _con_gasto else
+                                           " Ojo: no tenía gasto enlazado que ajustar."))
+                                    limpiar_cache_datos()
+                                    st.rerun()
+
+                            # --- Lo que no se puede deshacer, al final y aparte.
+                            # Mismo patrón que al anular una factura: plegado,
+                            # con casilla de confirmación. Antes uno iba en un
+                            # desplegable y el otro suelto en una columna.
+                            if not _pg_anulado and _hay_estado_pago:
+                                with st.expander("🚫 Anular este abono"):
+                                    st.caption("Anular no borra nada: el abono deja de "
+                                               "contar y la deuda con el laboratorio vuelve "
+                                               "a subir. El gasto enlazado se anula con él, "
+                                               "y se puede reactivar.")
+                                    _ok_anular_p = st.checkbox(
+                                        "Sí, este abono no debió existir",
+                                        key=f"conf_anular_pago_{_pg_id}")
+                                    if st.button("Anular el abono",
+                                                 key=f"btn_anular_pago_{_pg_id}",
+                                                 disabled=not _ok_anular_p):
+                                        supabase.table("pagos_laboratorio").update({
+                                            "estado": "ANULADO", **sello_auditoria(),
+                                        }).eq("id_pago", _pg_id).execute()
+                                        _con_gasto = _mover_gasto_del_pago(_pg, {"estado": "ANULADO"})
+                                        st.session_state.global_toast = (
+                                            f"Abono de ${format_currency_co(_pg.get('monto'))} anulado. "
+                                            f"La deuda con "
+                                            f"{str(_fac_pg.get('laboratorio') or '').upper()} vuelve a subir."
+                                            + ("" if _con_gasto else
+                                               " Ojo: no tenía gasto enlazado que anular."))
+                                        limpiar_cache_datos()
+                                        st.rerun()
+                            elif _pg_anulado and _hay_estado_pago:
+                                if st.button("♻️ Reactivar el abono", use_container_width=True,
+                                             key=f"btn_react_pago_{_pg_id}"):
+                                    supabase.table("pagos_laboratorio").update({
+                                        "estado": "ACTIVO", **sello_auditoria(),
+                                    }).eq("id_pago", _pg_id).execute()
+                                    _mover_gasto_del_pago(_pg, {"estado": "ACTIVO"})
+                                    st.session_state.global_toast = "Abono reactivado."
+                                    limpiar_cache_datos()
+                                    st.rerun()
 
         # -------------------------------------------------------------
         # UN LABORATORIO, UN MES
@@ -9897,23 +10063,60 @@ elif modulo == "🧾 Pagos a Laboratorios":
             if not _facturas_lab:
                 st.info("Todavía no hay facturas de laboratorio registradas.")
             else:
-                _solo_pend = st.toggle("Solo las que tienen saldo", value=False,
-                                       key="hist_lab_solo_pend")
+                # El historial se leía entero, con todos los laboratorios
+                # mezclados y en el orden en que estaban guardadas las
+                # facturas. Para revisar la cuenta de UN laboratorio había
+                # que ir buscando sus filas a ojo.
+                #
+                # Ahora se elige el laboratorio y la lista sale de la
+                # factura con el abono más reciente a la del más antiguo,
+                # que es el orden en el que se revisa una cuenta: lo último
+                # que se movió, primero.
+                _labs_hist = sorted({str(f.get("laboratorio") or "").upper()
+                                     for f in _facturas_lab if f.get("laboratorio")})
+                hc1, hc2 = st.columns([3, 2])
+                _lab_hist = hc1.selectbox("Laboratorio", ["Todos"] + _labs_hist,
+                                          key="hist_lab_filtro")
+                with hc2:
+                    st.write("")
+                    _solo_pend = st.toggle("Solo las que tienen saldo", value=False,
+                                           key="hist_lab_solo_pend")
+
+                def _ultimo_abono_de(fid):
+                    """La fecha del abono más reciente de esa factura, o None."""
+                    _fechas = [str(p.get("fecha_pago") or "")
+                               for p in _pagos_lab
+                               if p.get("id_factura_lab") == fid and p.get("fecha_pago")]
+                    return max(_fechas) if _fechas else None
+
                 filas_h = []
                 for f in _facturas_lab:
                     _s = _saldo_de(f)
                     if _solo_pend and _s <= 0.5:
                         continue
+                    if (_lab_hist != "Todos"
+                            and str(f.get("laboratorio") or "").upper() != _lab_hist):
+                        continue
+                    _ult = _ultimo_abono_de(f.get("id_factura_lab"))
                     filas_h.append({
+                        "_orden": _ult or "",
                         "Laboratorio": str(f.get("laboratorio") or "").upper(),
                         "N° factura": f.get("numero_factura_lab") or "—",
                         "Fecha": str(f.get("fecha_factura"))[:10],
+                        "Último abono": (str(_ult)[:10] if _ult else "sin abonos"),
                         "Total": float(f.get("total") or 0),
                         "Abonado": _abonado_por.get(f.get("id_factura_lab"), 0),
                         "Saldo": _s,
                         "Estado": ("ANULADA" if str(f.get("estado")) == "ANULADA"
                                    else "PAGADA" if _s <= 0.5 else "PENDIENTE"),
                     })
+                # Primero las que tienen abono, de la más reciente a la más
+                # antigua. Las que nunca han recibido uno van al final, por
+                # fecha de factura: no tienen con qué ordenarse arriba.
+                filas_h.sort(key=lambda r: (r["_orden"] != "", r["_orden"] or r["Fecha"]),
+                             reverse=True)
+                for _r in filas_h:
+                    _r.pop("_orden", None)
                 if not filas_h:
                     st.success("✅ No hay facturas con saldo.")
                 else:
@@ -9927,9 +10130,19 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                f"abonado ${format_currency_co(df_h['Abonado'].sum())} · "
                                f"pendiente ${format_currency_co(df_h['Saldo'].sum())}")
 
-                if _pagos_lab:
-                    with st.expander(f"Ver los {len(_pagos_lab)} pagos registrados"):
-                        _fac_por_id = {f.get("id_factura_lab"): f for f in _facturas_lab}
+                _fac_por_id = {f.get("id_factura_lab"): f for f in _facturas_lab}
+                # Los pagos siguen el mismo filtro: si se está mirando un
+                # laboratorio, enseñar los abonos de todos los demás
+                # debajo no tiene sentido.
+                _pagos_hist = [
+                    p for p in _pagos_lab
+                    if _lab_hist == "Todos"
+                    or str((_fac_por_id.get(p.get("id_factura_lab")) or {})
+                           .get("laboratorio") or "").upper() == _lab_hist]
+                if _pagos_hist:
+                    _rotulo = (f"Ver los {len(_pagos_hist)} pagos registrados"
+                               + ("" if _lab_hist == "Todos" else f" de {_lab_hist}"))
+                    with st.expander(_rotulo):
                         df_p = pd.DataFrame([{
                             "Fecha": str(p.get("fecha_pago"))[:10],
                             "Laboratorio": str(_fac_por_id.get(
@@ -9939,7 +10152,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                             "Monto": float(p.get("monto") or 0),
                             "Método": p.get("metodo_pago") or "—",
                             "Registró": p.get("registrado_por") or "—",
-                        } for p in _pagos_lab]).sort_values("Fecha", ascending=False)
+                        } for p in _pagos_hist]).sort_values("Fecha", ascending=False)
                         st.dataframe(
                             df_p.style.format({"Monto": lambda x: f"${format_currency_co(x)}"}),
                             use_container_width=True, hide_index=True)
