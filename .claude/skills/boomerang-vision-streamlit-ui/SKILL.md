@@ -1,6 +1,6 @@
 ---
 name: boomerang-vision-streamlit-ui
-description: Reglas técnicas y convenciones de diseño para trabajar en la interfaz del ERP de Boomerang Visión (óptica colombiana, app Streamlit + Supabase). Úsala SIEMPRE que se vaya a tocar la interfaz de este proyecto -- mover, reorganizar o rediseñar pestañas/botones/formularios, agregar campos nuevos a un formulario, cambiar el layout de una pantalla, o cualquier ajuste visual/de interacción. También consúltala antes de escribir cualquier st.form(), st.tabs(), st.dialog(), st.expander() o number_input con botones +/-, incluso si el pedido no menciona "interfaz" explícitamente -- estas reglas evitan errores de runtime ya confirmados en producción (StreamlitInvalidFormCallbackError, StreamlitAPIException) y varios intentos fallidos de CSS que ya se probaron y no funcionan.
+description: Reglas técnicas, convenciones y hechos de los datos para trabajar en el ERP de Boomerang Visión (óptica colombiana, app Streamlit + Supabase, app.py de ~12.000 líneas). Úsala SIEMPRE que se vaya a tocar este proyecto -- la interfaz (pestañas, botones, formularios, layout, CSS), la lógica de negocio (facturación, consultorio, inventario, caja, laboratorios), los datos migrados del cuaderno viejo, la impresión de facturas, el caché, o las pruebas. Consúltala antes de escribir cualquier st.form(), st.tabs(), st.dialog(), st.expander(), st.pills(), st.toast(), st.date_input() o number_input con botones +/-, antes de tocar algo que lea o escriba en Supabase, y antes de dar por bueno un cambio sin correr las pruebas de pruebas/. Evita errores de runtime ya confirmados en producción (StreamlitInvalidFormCallbackError, StreamlitAPIException), varios intentos fallidos de CSS que ya se probaron, y errores de datos que llegaron a verse en pantalla (un proveedor llamado "NAN", la fórmula de otro paciente en una ficha, un gasto registrado dos veces).
 ---
 
 # UI/UX para el ERP de Boomerang Visión (Streamlit + Supabase)
@@ -206,11 +206,147 @@ estrechos** (columnas de un tercio o menos, donde el `?` cae físicamente cerca)
 Para todo lo demás, la ayuda va en un `st.caption()` -- se lee sin pasar el ratón
 por encima, que además es lo que hace falta en tablet.
 
+### 9. Hay una regla global de CSS que gana a `.st-key-` aunque pongas `!important`
+
+El CSS global de la app pinta un borde a TODOS los bloques verticales:
+
+```css
+[data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
+    border: 1px solid #d0d0d0 !important;
+    border-radius: 10px !important;
+    padding-bottom: 6px !important;
+}
+```
+
+Eso son **dos selectores de atributo (peso 0,2,0)**, y una sola clase
+`.st-key-mi_panel` pesa 0,1,0. Con `!important` en los dos lados gana el de más
+peso, o sea el global. Es exactamente el bug del "borde extra" del panel
+flotante: se quitaba el borde en la regla del panel y seguía ahí.
+
+**La forma correcta de ganarle** es subir el peso del selector propio, no repetir
+`!important`:
+
+```css
+/* 0,1,0 -- PIERDE contra la regla global */
+.st-key-bv_flotante { border: none !important; }
+
+/* 0,2,0 -- gana */
+[data-testid="stVerticalBlock"].st-key-bv_flotante { border: none !important; }
+```
+
+Un `:not(...)` también añade peso por sí solo, si hace falta otro truco. Y si
+estás depurando un borde o un fondo que "no se quita", lo primero es buscar la
+regla global, no añadir más `!important`.
+
+Dato suelto por si lo necesitas: el gris del borde al pasar el ratón es
+`#b8b8b8`. Y **no midas un color justo después de hacer clic** -- el estado
+`:active`/`:focus` te devuelve otro valor y acabas "arreglando" algo que no
+estaba roto (ya pasó).
+
+### 10. `st.pills` se DESELECCIONA al volver a pulsar la opción activa
+
+Un `st.pills` no es un grupo de radios: si pulsas la opción que ya está activa,
+la suelta y devuelve `None`. En el DOM se dibuja como `<button role="radio">`,
+así que parece un radio y no lo es.
+
+Consecuencias prácticas:
+
+- Si la opción que quieres ya viene elegida por defecto (por ejemplo "Fórmula del
+  Sistema" en Nueva Venta), **no la pulses**: la apagarías.
+- Al leer el valor hay que contar con `None`, no solo con las opciones válidas.
+
+### 11. Un `st.info`/`st.success` justo antes de `st.rerun()` no se ve nunca
+
+El `st.rerun()` vuelve a dibujar la página desde cero y se lleva el mensaje por
+delante. Para avisar de algo que ocurre justo antes de un rerun, el proyecto ya
+tiene el patrón del toast global:
+
+```python
+st.session_state.global_toast = "Factura #1234 actualizada."
+st.rerun()
+```
+
+Hay un bloque al principio de `app.py` que lo recoge y lo muestra con
+`st.toast(...)`. Este error ya estaba documentado en el propio archivo y se
+volvió a cometer: antes de poner un aviso, mira si después hay un `st.rerun()`.
+
+**Ojo al probar:** un `st.toast` se desvanece solo en unos segundos. No se puede
+comprobar en una prueba con una espera fija de 8 segundos (ya falló así). Para
+verificar que algo se guardó, lee la base; para verificar la pantalla, mira algo
+estable (que el formulario se cerró, que no hay alerta de error).
+
+### 12. El `<input>` de `st.date_input` está ESCONDIDO fuera de la pantalla
+
+En esta versión de Streamlit el campo de fecha que se ve no es un `<input>`: el
+input de verdad vive en un contenedor `hidden-dateinput-container` con
+`position: fixed` en las coordenadas `-1,-1`, y lo visible es un campo propio de
+react-aria partido en tres trozos con `role="spinbutton"` -- día, mes y año.
+
+Por eso **no se puede hacer clic en él, ni rellenarlo, ni enfocarlo y teclear**:
+el `fill()` escribe en un campo que nadie mira y la pantalla se queda en la fecha
+anterior. Esto tuvo la prueba del cuadre de caja mirando siempre el día de hoy
+(todo en ceros) sin que fallara.
+
+La forma que funciona está en el arnés de pruebas (`comun.poner_fecha`): hacer
+clic en el primer trozo y teclear día, mes y año seguidos; cada trozo salta al
+siguiente solo.
+
+### 13. El caché puede dejar la pantalla mintiendo: hay que limpiarlo al escribir
+
+Los datos se leen con envoltorios `@st.cache_data(ttl=60)` sobre
+`traer_todas_las_filas(...)`, que pagina de 1.000 en 1.000 porque PostgREST no
+devuelve más de 1.000 filas por petición (si alguna vez ves justo 1.000 filas de
+algo, es esto, no es que haya 1.000).
+
+**Después de CUALQUIER escritura hay que llamar a `limpiar_cache_datos()`.** El
+bug real: al guardar una venta no se limpiaba, el número de factura sugerido
+seguía siendo el ya usado y no se podía facturar dos veces seguidas -- la segunda
+avisaba de "número repetido" sobre una factura que acababa de crear el propio
+sistema.
+
+### 14. El panel flotante usa `@st.fragment`, y eso cambia cómo se recarga
+
+El buscador flotante de historial está dentro de un `@st.fragment`, así que
+dentro de él hay que usar `st.rerun(scope="fragment")`: un `st.rerun()` normal
+recarga la página entera y cierra el panel. Si añades algo ahí dentro, mira
+primero en qué fragmento estás.
+
+### 15. Quién ve qué módulo está escrito a mano en `app.py`
+
+El módulo de Consultorio solo se le muestra a una lista de documentos concretos:
+
+```python
+clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and user_id in ["...", "..."]) \
+               or user_rol == "doctor_limitado" else []
+```
+
+Dos cosas importantes: (a) si cambias esa lista, el módulo desaparece para quien
+lo usa a diario; (b) el arnés de pruebas **no copia esos documentos**, los lee de
+`app.py` con una expresión regular, para no duplicar cédulas de personas reales
+en el repositorio y para que las pruebas sigan funcionando si la lista cambia.
+
+A futuro esto debería vivir en la base (un rol por usuario), no en el código.
+
 ## Convenciones de diseño ya establecidas en este proyecto
 
-- **Paleta**: negro / blanco / rojo (`#e57373` como acento). Reutiliza ese color
-  para cualquier elemento nuevo que necesite destacar (botones primarios,
-  bordes de alerta, etc.), no introduzcas colores nuevos sin que te lo pidan.
+- **Paleta**: negro / blanco / rojo, y hay DOS rojos con papeles distintos:
+  - **`#d50000`, el rojo de acción** (botones, cualquier cosa con texto encima).
+    Está en `.streamlit/config.toml` como `primaryColor`. Es el que hay que usar
+    cuando algo tiene que destacar y lleva letra: da 5,48:1 de contraste con
+    blanco, por encima del 4,5:1 que pide la norma.
+  - **`#e57373`, el rojo de marca** (`COLOR_MARCA` en `app.py`), que **se queda
+    solo en adornos sin texto encima** -- bordes, líneas, iconos. Como color de
+    botón daba 2,99:1, medido en los botones reales, y por eso se dejó de usar
+    ahí. Para lo secundario también hay rosa `#ffb8b8`.
+
+  No inventes un rojo nuevo, y sobre todo no escribas un color a mano: hay una
+  paleta semántica con nombres (`COLOR_MARCA`, `COLOR_EXITO`, `COLOR_ALERTA`,
+  `COLOR_INFO`, `COLOR_URGENTE`) que existe precisamente porque llegó a haber
+  tres verdes distintos y tres ámbares para el mismo significado.
+- **El tema vive en `.streamlit/config.toml`**, no en CSS inyectado: eso
+  reemplazó ~250 líneas de `!important` y hace que Streamlit genere los estilos
+  correctos para todos los widgets. Antes de escribir CSS para un color, un
+  fondo o una tipografía, mira si es una opción del tema.
 - **Idioma**: todo en español (Colombia), incluyendo mensajes de error,
   `st.warning`/`st.error`/`st.success`, labels de campos y nombres de columnas
   mostradas al usuario.
@@ -237,6 +373,165 @@ por encima, que además es lo que hace falta en tablet.
   alfanumérico) o `es_documento_numerico()` (Facturación, solo dígitos) antes de
   persistir -- ya existe este patrón para evitar que se repita el bug real de un
   nombre tecleado por error en el campo de documento.
+
+## Los datos con los que de verdad trabajas
+
+Casi todos los errores que han llegado a verse en pantalla no eran de interfaz:
+eran de dar por supuesto algo de los datos. Esto está medido sobre la base real.
+
+- **Las graduaciones están escritas a mano, como texto.** Las columnas numéricas
+  de `historias_clinicas` (`esfera_od`, `cilindro_od`, `eje_od`...) están
+  **vacías en las 3.546 filas**: todo vive en campos de texto, y cada persona lo
+  escribió a su manera -- con coma, con punto, sin separador (`-075` son 0,75),
+  con grados (`x 0°`), con erratas (`+1,00.5,50X0`). Para pasar eso a números
+  está `_rx_a_numeros`, y la regla es **antes de inventar un número, no devolver
+  nada**: una graduación mal leída acaba en unas gafas mal hechas. Hay un
+  catálogo de 325 formas reales de escribirlo en
+  `pruebas/arnes/datos/formas_rx_muestra.json`.
+- **`origen` distingue lo migrado de lo nuevo**: `LEGADO` (volcado del cuaderno
+  viejo) o `ACTUAL` (registrado en el sistema). Cualquier cuenta que se le
+  presente al usuario como *tarea pendiente* tiene que excluir los `LEGADO`:
+  entraron con el estado que tuvieran el día del volcado y nadie los va a cerrar
+  uno por uno. El aviso de trabajos sin entregar decía 98 (el más antiguo, siete
+  años y medio) cuando de verdad eran 21.
+- **El NaN de pandas es verdadero para Python.** `str(x or "")` sobre un NaN
+  devuelve el texto `"nan"`, y así apareció en la gráfica de proveedores un
+  laboratorio llamado **NAN** que era el más grande de todos: eran las 4.403
+  facturas sin laboratorio. Para vaciar un valor hay que usar `pd.isna` dentro de
+  un `try` (cubre `None`, el NaN de numpy y el `NA` de pandas; `isinstance(x,
+  float)` NO cubre `pd.NA`).
+- **Los números de factura del cuaderno se repiten** entre años y entre hojas, así
+  que el número por sí solo no sirve para enlazar una fila antigua con una
+  factura: tienen que cuadrar también la hoja y la fecha
+  (`legado_cuadra_con_factura`, con `HOJAS_NUMERO_NO_ES_FACTURA` y un margen de 7
+  días). Si se afloja esto, a un paciente le aparece en su ficha el trabajo de
+  otra persona de otro año, que es el peor error posible aquí.
+- **Una cédula puede tener tres personas dentro.** Al importar el Excel la columna
+  se arrastró hacia abajo y hay filas seguidas con el mismo documento siendo
+  gente distinta. Por eso la ficha reparte: lo que coincide por nombre se muestra
+  como suyo, lo demás se aparta **con su nombre a la vista** para poder
+  corregirlo. Nunca te fíes solo de la cédula.
+- **Dos personas pueden compartir el celular** (una madre y su hija). La regla de
+  "es la misma persona" perdona letras de MÁS o de MENOS, pero no letras
+  CAMBIADAS, justo para que dos hermanas (`MARIA` / `MARTA` con el mismo
+  apellido) no se mezclen. Un aviso de más se confirma de un vistazo; dos fichas
+  mezcladas no se ven nunca.
+- **La fecha de un gasto migrado no tiene hora.** Los que vienen del volcado
+  tienen `00:00:00`, y de ahí sale la heurística `_registrado_en_sistema`. No es
+  elegante, pero es el único dato que los distingue.
+- **Hay cuatro tablas `historico_*` con 23.714 filas que la app no lee nunca.**
+  Antes de "arreglar" algo que falta, comprueba si el dato está ahí.
+
+## La factura no es HTML: es un PDF dentro de un componente
+
+Esto cambió y hay código (y había pruebas) mirando el diseño viejo:
+
+- La factura se arma con FPDF, se mete en un `components.html` como base64 (la
+  variable `B64` dentro del componente) y se muestra en un `<iframe id="visor">`.
+  **La clase `.bv-hoja` ya no existe**; si ves código buscándola, está muerto.
+- El botón `#btnImp` **no llama a `window.print()`**: crea en la PÁGINA PRINCIPAL
+  un iframe oculto (`bv-pdf-imprimir`) con el PDF como blob y le manda imprimir a
+  ese iframe. Se crea en la página principal a propósito: si el blob se crea
+  dentro del componente, la página no lo puede abrir. Y el iframe se oculta con
+  `left:-9999px`, **no** con `display:none`, porque un iframe sin caja no termina
+  de cargar el PDF y entonces no hay nada que imprimir.
+- Para comprobar qué sale en el papel, lo correcto es leer **ese** PDF (el arnés
+  tiene `pdf_para_imprimir()` y `texto_de_pdf()`), no una captura de pantalla ni
+  el `pg.pdf()` de la página.
+- **No dejes que una prueba llame al `print()` de verdad**: abrir la impresión
+  real revienta la pestaña en un Chromium sin pantalla (no trae visor de PDF).
+  Se intercepta `URL.createObjectURL` y se comprueba que el PDF se creó.
+
+## Las pruebas: existen, están en el repositorio y hay que correrlas
+
+```bash
+python3 pruebas/ejecutar.py --unitarias   # 11 pruebas, ~15 segundos
+python3 pruebas/ejecutar.py              # las 33, con navegador (~8 min)
+python3 pruebas/ejecutar.py -k factura   # solo las que hablen de facturas
+```
+
+- Las 22 del navegador levantan `app.py` de verdad en un Chrome de verdad contra
+  un Supabase de mentira (`pruebas/arnes/fakesupabase.py`, guarda en un JSON),
+  cada una sobre su propia **copia** de una base de demo y en un puerto libre.
+  **Nunca tocan la base real.**
+- Las 11 unitarias no arrancan la interfaz: sacan de `app.py` solo las funciones
+  que necesitan con `comun.funciones_de_app`. Si una función que una prueba pide
+  ya no existe (se renombró, o se movió dentro de otra función), la prueba
+  **falla** en vez de seguir con la mitad.
+- Tres resultados: `PASA`, `FALLA` y `NO SE PUDO`. **El tercero cuenta como
+  problema**, nunca como aprobado.
+- **Cada prueba tiene que poder fallar.** Al traer este banco de pruebas al
+  repositorio, seis de las del navegador -- consultorio, crear factura, editar
+  factura, inventario, cuadre de caja y el doble clic en gastos, o sea los
+  módulos centrales -- solo imprimían lo que encontraban: habrían dicho PASA con
+  el sistema roto. Si escribes una prueba nueva, asegúrate de que hay un `ok()`
+  que pueda dar falso, y de paso comprueba a mano que falla si rompes el código a
+  propósito.
+- Detalle de qué cubre cada una, cómo añadir una y qué datos pueden entrar:
+  `pruebas/README.md`.
+
+## Probar la interfaz de verdad: trampas del DOM ya pagadas
+
+Si vas a mirar la app con Playwright (es la única forma de comprobar de verdad un
+cambio de interfaz), estas te van a pasar:
+
+- **Las pestañas cerradas siguen en el DOM.** Un campo o una tabla de otra
+  pestaña aparece en los selectores aunque no se vea. Filtra siempre por
+  `visible=true`, o te acabas midiendo la tabla equivocada.
+- **`st.dataframe` se pinta en un canvas**: el texto NO está en el DOM. Hay que
+  leer las etiquetas de accesibilidad (`[role="gridcell"]`,
+  `[data-testid="glide-cell"]`), y el arnés ya trae `celdas()` para eso. Ojo con
+  el índice de columna: contar mal una columna me hizo reportar un fallo de
+  ordenación que no existía.
+- **El valor de un selectbox** está en el atributo `value` de su input, no en el
+  texto de la página.
+- **`help=` crea un botón duplicado de 0×0** que en móvil aparece ANTES en el
+  orden del DOM. Si cuentas botones o pulsas "el primero", te toca el fantasma.
+- **Nunca midas tiempos con una espera fija.** Si esperas 1,65 s y luego mides, el
+  número que sacas es tu propia espera. El arnés trae `quieta()`, que usa un
+  MutationObserver y devuelve cuándo dejó de cambiar la página de verdad. Este
+  error lo cometí dos veces seguidas.
+- Y la regla general: **cuando una prueba "pasa" sin haber hecho lo que dice,
+  sospecha de la prueba.** Tres de las de aquí llevaban tiempo buscando cosas que
+  ya no existían (`.bv-hoja`, el campo de fecha, el campo de anular con otro
+  nombre) e informaban "0 hojas" o se saltaban el flujo entero sin fallar.
+
+## Lo que NO entra al repositorio
+
+- **Ningún dato de paciente.** Ni nombres, ni celulares, ni documentos, ni
+  direcciones -- tampoco dentro de una prueba, un fixture o un mensaje de commit.
+  Las bases de demo usan documentos `10000000xx`, celulares `300123456x` y
+  nombres inventados. Si un caso de prueba viene de un caso real, se cambian los
+  nombres **conservando la forma** (las letras que cambian y dónde, los apellidos
+  que sobran, la abreviatura): así la prueba sigue midiendo lo mismo.
+- **Ninguna clave.** La `service_role` de Supabase y el `AUTH_SECRET` no se
+  escriben en el repositorio ni se pegan en el chat: van en los secretos de
+  Streamlit Cloud. El `.gitignore` ya cubre `.env` y `.streamlit/secrets.toml`.
+- Si necesitas un dato real para investigar, úsalo en la carpeta temporal de la
+  sesión y no lo copies al repositorio.
+
+## Migraciones de datos
+
+Van en `migraciones/faseNN_descripcion.sql`, numeradas, y cada una lleva:
+
+1. una tabla de respaldo con RLS de lo que se va a tocar, antes de tocarlo;
+2. el `UPDATE`/`INSERT` acotado (nunca sin `WHERE`);
+3. las filas que se excluyen a propósito, con el motivo escrito;
+4. el SQL para deshacerlo, al final del archivo.
+
+La base de producción tiene datos clínicos reales: primero se mira, después se
+escribe, y nada destructivo sin confirmación explícita del usuario.
+
+## `app.py` es 100 % CRLF
+
+El archivo tiene 12.056 saltos de línea y los 12.056 son CRLF. Si editas con un
+script (sed, python, un reemplazo masivo), **vuelve a normalizar y comprueba que
+quedan 0 LF sueltos** antes de dar el cambio por bueno:
+
+```python
+datos = open("app.py", "rb").read()
+print("LF sueltos:", datos.count(b"\n") - datos.count(b"\r\n"))   # tiene que ser 0
+```
 
 ## Proceso recomendado para cambios de interfaz
 
@@ -275,3 +570,23 @@ por encima, que además es lo que hace falta en tablet.
    parecido antes en este proyecto (ver reglas 3-4), no lo reintentes con una
    variación menor esperando un resultado distinto -- cambia de enfoque o
    pregunta directamente qué trade-off prefiere el usuario.
+6. **Comprueba antes de afirmar, también contra los datos.** Si vas a decirle al
+   usuario que algo pasa o no pasa en la base, mídelo (un `select` acotado, un
+   conteo) en vez de deducirlo del código. En este proyecto una afirmación mía
+   sobre "321 nombres escondidos en una columna equivocada" era falsa: eran
+   tipos de lente (POLY AR, CR BLUE), y solo se vio al contrastarlos con la
+   tabla de pacientes. Si te equivocas, corrígelo en una frase y sigue.
+7. **Antes de tocar un PR, mira si ya se mergeó.** Un PR cerrado puede estar
+   mergeado (`merged: true`); cerrar o rehacer uno que ya entró se pierde y no
+   se puede reabrir. Ya pasó aquí con el #46. Y una rama cuyo PR se mergeó
+   puede quedarse **detrás de main** mientras conserva commits sin mergear: lo
+   correcto es rebasarla sobre main, no forzar el push tal cual (así se
+   recuperó el commit de los contadores en el #53).
+
+## Si algo que lees aquí ya no cuadra con el código
+
+Esta skill se escribió a partir de errores reales, pero el código se mueve: la
+hoja HTML de la factura desapareció, el campo de fecha cambió de forma, el
+módulo de Historial se quitó. **Si una regla de aquí no cuadra con lo que ves en
+`app.py`, gana `app.py`** -- compruébalo, haz el cambio, y actualiza esta skill
+en el mismo PR. Una regla desactualizada hace perder más tiempo que no tenerla.
