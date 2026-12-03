@@ -429,6 +429,18 @@ eran de dar por supuesto algo de los datos. Esto está medido sobre la base real
   CAMBIADAS, justo para que dos hermanas (`MARIA` / `MARTA` con el mismo
   apellido) no se mezclen. Un aviso de más se confirma de un vistazo; dos fichas
   mezcladas no se ven nunca.
+- **La fecha `2019-01-01` no es una visita: es "no se sabe".** El volcado se la
+  puso a las 798 historias que no traían fecha, y para **537 pacientes** es la
+  más reciente que tienen. Cualquier pantalla que calcule "cuánto hace que no
+  viene" tiene que decir que esa fecha no es fiable en vez de restar desde ella.
+  Está en `nucleo/formato.FECHA_DEL_VOLCADO`.
+- **Quien lleva mucho sin venir no estaba en ninguna lista.** El Control Anual
+  miraba solo de 330 a 400 días: 27 personas, contra **2.315** que ya pasaron el
+  año y quedaban fuera (100 de 1 a 2 años, 532 de 2 a 4, 1.683 de más de 4). Hoy
+  se eligen por tramo (`nucleo/formato.TRAMOS_CONTROL`) y el selector dice
+  cuánta gente hay en cada uno. Si añades un tramo, que no deje huecos ni se
+  pise con otro: `pruebas/unitarias/prueba_hace_cuanto.py` lo comprueba día a
+  día hasta los 16 años.
 - **La fecha de un gasto migrado no tiene hora.** Los que vienen del volcado
   tienen `00:00:00`, y de ahí sale la heurística `_registrado_en_sistema`. No es
   elegante, pero es el único dato que los distingue.
@@ -472,16 +484,16 @@ Esto cambió y hay código (y había pruebas) mirando el diseño viejo:
 ## Las pruebas: existen, están en el repositorio y hay que correrlas
 
 ```bash
-python3 pruebas/ejecutar.py --unitarias   # 13 pruebas, ~15 segundos
-python3 pruebas/ejecutar.py              # las 38, con navegador (~4 min con --a-la-vez 4)
+python3 pruebas/ejecutar.py --unitarias   # 14 pruebas, ~15 segundos
+python3 pruebas/ejecutar.py              # las 40, con navegador (~4 min con --a-la-vez 5)
 python3 pruebas/ejecutar.py -k factura   # solo las que hablen de facturas
 ```
 
-- Las 25 del navegador levantan `app.py` de verdad en un Chrome de verdad contra
+- Las 26 del navegador levantan `app.py` de verdad en un Chrome de verdad contra
   un Supabase de mentira (`pruebas/arnes/fakesupabase.py`, guarda en un JSON),
   cada una sobre su propia **copia** de una base de demo y en un puerto libre.
   **Nunca tocan la base real.**
-- Las 13 unitarias no arrancan la interfaz: sacan de `app.py` solo las funciones
+- Las 14 unitarias no arrancan la interfaz: sacan de `app.py` solo las funciones
   que necesitan con `comun.funciones_de_app`. Si una función que una prueba pide
   ya no existe (se renombró, o se movió dentro de otra función), la prueba
   **falla** en vez de seguir con la mitad.
