@@ -1440,5 +1440,19 @@
    "resuelto_el": null
   }
  ],
- "respaldo_fichas_creadas": []
+ "respaldo_fichas_creadas": [],
+ "importado_excel_historias": [
+  {
+   "documento": "90000001",
+   "ocupacion": "EST. 8",
+   "ocupacion_limpia": "ESTUDIANTE",
+   "direccion": "CLL 1 #2-3"
+  },
+  {
+   "documento": "90000002",
+   "ocupacion": "HOGAR",
+   "ocupacion_limpia": "HOGAR",
+   "direccion": "CRA 9 #8-7"
+  }
+ ]
 }

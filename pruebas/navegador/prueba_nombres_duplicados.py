@@ -92,6 +92,17 @@ async def main(url):
            repr(creada.get("nombre_completo")))
         ok("se le puso el celular que traían las historias",
            creada.get("celular") == "3001112222", repr(creada.get("celular")))
+
+        # La ocupación y la dirección de esta persona ya estaban sacadas
+        # del Excel viejo, esperando a que su ficha existiera. Si la
+        # ficha nace sin ellas, ese dato se queda guardado para siempre
+        # sin que nadie vuelva a buscarlo.
+        ok("la ficha nace con la ocupación que esperaba del Excel",
+           creada.get("ocupacion") == "ESTUDIANTE",
+           f"{creada.get('ocupacion')!r} (se esperaba la versión limpia, "
+           f"no 'EST. 8')")
+        ok("y con la dirección",
+           creada.get("direccion") == "CLL 1 #2-3", repr(creada.get("direccion")))
         ok("queda apuntada para poder deshacerlo",
            any(r.get("documento") == "90000001"
                for r in db.get("respaldo_fichas_creadas", [])))
@@ -120,6 +131,10 @@ async def main(url):
         ok("NO se creó ficha para la cédula con dos personas",
            "90000002" not in docs,
            "se creó una ficha que taparía el nombre de una de las dos")
+        ok("ni aunque tuviera datos del Excel esperando",
+           "90000002" not in docs,
+           "tener ocupación y dirección guardadas no es motivo para crear "
+           "una ficha que no se debe crear")
         rev = {r["documento"]: r for r in db.get("revision_nombres_duplicados", [])}
         ok("pero queda marcado, para no volver a preguntarlo",
            rev.get("90000002", {}).get("decision") == "personas_distintas",
