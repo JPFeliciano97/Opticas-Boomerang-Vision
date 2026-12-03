@@ -3176,6 +3176,7 @@ TABLAS_RESPALDO = (
     ("historico_control_diario",  "HistoricoControlDiario",  "Histórico"),
     ("historico_monturas",        "HistoricoMonturas",       "Histórico"),
     ("respaldo_cedulas_registro", "RespCedulasRegistro",     "Migraciones"),
+    ("respaldo_fichas_creadas",   "RespFichasCreadas",       "Migraciones"),
     ("respaldo_documentos_pacientes", "RespDocumentosPacientes", "Migraciones"),
     ("respaldo_facturas_prueba",  "RespFacturasPrueba",      "Migraciones"),
     ("respaldo_fechas_1995",      "RespFechas1995",          "Migraciones"),
