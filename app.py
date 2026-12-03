@@ -2453,6 +2453,12 @@ CATEGORIAS_GASTO = [
     "BISEL",
     "NOMINA",
     "ARRIENDO Y ADMINISTRACION",
+    # El arriendo del apartamento no es el del local: lo paga el negocio
+    # pero es parte de lo que cuesta tener a Nelson y a Rosa, y se cuenta
+    # mitad y mitad entre los dos en "A quién le pagas". Mezclarlo con
+    # ARRIENDO Y ADMINISTRACION haría parecer que el local cuesta el
+    # doble de lo que cuesta.
+    "ARRIENDO APTO",
     "SERVICIOS PUBLICOS",
     "HONORARIOS POR CONSULTA",
     "HONORARIOS POR TURNO",
@@ -2649,6 +2655,7 @@ CONCEPTOS_FRECUENTES = [
     ("CONSULTA DRA ASTRID",    "HONORARIOS POR CONSULTA"),
     ("TURNO DOCTOR EXTERNO",   "HONORARIOS POR TURNO"),
     ("ARRIENDO LOCAL",         "ARRIENDO Y ADMINISTRACION"),
+    ("ARRIENDO APTO",          "ARRIENDO APTO"),
     ("ADMINISTRACION",         "ARRIENDO Y ADMINISTRACION"),
     ("ENEL",                   "SERVICIOS PUBLICOS"),
     ("CLARO INTERNET",         "SERVICIOS PUBLICOS"),
@@ -10645,6 +10652,19 @@ elif modulo == "📈 Analítica y Estadísticas":
     # Las categorías cuyo gasto es, en el fondo, pagarle a alguien.
     CATS_PERSONAL = ["NOMINA", "HONORARIOS POR CONSULTA", "HONORARIOS POR TURNO"]
 
+    # El arriendo del apartamento se parte por la mitad entre los dos.
+    #
+    # Aquí abajo hay un aviso que dice justo lo contrario para los pagos
+    # que nombran a los dos ("nelson y rosa"): esos NO se reparten,
+    # porque la descripción no dice cuánto fue de cada uno e inventar un
+    # 50/50 daría dos cifras falsas. No es una contradicción: allí el
+    # 50/50 sería una suposición y aquí es la regla del gasto -- el
+    # apartamento se paga a medias, y por eso se puede repartir sin
+    # inventar nada. Si algún mes no fuera a medias, ese mes se registra
+    # como dos gastos aparte.
+    CAT_ARRIENDO_APTO = "ARRIENDO APTO"
+    REPARTO_ARRIENDO_APTO = ("NELSON", "ROSA")
+
     def _persona_gasto(descripcion):
         """Quién hay detrás de un gasto de personal. None si no aplica."""
         d = str(descripcion or "")
@@ -11158,21 +11178,38 @@ elif modulo == "📈 Analítica y Estadísticas":
             # selector, dos tablas de la misma pantalla estarían
             # hablando de periodos distintos sin decirlo.
             base_p = [g for g in gastos_db
-                      if str(g.get("categoria_gasto") or "") in CATS_PERSONAL]
+                      if str(g.get("categoria_gasto") or "")
+                      in CATS_PERSONAL + [CAT_ARRIENDO_APTO]]
             if solo_sistema:
                 base_p = [g for g in base_p if _registrado_en_sistema(g)]
 
             filas_p = []
+            _hubo_arriendo_apto = False
             for g in base_p:
                 f = _fecha_gasto_dt(g)
                 if not f or f < _desde_m or f > _hoy_m:
                     continue
-                filas_p.append({"Mes": f.strftime("%Y-%m"),
+                _cat_g = str(g.get("categoria_gasto") or "")
+                _base = {"Mes": f.strftime("%Y-%m"),
+                         "Categoría": _cat_g,
+                         "Concepto": str(g.get("descripcion") or ""),
+                         "Fecha": f.strftime("%d/%m/%Y")}
+                if _cat_g == CAT_ARRIENDO_APTO:
+                    # Un solo gasto, dos filas de media: el dinero sale
+                    # una vez (y así está registrado), pero el costo es
+                    # de los dos. La mitad se calcula sobre el monto
+                    # guardado, no se teclea, para que no haya dos
+                    # cifras que puedan dejar de cuadrar.
+                    _hubo_arriendo_apto = True
+                    _mitad = float(g.get("monto") or 0) / 2
+                    for _quien in REPARTO_ARRIENDO_APTO:
+                        filas_p.append({**_base, "Persona": _quien,
+                                        "Monto": _mitad,
+                                        "Concepto": _base["Concepto"] + " (mitad)"})
+                    continue
+                filas_p.append({**_base,
                                 "Persona": _persona_gasto(g.get("descripcion")),
-                                "Monto": g.get("monto", 0),
-                                "Categoría": str(g.get("categoria_gasto") or ""),
-                                "Concepto": str(g.get("descripcion") or ""),
-                                "Fecha": f.strftime("%d/%m/%Y")})
+                                "Monto": g.get("monto", 0)})
 
             if not filas_p:
                 st.info("No hay gastos de personal registrados en la app "
@@ -11237,6 +11274,12 @@ elif modulo == "📈 Analítica y Estadísticas":
                                f"inventar un 50/50 daría dos cifras falsas en "
                                f"vez de una verdadera. Si separas esos pagos al "
                                f"registrarlos, esta fila desaparece sola.")
+                if _hubo_arriendo_apto:
+                    st.caption(
+                        f"🏠 El **arriendo del apartamento** va repartido mitad y "
+                        f"mitad entre {' y '.join(REPARTO_ARRIENDO_APTO).title()}: "
+                        f"es un solo gasto, registrado una sola vez, pero el costo "
+                        f"es de los dos. No es dinero que se les entregue a ellos.")
                 if PERSONA_SIN_ID in piv_p.index:
                     st.caption(f"{_money_md(piv_p.loc[PERSONA_SIN_ID, 'TOTAL'])} "
                                f"en pagos cuya descripción no nombra a nadie.")
