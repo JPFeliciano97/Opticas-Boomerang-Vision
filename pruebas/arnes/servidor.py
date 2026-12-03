@@ -16,6 +16,10 @@ import types
 
 AQUI = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI))
+# La raiz del repositorio, para que app.py pueda importar sus propios
+# modulos (nucleo/...). Al arrancar con `streamlit run servidor.py`, en
+# sys.path entra la carpeta de ESTE archivo, no la del proyecto.
+sys.path.insert(0, str(AQUI.parents[1]))
 
 # Respeta la base que le pasen. Antes la pisaba siempre con db.json:
 # una prueba podia preparar sus datos en otro archivo, ver que la app

@@ -20,7 +20,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import carpeta_salida, fuente_app, ok, terminar  # noqa: E402
+from comun import (archivos_de_la_app, carpeta_salida,  # noqa: E402
+                   fuente_app, ok, terminar)  # noqa: E402
 
 src = fuente_app()
 
@@ -70,16 +71,22 @@ import os  # noqa: E402
 import unicodedata  # noqa: E402
 import urllib.parse  # noqa: E402
 
+# Se recorren TODOS los ficheros de la aplicacion, no solo app.py: al
+# partirlo en modulos, funciones que dibujar_media_carta necesita
+# (format_rx_ui, dp_para_imprimir...) se fueron a nucleo/ y aqui
+# faltaban. La prueba lo caza al intentar dibujar el PDF de verdad.
 trozos = []
-for nodo in ast.parse(src).body:
-    if isinstance(nodo, (ast.FunctionDef, ast.ClassDef)):
-        trozos.append(ast.get_source_segment(src, nodo))
-    elif isinstance(nodo, ast.Assign):
-        try:
-            compile(ast.Expression(nodo.value), "<x>", "eval")
-            trozos.append(ast.get_source_segment(src, nodo))
-        except Exception:
-            pass
+for archivo in archivos_de_la_app():
+    fuente = archivo.read_text(encoding="utf-8")
+    for nodo in ast.parse(fuente).body:
+        if isinstance(nodo, (ast.FunctionDef, ast.ClassDef)):
+            trozos.append(ast.get_source_segment(fuente, nodo))
+        elif isinstance(nodo, ast.Assign):
+            try:
+                compile(ast.Expression(nodo.value), "<x>", "eval")
+                trozos.append(ast.get_source_segment(fuente, nodo))
+            except Exception:
+                pass
 
 ns = {"re": re, "os": os, "datetime": datetime.datetime,
       "timezone": datetime.timezone, "timedelta": datetime.timedelta,

@@ -20,38 +20,62 @@ import hmac
 import hashlib
 import logging
 
-# =====================================================================
-# 1. CONFIGURACIÓN INICIAL DE PÁGINA Y ESTILOS (MODO CLARO CON ACENTOS SUAVES)
-# =====================================================================
-# Zona horaria Colombia GMT-5
-TZ_CO = timezone(timedelta(hours=-5))
+# Lo que app.py sabe hacer sin interfaz ni base de datos vive en
+# nucleo/. Se movio tal cual, sin cambiar una linea, y lo cubren las
+# pruebas de pruebas/unitarias.
+from nucleo.nombres import (casilla_nombra_a_varios,
+                           filtro_nombre_por_palabras,
+                           nombres_en_la_casilla,
+                           nombres_son_la_misma_persona,
+                           normalizar_texto_busqueda,
+                           _sanitizar_para_filtro_postgrest)
+from nucleo.legado import (filtro_busqueda_factura,
+                          HOJAS_NUMERO_NO_ES_FACTURA,
+                          legado_cuadra_con_factura,
+                          telefonos_de,
+                          valor_numerico_factura)
+from nucleo.graduaciones import (_rx_a_numeros,
+                                 build_rx_string,
+                                 dnp_por_ojo,
+                                 dp_para_imprimir,
+                                 format_add,
+                                 format_rx_ui,
+                                 get_cerca_rx,
+                                 interpretar_adicion,
+                                 interpretar_rx,
+                                 normalizar_cil_eje,
+                                 parse_dp_individual,
+                                 rx_del_trabajo,
+                                 rx_string_a_numeros,
+                                 tiene_formula)
+from nucleo.formato import (ENTREGA_PENDIENTE,
+                            ESTADO_LAB_ENTREGADO,
+                            FECHA_DEL_VOLCADO,
+                            TRAMOS_CONTROL,
+                            TZ_CO,
+                            clean_numeric_string,
+                            dias_abierto,
+                            dias_en_vitrina,
+                            entrega_a_fecha,
+                            estado_entrega,
+                            format_currency_co,
+                            formatear_campo_money,
+                            formatear_entrega,
+                            formatear_numero_factura_display,
+                            hace_cuanto,
+                            hora_co,
+                            tramo_contiene,
+                            now_co,
+                            orden_por_entrega,
+                            parse_money_co,
+                            sumar_dias_habiles)
+from nucleo.documentos import (documento_parece_valido,
+                               es_documento_numerico)
 
 
-def now_co():
-    """Retorna datetime actual en hora Colombia (GMT-5)."""
-    return datetime.now(TZ_CO)
 
 
-def hora_co(fecha_iso_str, formato="%H:%M"):
-    """
-    Extrae la hora de un timestamp ISO guardado en la BD, garantizando
-    que se muestre en hora Colombia sin importar en qué zona horaria
-    la haya devuelto Postgres/PostgREST. Postgres normaliza las
-    columnas timestamptz a UTC al leerlas de vuelta -- tomar el string
-    crudo con [11:16] asumiendo que sigue en hora Colombia mostraba la
-    hora equivocada (esto causó el reporte de gastos "guardados 4
-    horas tarde"). Nunca lanza excepción: ante formato irreconocible
-    devuelve "--:--".
-    """
-    if not fecha_iso_str:
-        return "--:--"
-    try:
-        dt = datetime.fromisoformat(str(fecha_iso_str).replace("Z", "+00:00"))
-        if dt.tzinfo is not None:
-            dt = dt.astimezone(timezone(timedelta(hours=-5)))
-        return dt.strftime(formato)
-    except (ValueError, TypeError):
-        return "--:--"
+
 
 # initial_sidebar_state="auto", no "expanded": en un teléfono el menú
 # se abría encima de todo al entrar y tapaba el 77% de la pantalla,
@@ -694,18 +718,6 @@ def _max_numero_factura_real():
                default=0)
 
 
-def tiene_formula(historia):
-    """¿Esta historia clínica trae una fórmula de verdad?
-
-    No basta con mirar si el campo está vacío: cuando se factura con
-    "No aplica", la fórmula se guarda como el TEXTO "N/A", que no está
-    vacío y pasaba por fórmula buena.
-    """
-    for campo in ("rx_final_od", "rx_final_oi"):
-        valor = str((historia or {}).get(campo) or "").strip().upper()
-        if valor and valor not in ("N/A", "NA", "-", "NINGUNA", "SIN RX"):
-            return True
-    return False
 
 
 def recaudos_por_factura(numeros):
@@ -881,157 +893,15 @@ if not st.session_state.user_info:
                            "al recargar.")
     st.stop()
 
-# =====================================================================
-# 4. FUNCIONES DE FORMATEO Y PDF (sin cambios)
-# =====================================================================
-def clean_numeric_string(val_str):
-    """Deja solo los dígitos. Sirve para teléfonos y documentos.
-    NO usar para dinero: descarta el separador decimal, de modo que
-    "5.500,00" se convierte en 550000. Para importes usar parse_money_co."""
-    val = str(val_str).strip()
-    if not val: return ""
-    return "".join(c for c in val if c.isdigit())
 
 
-def parse_money_co(val_str):
-    """
-    Interpreta un importe en pesos tal y como lo escribe una persona.
-
-    El problema que resuelve: antes los montos se leían con
-    clean_numeric_string, que borra TODO lo que no sea dígito. Así,
-    escribir "5.500,00" guardaba 550.000 y "2.100.000,00" guardaba
-    210 millones -- el importe quedaba multiplicado por 10 elevado al
-    número de decimales, en silencio y sin ningún aviso.
-
-    Regla: si tras el último separador quedan 1 o 2 dígitos, ese
-    separador es el decimal y esa parte se descarta (el peso colombiano
-    no maneja centavos en caja). Cualquier otro punto o coma es
-    separador de miles. Acepta símbolos y texto alrededor.
-    """
-    if val_str is None:
-        return 0
-    if isinstance(val_str, (int, float)):
-        return int(val_str)
-    txt = str(val_str).strip()
-    if not txt:
-        return 0
-    negativo = txt.startswith("-")
-    limpio = re.sub(r"[^0-9.,]", "", txt)
-    if not limpio:
-        return 0
-    ultimo = max(limpio.rfind("."), limpio.rfind(","))
-    if ultimo != -1 and len(limpio) - ultimo - 1 in (1, 2):
-        limpio = limpio[:ultimo]          # descarta la parte decimal
-    digitos = re.sub(r"[^0-9]", "", limpio)
-    if not digitos:
-        return 0
-    valor = int(digitos)
-    return -valor if negativo else valor
 
 
-def formatear_campo_money(val_str):
-    """Normaliza lo que hay en un campo de dinero: interpreta y reescribe.
-    Al salir del campo, "5.500,00" se muestra ya como "5.500", de modo
-    que la persona ve el importe que realmente se va a guardar."""
-    return format_currency_co(parse_money_co(val_str))
-
-def valor_numerico_factura(numero_factura):
-    """
-    Extrae el valor numérico de un numero_factura para ORDENAR, sin
-    importar si es real ('5422'), legado ('LEG-2385', 'LEG-TR00001')
-    o una venta menor ('MEN-20260805114523123456'). Como TRABAJOS.xlsx
-    y REGISTRO_DIARIO.xlsx comparten la misma numeración secuencial del
-    negocio, ordenar por este valor da un orden cronológico confiable
-    -- más confiable que fecha_venta como texto, que puede tener
-    inconsistencias de formato entre orígenes. Las ventas menores usan
-    un timestamp como número, que naturalmente las ordena de últimas
-    (son siempre las más recientes al momento de crearse).
-    """
-    nf = str(numero_factura or "")
-    if nf.startswith("LEG-"):
-        resto = nf[4:]
-        if resto.startswith("TR"):
-            resto = resto[2:]
-        resto = resto.split("-", 1)[0]  # quita sufijo de desambiguación (-B, -C...)
-    elif nf.startswith("MEN-"):
-        resto = nf[4:]
-    else:
-        resto = nf
-    try:
-        return int(resto)
-    except ValueError:
-        return -1  # no interpretable: al final
 
 
-def formatear_numero_factura_display(numero_factura):
-    """
-    Solo para VISUALIZACIÓN: convierte 'LEG-2670' -> '2670' y preserva
-    sufijos de desambiguación ('LEG-2347-B' -> '2347-B'). Las ventas
-    menores ('MEN-...') se muestran como 'Venta menor'. Las facturas
-    reales (sin prefijo especial) se muestran tal cual. El valor
-    original completo se sigue usando internamente para keys de
-    widgets y operaciones en BD.
-
-    'LEG-TR02385' se muestra como 'TR2385', CON el prefijo visible: el
-    contador TR NO es un número de factura (ver
-    filtro_busqueda_factura), y mostrarlo como '2385' hacía que un
-    registro legado sin número apareciera -- incluido en el PDF
-    impreso que se entrega al paciente -- con el número de factura de
-    otra persona distinta.
-    """
-    nf = str(numero_factura or "")
-    if nf.startswith("MEN-"):
-        return "Venta menor"
-    if not nf.startswith("LEG-"):
-        return nf
-    resto = nf[4:]
-    if resto.startswith("TR") and resto[2:].isdigit():
-        return f"TR{resto[2:].lstrip('0') or '0'}"
-    partes = resto.split("-", 1)
-    numero = partes[0].lstrip("0") or "0"
-    sufijo = f"-{partes[1]}" if len(partes) > 1 else ""
-    return f"{numero}{sufijo}"
 
 
-def filtro_busqueda_factura(termino):
-    """
-    Construye la parte 'numero_factura.eq...' de un filtro .or_() que
-    encuentra una factura sin importar si el usuario escribió el
-    número corto ('2385'), el número con sufijo de desambiguación tal
-    como quedó guardado ('2096A', '2087 .A', '2075 VILLAS') o el valor
-    completo de la BD ('LEG-2385').
 
-    'LEG-TR{contador:05d}' NO es un número de factura: es un contador
-    interno que se asignó al migrar los registros legados que NO
-    traían número. Sus valores (1..3437) chocan por casualidad con
-    números de factura reales -- en la base de producción hay 1.589
-    números en los que existen a la vez 'LEG-{n}' y 'LEG-TR{n}', y son
-    transacciones de pacientes DISTINTOS (ni una comparte fecha ni
-    nombre). Mientras un número escrito a secas resolvía también al
-    contador TR, buscar '2385' en Reimprimir, Recaudar Saldo o Anular
-    devolvía el registro equivocado, porque esos tres sitios toman la
-    primera fila ordenada por fecha y el registro TR siempre es el más
-    reciente.
-
-    Por eso un número a secas nunca resuelve a un TR. Para llegar a
-    esos registros hay que escribir el contador explícitamente
-    ('TR2385') o buscarlos por cédula / nombre del paciente.
-
-    Devuelve una lista de condiciones para unir con coma en .or_().
-    """
-    t = str(termino or "").strip().upper()
-    # Los separadores de PostgREST romperían la expresión .or_() que se
-    # arma con estas condiciones; ningún número de factura real los usa.
-    for caracter in ',()"\'':
-        t = t.replace(caracter, "")
-    if not t:
-        return []
-    condiciones = [f"numero_factura.eq.{t}"]
-    if not t.startswith("LEG-"):
-        condiciones.append(f"numero_factura.eq.LEG-{t}")
-    if t.startswith("TR") and t[2:].isdigit():
-        condiciones.append(f"numero_factura.eq.LEG-TR{t[2:].zfill(5)}")
-    return condiciones
 
 
 # =====================================================================
@@ -1113,95 +983,13 @@ def traer_todas_las_filas(tabla, filtros_fn=None, orden_col=None, orden_desc=Tru
     return todas
 
 
-def normalizar_texto_busqueda(v):
-    """Mayúsculas, sin tildes, espacios colapsados -- para agrupar identidades."""
-    if not v:
-        return ""
-    s = str(v).strip().upper()
-    reemplazos = {"Á":"A","É":"E","Í":"I","Ó":"O","Ú":"U","Ñ":"N","Ü":"U"}
-    for a, b in reemplazos.items():
-        s = s.replace(a, b)
-    return re.sub(r"\s+", " ", s).strip()
 
 
-def _sanitizar_para_filtro_postgrest(texto):
-    """
-    Quita caracteres que PostgREST interpreta como separadores especiales
-    dentro del mini-lenguaje de .or_() (coma, paréntesis) antes de
-    interpolar texto de búsqueda del usuario en un filtro. Sin esto, un
-    nombre con coma o paréntesis podía romper el parseo del filtro
-    completo (la búsqueda fallaba silenciosamente, capturada solo por
-    el try/except general).
-    """
-    return re.sub(r"[,()]", " ", str(texto or "")).strip()
 
 
-# Hojas del registro antiguo cuyo número NO es un número de factura.
-# Llevan numeración propia, y choca con la de las facturas: la fila 596
-# de "TRABAJOS PARA REALIZAR (B)" lleva el número 1406, que en 2019 fue
-# la factura de otra persona.
-#
-# No es una sospecha, está medido. Se comprobó de dos maneras
-# independientes -- si la fecha cuadra, y si el nombre del registro es
-# el mismo que el de la factura -- y las dos señalan a las mismas
-# hojas:
-#
-#   hoja                         nombre ok   nombre mal
-#   LENTES OFTALMICOS                  685            2
-#   TRABAJOS 2022                      904           18
-#   LENTES DE CONTACTO                  43            1
-#   TRABAJOS PARA REALIZAR (A)          34           11
-#   SR ROSA / SR EUGENIA                 3           14   <- falso
-#   TRABAJOS PARA REALIZAR (B)           0            5   <- falso
-#
-# "SR ROSA / SR EUGENIA" es el cuaderno de un tercero: 64 de sus 81
-# coincidencias caen sobre facturas del sistema NUEVO, y ninguna de sus
-# filas tiene fecha, así que no hay con qué desmentirlas. (B) y (C) son
-# el cuaderno de pedidos al laboratorio y no traen nombre, cédula ni
-# celular: no son la ficha de nadie.
-#
-# Estas filas NO se cruzan por número. Se siguen viendo por nombre,
-# cédula o celular como cualquier otra.
-HOJAS_NUMERO_NO_ES_FACTURA = ("TRABAJOS PARA REALIZAR (B)",
-                              "TRABAJOS PARA REALIZAR (C)",
-                              "SR ROSA / SR EUGENIA")
-
-# Margen al comparar la fecha del registro con la de la factura. El
-# mismo trabajo quedó anotado en el cuaderno y facturado con uno o dos
-# días de diferencia bastantes veces; más de una semana ya no es el
-# mismo trabajo, es el número repetido de otro año.
-DIAS_MARGEN_FECHA_LEGADO = 7
 
 
-def legado_cuadra_con_factura(fila_legado, fecha_venta):
-    """
-    ¿La fila del registro antiguo y la factura son el MISMO trabajo?
 
-    Coincidir en el número no alcanza: la numeración del cuaderno de
-    pedidos se repite con la de las facturas de otros años. Se exige
-    que las fechas estén a menos de una semana. Si la fila del registro
-    no tiene fecha no se puede comprobar, y entonces solo se acepta
-    cuando viene de una hoja que no choca.
-
-    Sobre los datos reales esto deja ~1.700 uniones comprobadas y
-    descarta las ~190 que eran el número repetido de otro año.
-    """
-    if (fila_legado or {}).get("hoja") in HOJAS_NUMERO_NO_ES_FACTURA:
-        return False
-    f_leg = str((fila_legado or {}).get("fecha") or "")[:10]
-    f_ven = str(fecha_venta or "")[:10]
-    if not f_leg:
-        # Sin fecha en el registro: no hay con qué comprobarlo, pero la
-        # hoja no choca, así que el número vale.
-        return True
-    if not f_ven:
-        return True
-    try:
-        d_leg = datetime.strptime(f_leg, "%Y-%m-%d")
-        d_ven = datetime.strptime(f_ven, "%Y-%m-%d")
-    except ValueError:
-        return False
-    return abs((d_ven - d_leg).days) <= DIAS_MARGEN_FECHA_LEGADO
 
 
 def otras_personas_con_celular(celulares, nombre_actual):
@@ -1241,233 +1029,23 @@ def otras_personas_con_celular(celulares, nombre_actual):
     return otras
 
 
-# Lo que delata a una empresa dentro del campo del nombre. En el
-# registro hay 12 filas así: la gafa es de una persona y la factura va a
-# nombre de su empresa, con las dos cosas en la misma casilla
-# separadas por una barra.
-# La empresa no es un paciente y no cuenta como "otra persona".
-_MARCAS_DE_EMPRESA = ("SAS", "S.A.S", "SA.S", "LTDA", "S.A.", "E.U.", "EU",
-                      "SOCIEDAD", "COMPANIA", "COMPAÑIA", "EMPRESA")
 
 
-def nombres_en_la_casilla(texto):
-    """
-    Los nombres de PERSONA que trae una casilla de nombre.
-
-    En el Excel hay 37 casillas con una barra. Casi siempre son dos
-    personas de la misma familia -- la mamá y el hijo, con la gafa
-    anotada en una sola línea --, y en 2 de ellas lo que va al otro
-    lado es la empresa que pagó, que no es un paciente.
-
-    Devuelve solo las personas, en orden, sin la empresa.
-    """
-    partes = [p.strip() for p in re.split(r"[/\\]", str(texto or "")) if p.strip()]
-    personas = []
-    for p in partes:
-        up = normalizar_texto_busqueda(p)
-        if any(re.search(r"(?:^|[\s.])" + re.escape(m) + r"(?:$|[\s.])", up)
-               for m in _MARCAS_DE_EMPRESA):
-            continue            # es la empresa, no una persona
-        if up:
-            personas.append(up)
-    return personas
 
 
-def casilla_nombra_a_varios(texto):
-    """¿La casilla trae a DOS personas distintas? (sin contar la empresa)"""
-    personas = nombres_en_la_casilla(texto)
-    if len(personas) < 2:
-        return False
-    primera = personas[0]
-    return any(not _mismo_nombre_suelto(primera, otra) for otra in personas[1:])
 
 
-def nombres_son_la_misma_persona(uno, otro):
-    """
-    ¿Estos dos nombres son de la misma persona, escritos distinto?
-
-    Sirve para no dar un aviso donde no hay nada que avisar. Sobre los
-    datos reales, de 1.690 parejas de factura y registro unidas por su
-    número, 1.664 traen el nombre idéntico. De las 26 que no:
-
-      · 3 son una abreviatura de la otra: el nombre completo en un
-        lado y el mismo sin el segundo nombre en el otro
-      · 3 son una errata de una o dos letras en el apellido
-      · 20 son personas distintas de verdad
-
-    Solo esas 20 merecen el aviso. Un aviso que salta donde no pasa
-    nada acaba ignorándose, y entonces tampoco se ve el que sí importa.
-
-    Cuando una casilla trae dos nombres separados por barra, basta con
-    que UNO de ellos sea esta persona: la fila le pertenece también. Que
-    además traiga a otra persona se avisa aparte, al mostrarla, porque
-    ahí lo dudoso no es de quién es la fila sino de quién es la fórmula.
-    """
-    for a in nombres_en_la_casilla(uno) or [normalizar_texto_busqueda(uno)]:
-        for b in nombres_en_la_casilla(otro) or [normalizar_texto_busqueda(otro)]:
-            if _mismo_nombre_suelto(a, b):
-                return True
-    return False
 
 
-def _mismo_nombre_suelto(uno, otro):
-    """Compara DOS nombres ya sueltos, sin barras de por medio."""
-    a = normalizar_texto_busqueda(uno)
-    b = normalizar_texto_busqueda(otro)
-    if not a or not b:
-        return True          # sin con qué comparar, no se inventa un aviso
-    if a == b:
-        return True
-    # Uno abrevia al otro: cada palabra del corto está en el largo, sea
-    # igual o como inicial ("CARLOS A. PEREZ" es "CARLOS ANDRES PEREZ").
-    corto, largo = (a, b) if len(a) <= len(b) else (b, a)
-    disponibles = largo.replace(".", "").split()
-    todas = True
-    for palabra in corto.replace(".", "").split():
-        pareja = None
-        for cand in disponibles:
-            if cand == palabra or (
-                    len(palabra) == 1 and cand.startswith(palabra)) or (
-                    len(cand) == 1 and palabra.startswith(cand)):
-                pareja = cand
-                break
-        if pareja is None:
-            todas = False
-            break
-        disponibles.remove(pareja)
-    if todas:
-        return True
-
-    # Una errata, pero SOLO de letras sobrantes o que faltan, nunca de
-    # letras cambiadas.
-    #
-    # Un apellido al que le sobran dos letras frente al mismo apellido
-    # bien escrito es la misma señora. Pero dos nombres de pila que se
-    # diferencian en UNA letra cambiada se parecen igual de mucho y
-    # son dos personas -- y si comparten el celular, son dos hermanas.
-    # Una letra CAMBIADA en un nombre corto es casi siempre otro
-    # nombre; una letra de más o de menos es casi siempre un dedazo.
-    #
-    # Esto deja fuera algún caso real -- un apellido con una sola letra
-    # cambiada -- y se acepta a sabiendas: ahí sale un aviso de más, que
-    # se confirma de un vistazo. Mezclar a dos hermanas no se ve nunca.
-    comparador = difflib.SequenceMatcher(None, a, b)
-    if comparador.ratio() < 0.85:
-        return False
-    return not any(op == "replace" for op, *_ in comparador.get_opcodes())
 
 
-def telefonos_de(texto):
-    """
-    Saca TODOS los celulares de una celda del registro antiguo.
-
-    En el Excel es normal que una misma casilla traiga dos números
-    ("3001112233-3004445566": el del paciente y el de quien lo
-    acompaña), y a veces un número pegado a una nota
-    ("313111223344LENTE IZQUIERDO").
-
-    Por eso aquí no vale quedarse con un solo número: se buscan todas
-    las tiras de 10 dígitos que empiecen por 3, que es como son los
-    celulares en Colombia. Los fijos de 7 dígitos se devuelven aparte
-    solo si no apareció ningún celular, porque un fijo lo comparte
-    media familia y agrupa de más.
-    """
-    digitos = re.sub(r"\D", " ", str(texto or ""))
-    celulares = []
-    for tira in digitos.split():
-        # Barrido de izquierda a derecha SIN solaparse. Si se probaran
-        # todas las posiciones, "313111223344" daría dos números: el
-        # bueno (3131112233) y uno inventado dos dígitos más allá
-        # (3111223344), que podría ser el celular de otra persona real.
-        # Ese fue el error de la columna tel10 y no se repite aquí.
-        i = 0
-        while i <= len(tira) - 10:
-            if tira[i] == "3":
-                cand = tira[i:i + 10]
-                if cand not in celulares:
-                    celulares.append(cand)
-                i += 10
-            else:
-                i += 1
-    if celulares:
-        return celulares
-    fijos = [t for t in digitos.split() if len(t) == 7]
-    return fijos
 
 
-# Letras que suenan igual y se escriben distinto, para poder encontrar
-# a alguien sin copiar su nombre tal cual está guardado.
-#
-# Dos cosas se mezclan aquí:
-#
-#   · La TILDE. "PENA" tiene que encontrar a "PEÑA" y "GOMEZ" a
-#     "GÓMEZ": hay unas 500 filas con tilde entre pacientes, facturas
-#     e historias.
-#   · El SONIDO. En Colombia la misma persona aparece escrita de las
-#     dos maneras según quién teclee. El caso que lo destapó: un
-#     apellido escrito con S en el sistema y con Z en el registro
-#     antiguo -- la misma persona, confirmado por su celular. Lo
-#     mismo pasa con la B y la V, y con la I y la Y.
-#
-# No se mezcla la G con la J ni se hace opcional la H: ahí los falsos
-# positivos empiezan a salir más caros que los aciertos.
-_LETRAS_CON_TILDE = {"A": "AÁÀÂÄ", "E": "EÉÈÊË", "I": "IÍÌÎÏY",
-                     "O": "OÓÒÔÖ", "U": "UÚÙÛÜ", "N": "NÑ",
-                     "C": "CÇSZ", "S": "SZCÇ", "Z": "ZSCÇ",
-                     "B": "BV", "V": "VB", "Y": "YIÍÌÎÏ"}
-
-# Palabras más cortas que esto no se exigen: son los "DE", "LA", "DEL"
-# que unos escriben y otros no, y exigirlos deja fuera al paciente.
-LARGO_MINIMO_PALABRA = 3
 
 
-def _patron_con_tildes(palabra):
-    """Una palabra convertida en expresión regular tolerante a tildes."""
-    trozos = []
-    for ch in palabra:
-        variantes = _LETRAS_CON_TILDE.get(ch)
-        if variantes:
-            trozos.append("[" + variantes + "]")
-        elif ch.isalnum():
-            trozos.append(ch)
-        # Lo demás (puntos, guiones, comillas) se descarta: no ayuda a
-        # buscar y además son caracteres con significado en el filtro.
-    return "".join(trozos)
 
 
-def filtro_nombre_por_palabras(columna, texto):
-    """
-    Busca un nombre por PALABRAS SUELTAS, en cualquier orden.
 
-    Antes se exigía que lo escrito apareciera tal cual y SEGUIDO, así
-    que escribir el nombre y el último apellido no encontraba a quien
-    lleva un segundo nombre en medio.
-
-    Medido sobre la base: de 14.217 nombres de dos o más palabras,
-    así solo se hallaban 5.701. Fallaba en 8.516, el 60%.
-
-    Ahora cada palabra va por su cuenta y tienen que estar TODAS, en el
-    orden que sea y sin importar lo que haya en medio. Así se puede
-    escribir lo que se recuerde del paciente -- el nombre y un
-    apellido, o los dos apellidos -- sin copiarlo textual.
-
-    Las tildes dan igual en los dos sentidos: se escriban o no.
-    """
-    # Se parte por cualquier cosa que no sea letra o número, no solo
-    # por el espacio: "PEREZ-GOMEZ" y "PEREZ GOMEZ" son lo mismo para
-    # quien busca, y un guion no debe pegar las dos palabras en una.
-    palabras = [p for p in re.split(r"[^0-9A-ZÁÉÍÓÚÑÜ]+",
-                                    normalizar_texto_busqueda(texto)) if p]
-    largas = [p for p in palabras if len(p) >= LARGO_MINIMO_PALABRA]
-    # Si todo lo escrito son palabras cortas, se usan ésas: más vale
-    # buscar por "ANA" que no buscar por nada.
-    usar = largas or palabras
-    patrones = [x for x in (_patron_con_tildes(p) for p in usar) if x]
-    if not patrones:
-        return []
-    if len(patrones) == 1:
-        return [f"{columna}.imatch.{patrones[0]}"]
-    return ["and(" + ",".join(f"{columna}.imatch.{p}" for p in patrones) + ")"]
 
 
 def _buscar_candidatos_historial(query_texto):
@@ -2869,13 +2447,6 @@ def opciones_de(filas, campo):
     return sorted(cuenta, key=lambda x: (-cuenta[x], x))
 
 
-def dias_en_vitrina(fecha_ingreso):
-    """Días desde que entró. None si la fecha no se puede leer."""
-    try:
-        d = datetime.strptime(str(fecha_ingreso)[:10], "%Y-%m-%d").date()
-    except (TypeError, ValueError):
-        return None
-    return (now_co().date() - d).days
 
 # Por encima de estas unidades el ajuste pide confirmación. Un ajuste
 # normal es de una o dos piezas; diez ya es un recuento, y cien es casi
@@ -2883,19 +2454,7 @@ def dias_en_vitrina(fecha_ingreso):
 UMBRAL_AJUSTE_ALTO = 10
 
 
-# =====================================================================
-# LA FECHA DE ENTREGA
-# =====================================================================
-# Venia siendo texto libre -- "3 dias", "manana", "15-ago" -- asi que no
-# se podia ordenar ni saber que estaba atrasado. Las nuevas se guardan en
-# un formato fijo, 'YYYY-MM-DD HH:MM', y las viejas se siguen mostrando
-# tal como se escribieron: no se puede convertir "3 dias" en una fecha
-# sin saber desde cuando se contaban.
-ENTREGA_PENDIENTE = "PENDIENTE"
 
-# El estado de laboratorio con el que un trabajo deja de necesitar
-# seguimiento: ya se lo llevaron.
-ESTADO_LAB_ENTREGADO = "Entregado"
 
 # A partir de cuántos días un trabajo que sigue abierto deja de ser
 # "va lento" y pasa a ser "aquí hay algo mal". Al revisar la base
@@ -2905,38 +2464,8 @@ ESTADO_LAB_ENTREGADO = "Entregado"
 DIAS_TRABAJO_ESTANCADO = 60
 
 
-def dias_abierto(trabajo, ahora=None):
-    """Días transcurridos desde la venta de un trabajo que todavía no
-    está entregado. Devuelve None si ya se entregó o si la fecha no se
-    puede leer -- nunca lanza excepción."""
-    if str((trabajo or {}).get("estado_lab") or "") == ESTADO_LAB_ENTREGADO:
-        return None
-    try:
-        dt = datetime.fromisoformat(
-            str(trabajo.get("fecha_venta")).replace("Z", "+00:00"))
-        dt = dt.astimezone(TZ_CO) if dt.tzinfo else dt.replace(tzinfo=TZ_CO)
-    except (ValueError, TypeError, AttributeError):
-        return None
-    return ((ahora or now_co()).date() - dt.date()).days
 
 
-def orden_por_entrega(trabajo):
-    """
-    Para poner arriba lo que hay que atender hoy.
-
-    Primero lo que no se ha entregado y tiene fecha, de lo mas atrasado a
-    lo mas lejano. Despues lo que esta en PENDIENTE o con una fecha vieja
-    escrita a mano, que no se puede comparar. Y al final lo ya entregado,
-    que no hay que perseguir.
-    """
-    entregado = str(trabajo.get("estado_lab") or "") == ESTADO_LAB_ENTREGADO
-    reciente = -valor_numerico_factura(trabajo.get("numero_factura"))
-    if entregado:
-        return (2, datetime.max, reciente)
-    d = entrega_a_fecha(trabajo.get("fecha_entrega"))
-    if d:
-        return (0, d, reciente)
-    return (1, datetime.max, reciente)
 
 # Los cilindros de lente de contacto no son continuos como los de unas
 # gafas: se fabrican en estos pasos. Siempre negativos, y sin cilindro
@@ -3006,72 +2535,12 @@ DIAS_ENTREGA_TALLADO = 5
 FORMATOS_TALLADOS = ("Adición (Bifocal/Progresivo)", "Dos Pares")
 
 
-def sumar_dias_habiles(desde, dias):
-    """
-    Suma dias habiles contando de lunes a sabado -- la optica abre el
-    sabado, asi que descontarlo prometeria entregas mas tarde de lo real.
-    """
-    d = desde
-    while dias > 0:
-        d += timedelta(days=1)
-        if d.weekday() != 6:          # 6 = domingo
-            dias -= 1
-    return d
 
 
-def entrega_a_fecha(valor):
-    """
-    La fecha de entrega como fecha de verdad, o None si no se puede leer
-    (las de texto libre de antes, y las que estan en PENDIENTE).
-    """
-    t = str(valor or "").strip()
-    if not t or t.upper() == ENTREGA_PENDIENTE:
-        return None
-    try:
-        return datetime.strptime(t[:16], "%Y-%m-%d %H:%M")
-    except ValueError:
-        try:
-            return datetime.strptime(t[:10], "%Y-%m-%d")
-        except ValueError:
-            return None
 
 
-def formatear_entrega(valor):
-    """Como se le ensena al cliente. Lo viejo pasa tal cual."""
-    t = str(valor or "").strip()
-    if not t:
-        return ""
-    if t.upper() == ENTREGA_PENDIENTE:
-        return ENTREGA_PENDIENTE
-    d = entrega_a_fecha(t)
-    if not d:
-        return t
-    am_pm = "a. m." if d.hour < 12 else "p. m."
-    h12 = d.hour % 12 or 12
-    return f"{d.strftime('%d/%m/%Y')} {h12}:{d.strftime('%M')} {am_pm}"
 
 
-def estado_entrega(valor, ahora=None):
-    """
-    En que punto esta la entrega: ('atrasado'|'hoy'|'manana'|'proximo'|
-    'pendiente'|'sin_fecha', texto para mostrar). Solo lo sabe de las
-    fechas nuevas; de "3 dias" no se puede deducir nada.
-    """
-    t = str(valor or "").strip()
-    if t.upper() == ENTREGA_PENDIENTE:
-        return "pendiente", "Sin fecha acordada"
-    d = entrega_a_fecha(t)
-    if not d:
-        return "sin_fecha", ""
-    hoy = (ahora or now_co()).replace(tzinfo=None).date()
-    dias = (d.date() - hoy).days
-    if dias < 0:
-        return "atrasado", f"Atrasado {abs(dias)} día(s)"
-    if dias == 0:
-        return "hoy", "Se entrega hoy"
-    if dias == 1:
-        return "manana", "Se entrega mañana"
-    return "proximo", f"En {dias} día(s)"
 
 
 def cantidad_inv(valor):
@@ -3092,42 +2561,7 @@ AV_LEJOS_DEFECTO = "20/20"
 AV_CERCA_DEFECTO = "0.50M"
 
 
-def format_currency_co(val):
-    """
-    Formatea un número como moneda colombiana: separador de miles con
-    punto, consistente en cualquier magnitud (nunca apóstrofe -- el
-    código anterior alternaba entre punto y apóstrofe cada 6 dígitos,
-    dando resultados como "1'234.567" o "1.234'567.890" para cifras
-    sobre el millón, que no es el formato colombiano estándar y podía
-    confundirse con notación de otros países). También preserva el
-    signo negativo: antes, un valor negativo (ej. una "Ganancia Neta"
-    en pérdida) se mostraba idéntico al positivo, sin ningún indicador
-    de que en realidad era una pérdida.
-    """
-    if val is None or val == "": return ""
-    if isinstance(val, (int, float)): val = int(val)
-    val_str = str(val).strip()
-    if val_str.endswith(".0"): val_str = val_str[:-2]
-    es_negativo = val_str.strip().startswith("-")
-    digits = clean_numeric_string(val_str)
-    if not digits: return ""
-    rev = digits[::-1]; res = ""
-    for i, char in enumerate(rev):
-        if i > 0 and i % 3 == 0: res += "."
-        res += char
-    resultado = res[::-1]
-    return f"-{resultado}" if es_negativo else resultado
 
-def format_add(add_val):
-    if not add_val: return ""
-    val_str = str(add_val).strip().upper()
-    if val_str in ["0", "0.0", "0.00", "+0.00", "-0.00", "N/A", "NEUTRO"]: 
-        return ""
-    # El registro antiguo escribia la adicion como "+275" en vez de
-    # "+2.75", y asi salia impresa en la factura que se le entrega al
-    # paciente. Si no se puede leer con certeza se deja el texto tal cual.
-    leida, fiable = interpretar_adicion(val_str)
-    return leida if fiable else val_str
 
 def get_whatsapp_link(celular, mensaje):
     digits = clean_numeric_string(celular)
@@ -3169,6 +2603,7 @@ TABLAS_RESPALDO = (
     ("pagos_laboratorio",         "PagosLaboratorio",        "Negocio"),
     ("registro_legado",           "RegistroLegado",          "Negocio"),
     ("configuracion",             "Configuracion",           "Negocio"),
+    ("revision_nombres_duplicados", "RevNombresDuplicados",  "Negocio"),
     ("auditoria_diaria",          "AuditoriaDiaria",         "Histórico"),
     ("excepciones_no_procesadas", "ExcepcionesNoProcesadas", "Histórico"),
     ("historico_ventas",          "HistoricoVentas",         "Histórico"),
@@ -3237,27 +2672,7 @@ def styled_header(text, icon="", badge_html=""):
         </div>
     """, unsafe_allow_html=True)
 
-def build_rx_string(sph, cyl, axis):
-    sph_str = "NEUTRO" if sph == 0.0 else f"{sph:+.2f}"
-    if cyl == 0.0: return sph_str
-    cyl_neg = -abs(cyl)
-    return f"{sph_str} {cyl_neg:.2f} x {int(axis)}°"
 
-def format_rx_ui(rx_str):
-    """Como se MUESTRA e IMPRIME una formula. Pasa por el interprete,
-    asi que una Rx del registro antiguo ("+150-050X105") sale en el
-    formato de hoy ("+1.50 -0.50 x 105°") tanto en pantalla como en el
-    PDF y en la factura impresa. Lo que no se puede leer con certeza
-    sale tal como se escribio."""
-    if not rx_str or rx_str == "N/A": return "N/A"
-    rx_str = str(rx_str).strip().upper()
-    _leida, _fiable = interpretar_rx(rx_str)
-    if _fiable and _leida:
-        return _leida
-    if "0.00 X 0" in rx_str or "0.0 X 0" in rx_str:
-        clean = rx_str.split("0.0")[0].strip()
-        if clean: return clean
-    return rx_str
 
 # =====================================================================
 # Lectura de las fórmulas del registro antiguo
@@ -3299,311 +2714,20 @@ def format_rx_ui(rx_str):
 # mostrándose como "+0.25". Hay una prueba de regresión que comprueba
 # que ningún signo cambie.
 
-_RX_OJO = r"(?:ODI|AMBOS|AO|OD|OI)"
-_RX_NEUTRO = ("NEUTROS", "NEUTRO", "NEUTR", "BALANCE", "BALANC", "PLANO", "BAL", "PL", "N")
 
 
-def _rx_a_dioptrias(tok):
-    t = str(tok).strip().replace(",", ".")
-    signo = -1.0 if t.startswith("-") else 1.0
-    cuerpo = t.lstrip("+-")
-    if not cuerpo:
-        return None
-    if "." in cuerpo:
-        # Una dioptría no tiene más de dos decimales.
-        if cuerpo.count(".") > 1 or len(cuerpo.split(".")[-1]) > 2:
-            return None
-        try:
-            return signo * float(cuerpo)
-        except ValueError:
-            return None
-    if not cuerpo.isdigit():
-        return None
-    n = len(cuerpo)
-    if n == 1:
-        return signo * float(cuerpo)
-    if n == 2:
-        return None            # "-50": casi siempre un punto decimal perdido
-    if n in (3, 4):
-        return signo * (int(cuerpo) / 100.0)
-    return None
 
 
-def _rx_un_ojo(txt):
-    original = re.sub(r"^[\s:=;.]+", "", str(txt)).rstrip(" /.,;-")
-    original = re.sub(r"([+-])\s+(?=\d)", r"\1", original)
-    if not original:
-        return "", True
-    if re.search(r"[+-]\s*[+-]", original):
-        return original, False
-
-    eje = None
-    m = re.search(r"[X×]\s*([0-9]{1,3})\s*°?\s*$", original, re.I) or \
-        re.search(r"[X×]\s*([0-9]{1,3})\s*°?", original, re.I)
-    resto = original
-    if m:
-        eje = int(m.group(1))
-        if eje > 180:
-            return original, False
-        resto = original[:m.start()] + " " + original[m.end():]
-
-    neutra = bool(re.match(r"^\s*(" + "|".join(_RX_NEUTRO) + r")\b", resto, re.I))
-    if neutra:
-        resto = re.sub(r"^\s*(" + "|".join(_RX_NEUTRO) + r")\b", " ", resto,
-                       count=1, flags=re.I)
-    if re.search(r"[A-Za-zÁÉÍÓÚÑ]", resto):
-        return original, False
-
-    nums = re.findall(r"[+-]?\d+(?:[.,]\d+)?", resto)
-    if len(nums) > 2:
-        return original, False
-
-    if neutra:
-        esf, cil = 0.0, None
-        if nums:
-            cil = _rx_a_dioptrias(nums[0])
-            if cil is None:
-                return original, False
-    else:
-        if not nums:
-            return original, False
-        esf = _rx_a_dioptrias(nums[0])
-        if esf is None:
-            return original, False
-        cil = _rx_a_dioptrias(nums[1]) if len(nums) > 1 else None
-        if len(nums) > 1 and cil is None:
-            return original, False
-
-    if abs(esf) > 30 or (cil is not None and abs(cil) > 15):
-        return original, False
-
-    t_esf = "NEUTRO" if esf == 0.0 else f"{esf:+.2f}"
-    if cil is None or cil == 0.0:
-        return (t_esf if eje is None else f"{t_esf} x {eje}°"), True
-    return f"{t_esf} {-abs(cil):.2f} x {eje if eje is not None else 0}°", True
 
 
-def _rx_bloque(txt):
-    """Un bloque = (etiqueta opcional) + uno o varios ojos."""
-    partes = re.split(r"\b(" + _RX_OJO + r")\b", txt, flags=re.I)
-    etiqueta = re.sub(r"[\s:;.,/=-]+$", "", partes[0]).strip()
-    etiqueta = re.sub(r"\s{2,}", " ", etiqueta)
-    if len(partes) <= 1:
-        # Sin marca de ojo todo el texto ES la fórmula; tomarlo además
-        # como etiqueta duplicaba el valor ("+125 · +1.25").
-        return _rx_un_ojo(txt)
-
-    ojos, fiable = [], True
-    i = 1
-    while i < len(partes):
-        nombre = partes[i].upper()
-        t, ok = _rx_un_ojo(partes[i + 1] if i + 1 < len(partes) else "")
-        if not ok:
-            fiable = False
-        if t:
-            ojos.append(f"{nombre}: {t}")
-        i += 2
-    if not ojos:
-        return txt, False
-    cuerpo = " | ".join(ojos)
-    return (f"{etiqueta} · {cuerpo}" if etiqueta else cuerpo), fiable
 
 
-def interpretar_rx(texto):
-    """Devuelve (texto, fiable). Si no es fiable, el texto es el original."""
-    if texto is None:
-        return "", True
-    crudo = str(texto).strip()
-    if not crudo:
-        return "", True
-
-    # --- limpieza general ---
-    t = re.sub(r"-{2,}", "-", crudo).strip()          # doble guion
-    t = re.sub(r"[\s/.,-]+$", "", t)                  # barra/basura final
-    t = re.sub(r"(?<=\d)\s*\*\s*(?=\d)", "X", t)      # * como eje
-    t = re.sub(r"([X×])\s*[Oo](?![A-Za-z0-9])", r"\g<1>0", t)   # eje con letra O
-    t = re.sub(r"(?<=\d)\.{2,}(?=\d)", ".", t)        # punto doble
-    t = re.sub(r"(?<=\d)\.{2,}(?!\d)", " ", t)
-    # "+3.00X0.75X100" -> la primera X es el menos del cilindro
-    t = re.sub(r"(\d)[X×]\s*(\d+[.,]\d+)\s*[X×]\s*(\d{1,3})\b", r"\1 -\2 X\3", t)
-    t = re.sub(r"(\d)[X×]\s*-(\d+[.,]\d+)\s*[X×]\s*(\d{1,3})\b", r"\1 -\2 X\3", t)
-    # "N-0,5090" -> "N -0,50 X 90": el eje quedó pegado al valor
-    t = re.sub(r"(\d[.,]\d{2})(\d{2,3})(?![\d.,])", r"\1 X\2", t)
-
-    extra = []
-
-    def _sacar(patron, etq=None, trans=None):
-        nonlocal t
-        m = re.search(patron, t, re.I)
-        if not m:
-            return
-        val = re.sub(r"\s+", " ", m.group(1)).strip(" .,-:")
-        if trans:
-            val = trans(val)
-        if val:
-            extra.append(f"{etq} {val}" if etq else val)
-        t = t[:m.start()] + " " + t[m.end():]
-
-    # La AV va al final y se lo lleva todo; se saca la primera.
-    _sacar(r"\bAV\b\s*:?\s*(.+)$", "AV")
-    _sacar(r"\bALT\.?\s*(?:BIF\.?)?\s*:?\s*([0-9].{0,20})$", "ALT")
-    m_add = re.search(r"\b(?:ADD|ADIC(?:ION)?)\s*[:.]?\s*([+-]?\d+(?:[.,]\d+)?)\b", t, re.I)
-    if m_add:
-        v = _rx_a_dioptrias(m_add.group(1))
-        if v is not None and 0 < abs(v) <= 6:
-            extra.append(f"ADD {abs(v):+.2f}")
-            t = t[:m_add.start()] + " " + t[m_add.end():]
-    _sacar(r"\bDP\s*[:.]?\s*(\d{2,3}\s*/\s*\d{2,3}|\d{2,3})\b", "DP",
-           lambda v: re.sub(r"\s+", "", v))
-    t = re.sub(r"\bESF(?:ERICO)?\b", " ", t, flags=re.I)
-
-    cola = " · ".join(extra)
-    t = re.sub(r"^[\s/.,;]+", "", t).rstrip(" /.,;-")
-    if not t:
-        return (cola, True) if cola else ("", True)
-
-    # --- varias personas o varias graduaciones en el mismo campo ---
-    # Un bloque nuevo empieza donde aparece texto (un nombre, "CERCA",
-    # "LEJOS") justo antes de un ojo, estando ya dentro de la cadena.
-    cortes = [0]
-    for m in re.finditer(r"(?<=[\s/])([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ.\s]{1,28}?)\s*:?\s*(?=\b" + _RX_OJO + r"\b)",
-                         t, re.I):
-        if re.fullmatch(r"\s*" + _RX_OJO + r"[\s:.]*", m.group(1), re.I):
-            continue
-        # Un corte solo vale si ANTES ya apareció un ojo. Sin esto,
-        # "DRA ASTRID OD: -1,00" se partía en "DRA" + "ASTRID OD: ...".
-        if m.start() > 0 and re.search(r"\b" + _RX_OJO + r"\b", t[:m.start()], re.I):
-            cortes.append(m.start())
-    cortes.append(len(t))
-    trozos = [re.sub(r"^[\s/.,;]+", "", t[cortes[i]:cortes[i + 1]]).rstrip(" /.,;-")
-              for i in range(len(cortes) - 1)]
-    trozos = [z for z in trozos if z]
-
-    salida, fiable = [], True
-    for z in trozos:
-        r, ok = _rx_bloque(z)
-        if not ok:
-            fiable = False
-        if r:
-            salida.append(r)
-    if not salida:
-        return crudo, False
-    if not fiable:
-        return crudo, False
-    texto_final = "   //   ".join(salida)
-    return (f"{texto_final} · {cola}" if cola else texto_final), True
 
 
-def rx_del_trabajo(formula):
-    """
-    Saca de la fórmula de un trabajo del registro antiguo la graduación
-    de cada ojo y la adición, para poder ponerla en la tabla de
-    evolución al lado de las historias clínicas.
-
-    Hasta ahora esa tabla se armaba SOLO con las historias, y en el
-    archivo viejo la mayoría de la gente no tiene historia: su
-    graduación está anotada en el trabajo. Quedaba a la vista más abajo,
-    dentro de cada trabajo, pero no se podía comparar de un vistazo --
-    que es justo para lo que sirve la tabla.
-
-    Devuelve (od, oi, adicion, etiqueta, fiable). Cuando no se puede
-    interpretar, o cuando la casilla trae DOS graduaciones (lejos y
-    cerca, o dos personas), devuelve fiable=False y no se mete en la
-    tabla: ahí la fórmula se sigue leyendo entera en su trabajo.
-    """
-    texto, fiable = interpretar_rx(formula)
-    if not texto or not fiable or "//" in texto:
-        return "", "", "", "", False
-
-    adicion = ""
-    m_add = re.search(r"\bADD\s*:?\s*([+-]?\d+[.,]\d+)", texto)
-    if m_add:
-        # Con coma o con punto: en el Excel se escribía de las dos
-        # maneras, y en la tabla tienen que verse iguales.
-        adicion = m_add.group(1).replace(",", ".")
-
-    # La etiqueta va delante del primer ojo ("CERCA · OD: ..."): dice
-    # que esa graduación no es la de lejos, y sin ella la tabla mentiría.
-    etiqueta = ""
-    m_etq = re.match(r"\s*([^·|]+?)\s*·\s*(?=" + _RX_OJO + r"\s*:)", texto)
-    if m_etq:
-        etiqueta = m_etq.group(1).strip()
-
-    hallados = re.findall(r"\b(" + _RX_OJO + r")\s*:\s*([^|·]+)", texto)
-    etiquetas = [k.upper() for k, _ in hallados]
-    # Un ojo repetido significa DOS graduaciones en la misma casilla
-    # ("OD: ... OI: ... / OD : ... OI: ..."), que es la de lejos y la de
-    # cerca, o la de dos personas. Quedarse con una sin decirlo sería
-    # peor que no mostrarla: la fórmula se lee entera en su trabajo.
-    if len(etiquetas) != len(set(etiquetas)):
-        return "", "", "", "", False
-    ojos = {k: v.strip() for k, v in zip(etiquetas, [v for _, v in hallados])}
-    ambos = ojos.get("ODI") or ojos.get("AO") or ojos.get("AMBOS") or ""
-    od = ojos.get("OD") or ambos
-    oi = ojos.get("OI") or ambos
-    if not (od or oi):
-        return "", "", "", "", False
-    return od, oi, adicion, etiqueta, True
 
 
-def interpretar_adicion(texto):
-    if not texto:
-        return "", True
-    crudo = str(texto).strip()
-    nums = re.findall(r"[+-]?\d+(?:[.,]\d+)?", crudo)
-    sin_etq = re.sub(r"\b(ADD|ADIC(?:ION)?)\b", "", crudo, flags=re.I)
-    if len(nums) != 1 or re.search(r"[A-Za-zÁÉÍÓÚÑ]", sin_etq):
-        return crudo, False
-    v = _rx_a_dioptrias(nums[0])
-    if v is None or not (0 < abs(v) <= 6):
-        return crudo, False
-    return f"{abs(v):+.2f}", True
 
 
-def _rx_a_numeros(texto):
-    """
-    De la graduación de UN ojo escrita a mano saca (esfera, cilindro, eje)
-    en números, para poder sembrarla en los campos de Refracción.
-
-    En la base no hay ni una sola historia con las columnas numéricas
-    (esfera_od y compañía) llenas: las 3.546 guardan la graduación como
-    texto en rx_final_od / rx_final_oi, y escrito de todas las maneras
-    posibles -- "N", "NEUTRO", "-0,50", "-075" (que son -0,75),
-    "+250" (que son +2,50), "N-050 X 0". Por eso esto no lee el texto
-    directamente: se lo pasa a _rx_un_ojo(), que ya sabe normalizar todo
-    eso y además avisa cuando no se puede fiar, y solo interpreta su
-    salida, que tiene un único formato fijo.
-
-    Devuelve None cuando no se puede leer con seguridad. Preferible a
-    adivinar: una esfera mal sembrada se puede guardar como si fuera la
-    medida nueva del paciente.
-    """
-    # Dos maneras de escribir que _rx_un_ojo no reconoce y aquí sí hacen
-    # falta. El asterisco como eje importa más de lo que parece: sin
-    # cambiarlo, una fórmula del tipo "N -X,XX*90" se leía con eje 0 y
-    # el eje se perdía en silencio, que es peor que no leer la fórmula.
-    # Y "ESF" al final solo quiere decir que no hay cilindro.
-    crudo = re.sub(r"(?<=\d)\s*\*\s*(?=\d)", "X", str(texto or ""))
-    crudo = re.sub(r"\s+ESF\.?\s*$", "", crudo, flags=re.I)
-    norm, fiable = _rx_un_ojo(crudo)
-    if not norm or not fiable:
-        return None
-    if norm.upper().startswith("NEUTRO"):
-        esfera = 0.0
-        resto = norm[norm.upper().index("NEUTRO") + 6:]
-    else:
-        m = re.match(r"\s*([+-]\d+\.\d{2})", norm)
-        if not m:
-            return None
-        esfera = float(m.group(1))
-        resto = norm[m.end():]
-    m_cil = re.search(r"(-\d+\.\d{2})", resto)
-    cilindro = float(m_cil.group(1)) if m_cil else 0.0
-    m_eje = re.search(r"x\s*(\d{1,3})\s*°", resto, re.I)
-    eje = int(m_eje.group(1)) if m_eje else 0
-    if not (0 <= eje <= 180):
-        return None
-    return esfera, cilindro, eje
 
 
 def formula_anterior_de(documento):
@@ -3754,125 +2878,15 @@ def sembrar_formula_anterior(documento):
     return datos
 
 
-# Por encima de esta medida, en milímetros, una cifra de DP ya no puede
-# ser de un solo ojo: es la distancia de los dos. Una DNP monocular
-# ronda los 30 mm y una DP binocular los 60, así que 40 cae en mitad del
-# hueco -- en la base, el monocular más grande es 33 y el binocular más
-# pequeño es 53.
-DP_MONOCULAR_MAXIMA = 40
 
 
-def parse_dp_individual(dp_str):
-    if not dp_str or dp_str == "N/A": return "N/A", "N/A"
-    dp_str = str(dp_str).upper()
-    if "/" in dp_str:
-        parts = dp_str.split("/")
-        return parts[0].strip(), parts[1].strip()
-    return dp_str, "N/A"
 
 
-def calcular_dp_combinada(dp_od, dp_oi):
-    """
-    Devuelve la DP lista para imprimir, en formato 'cerca/lejos'
-    (ej: '60/62'), o '' si no se puede leer.
-
-    El campo de DP admite DOS anotaciones distintas, y las dos son
-    válidas en la óptica:
-
-      · DNP, una por ojo (31/31). Son distancias naso-pupilares: del
-        centro de la nariz a cada pupila. La DP de lejos es la SUMA.
-      · La DP binocular ya calculada, anotada lejos y cerca (64/62 o
-        62/64, que se escribe de las dos formas).
-
-    Sumar las dos cifras siempre era el error: una anotación binocular
-    acababa impresa como 126 mm, que ningún laboratorio puede montar.
-    Se distinguen por el tamaño, y no hay zona gris: una DNP de un ojo
-    anda por los 30 mm y una DP binocular por los 60. Medido sobre la
-    base real: 156 parejas monoculares, ninguna pasa de 33; 4 parejas
-    binoculares, ninguna baja de 53; y cero casos mezclados.
-
-    Cuál de las dos cifras binoculares es la de cerca no hace falta
-    adivinarlo por el orden en que se escribió: la de cerca SIEMPRE es
-    la menor, porque los ojos convergen al enfocar de cerca.
-    """
-    try:
-        od = float(str(dp_od).strip())
-        oi = float(str(dp_oi).strip())
-    except (ValueError, TypeError):
-        return ""
-
-    fmt = lambda v: f"{v:.0f}" if v == int(v) else f"{v:.1f}"
-    if od > DP_MONOCULAR_MAXIMA and oi > DP_MONOCULAR_MAXIMA:
-        # Ya es binocular: no se suma nada, solo se ordena.
-        return f"{fmt(min(od, oi))}/{fmt(max(od, oi))}"
-    lejos = od + oi
-    return f"{fmt(lejos - 2)}/{fmt(lejos)}"
 
 
-def dnp_por_ojo(dp_bruta):
-    """Las DNP de cada ojo para la cuadrícula de la receta clínica, o
-    ('', '') si el campo no las trae.
-
-    La columna se llama DNP: es la distancia de la nariz a CADA pupila.
-    Cuando lo anotado es la DP binocular (lejos y cerca), esos números
-    no son de un ojo ni del otro, y ponerlos ahí diría que el paciente
-    tiene 62 mm en el derecho y 64 en el izquierdo. En ese caso las
-    casillas van vacías: el dato real sale completo en la línea
-    'DP TOTAL (Cerca/Lejos)' de más abajo.
-    """
-    od, oi = parse_dp_individual(dp_bruta)
-    try:
-        if float(str(od).strip()) > DP_MONOCULAR_MAXIMA and \
-           float(str(oi).strip()) > DP_MONOCULAR_MAXIMA:
-            return "", ""
-    except (ValueError, TypeError):
-        pass
-    def limpio(v):
-        # Solo números: 'N/A/N/A' se parte en cuatro trozos y dejaba una
-        # "N" en la casilla de un ojo y una "A" en la del otro.
-        v = str(v or "").strip()
-        try:
-            float(v.replace(",", "."))
-        except ValueError:
-            return ""
-        return v
-    return limpio(od), limpio(oi)
 
 
-def dp_para_imprimir(dp_bruta):
-    """El texto de la DP tal como va en la factura, la orden y la
-    receta, o '' si no hay nada que imprimir.
 
-    Sin esto, un campo con '/', 'N/A' o 'N/A/N/A' --hay 26 así en la
-    base-- salía impreso como un escueto 'DP: /'.
-    """
-    calculada = calcular_dp_combinada(*parse_dp_individual(dp_bruta))
-    if calculada:
-        return calculada
-    bruta = str(dp_bruta or "").strip()
-    if bruta.upper().replace("/", "").replace("N/A", "").replace("NA", "").strip() == "":
-        return ""
-    return bruta
-
-def get_cerca_rx(rx_str, adicion_val):
-    if not rx_str or rx_str == "N/A": return "N/A"
-    try:
-        add_f = float(str(adicion_val).replace('+', '').strip()) if adicion_val else 0.0
-        if "X" not in rx_str.upper():
-            esfera = 0.0 if "NEUTRO" in rx_str.upper() else float(rx_str)
-            esf_cerca = esfera + add_f
-            return "NEUTRO" if esf_cerca == 0.0 else f"{esf_cerca:+.2f}"
-        parts = rx_str.upper().replace('X', ' ').split()
-        if len(parts) >= 3:
-            esfera = 0.0 if parts[0] in ['N', 'NEUTRO'] else float(parts[0])
-            cilindro = float(parts[1])
-            eje = int(float(parts[2].replace('°', '')))
-            esf_cerca = esfera + add_f
-            sph_cerca_str = "NEUTRO" if esf_cerca == 0.0 else f"{esf_cerca:+.2f}"
-            if cilindro == 0.0: return sph_cerca_str
-            return f"{sph_cerca_str} {cilindro:.2f} x {eje}°"
-    except Exception: pass
-    return rx_str
 
 def procesar_historia_factura(historia, tipo_gafas):
     h = historia.copy()
@@ -3897,61 +2911,10 @@ def parse_for_grid(rx_str):
     return esf, cil, eje
 
 
-def rx_string_a_numeros(rx_str):
-    """
-    Inverso de build_rx_string(): convierte '+1.75 -0.75 x 0°' de vuelta
-    a (esfera, cilindro, eje) como floats/int, para prellenar los
-    number_input al editar una fórmula ya guardada. Nunca lanza
-    excepción -- ante cualquier formato no reconocido, devuelve ceros.
-    """
-    if not rx_str or str(rx_str).upper() in ("N/A", "NEUTRO", ""):
-        return 0.0, 0.0, 0
-    try:
-        s = str(rx_str).upper().replace('X', ' ').replace('°', '')
-        parts = s.split()
-        # "NEUTRO" como primer token es el placeholder de esfera=0 (lo usa
-        # build_rx_string cuando la esfera es cero pero SÍ hay cilindro/eje,
-        # ej: "NEUTRO -3.75 x 160°"). Antes, intentar convertir "NEUTRO" a
-        # float lanzaba una excepción que descartaba TODO el resultado
-        # (incluyendo cilindro y eje, que sí eran válidos) y devolvía ceros
-        # -- por eso al reabrir para editar, esos dos campos aparecían en
-        # blanco aunque sí estaban guardados correctamente en la BD.
-        if parts and parts[0] == "NEUTRO":
-            parts[0] = "0"
-        if len(parts) == 1:
-            return float(parts[0]), 0.0, 0
-        if len(parts) >= 3:
-            return float(parts[0]), float(parts[1]), int(float(parts[2]))
-    except (ValueError, IndexError):
-        pass
-    return 0.0, 0.0, 0
 
 
-def documento_parece_valido(doc):
-    """
-    Un documento de identificación (cédula, TI, CE, pasaporte, NIT)
-    SIEMPRE tiene al menos un dígito -- ningún tipo de documento válido
-    es puro texto. Esto detecta el caso real que se encontró: un campo
-    de "Documento" con el nombre completo del paciente tecleado por
-    error, que el sistema guardaba sin avisar.
-    No exige que sea NUMÉRICO PURO porque cédulas de extranjería y
-    pasaportes pueden ser alfanuméricos.
-    """
-    doc = str(doc or "").strip()
-    return bool(doc) and any(c.isdigit() for c in doc)
 
 
-def es_documento_numerico(doc):
-    """
-    Validación ESTRICTA (solo dígitos) para los campos de "Documento"
-    en Facturación, donde casi siempre se trata de una cédula
-    colombiana. Más estricta que documento_parece_valido (que permite
-    alfanumérico para CE/pasaporte) -- aquí, si alguien escribe una
-    letra, es casi siempre un error de captura, no un tipo de
-    documento legítimo distinto.
-    """
-    doc = str(doc or "").strip()
-    return bool(doc) and doc.isdigit()
 
 
 def sello_auditoria():
@@ -4619,22 +3582,6 @@ def wrap_eje(key):
         st.session_state[key] = 0
 
 
-def normalizar_cil_eje(cilindro, eje):
-    """
-    Misma corrección que force_negative_cyl/wrap_eje, pero como función
-    pura (sin session_state) para usar DESPUÉS de un st.form_submit_button
-    -- Streamlit no permite on_change en widgets dentro de un st.form(),
-    así que en "Editar Historia" y "Editar Reciente" (que sí usan forms)
-    la corrección se aplica aquí, sobre el valor ya enviado, en vez de
-    en vivo mientras se digita.
-    """
-    if cilindro > 0:
-        cilindro = -abs(cilindro)
-    if eje < 0:
-        eje = 175
-    elif eje > 175:
-        eje = 0
-    return cilindro, eje
 
 def on_subtotal_change(): st.session_state.subtotal_input = formatear_campo_money(st.session_state.subtotal_input)
 def on_abono_change(): st.session_state.abono_input = formatear_campo_money(st.session_state.abono_input)
@@ -10442,7 +9389,7 @@ elif modulo == "📅 CRM y Fidelización":
     if hoy.day == 1:
         st.success(f"🔔 **¡Hoy inicia un nuevo mes!** Es el momento perfecto para revisar la lista de cumpleaños y enviar recordatorios de control anual a tus pacientes.")
     
-    tab_anual, tab_cumple, tab_directorio, tab_plantillas = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio", "⚙️ Plantillas WhatsApp"])
+    tab_anual, tab_cumple, tab_directorio, tab_nombres, tab_plantillas = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio", "🔍 Nombres por revisar", "⚙️ Plantillas WhatsApp"])
     
     if "tpl_anual" not in st.session_state:
         try:
@@ -10487,9 +9434,15 @@ elif modulo == "📅 CRM y Fidelización":
                     "celular_legado": h.get("celular_legado"),
                 }
 
-        pacientes_para_llamar = []
+        # TODOS los que ya pasaron el año, no solo los de 330 a 400 días.
+        # Con el tope de 400 días, quien llevaba más tiempo sin volver no
+        # salía en ninguna lista -- justo el que más falta hace contactar.
+        # Son 27 personas en el tramo de siempre contra 2.315 fuera de él,
+        # así que no caben en una sola lista: se eligen por tramo.
+        candidatos_control = []
         for doc, info in ultima_visita.items():
-            if not (330 <= (hoy.date() - info["fecha"]).days <= 400):
+            dias_sin_venir = (hoy.date() - info["fecha"]).days
+            if dias_sin_venir < TRAMOS_CONTROL[0][1]:
                 continue
             p_activo = pacientes_idx.get(doc)
             # Se prioriza el dato del paciente activo (más probable que esté
@@ -10499,12 +9452,31 @@ elif modulo == "📅 CRM y Fidelización":
             celular = (p_activo or {}).get("celular") or info.get("celular_legado") or ""
             if not nombre:
                 continue
-            pacientes_para_llamar.append({
+            candidatos_control.append({
                 "Documento": doc, "Nombre": nombre, "Celular": celular,
+                "Dias": dias_sin_venir,
                 "Ultima_Consulta": info["fecha"].strftime("%d/%m/%Y"),
+                # 537 pacientes tienen como fecha más reciente la del
+                # volcado del cuaderno: eso no es una visita, es "no se
+                # sabe". Enseñarla como última visita sería mentir.
+                "FechaDesconocida": info["fecha"].isoformat() == FECHA_DEL_VOLCADO,
                 "Activo": p_activo is not None,
             })
-        pacientes_para_llamar.sort(key=lambda x: x["Ultima_Consulta"])
+        # Primero el que MENOS lleva sin venir: es el más fácil de
+        # recuperar. Antes se ordenaba por el texto "dd/mm/aaaa", o sea
+        # por el día del mes, que no es ningún orden.
+        candidatos_control.sort(key=lambda x: x["Dias"])
+
+        etiquetas_tramo = [
+            f"{etiqueta}  ·  {sum(1 for c in candidatos_control if tramo_contiene(c['Dias'], desde, hasta))}"
+            for etiqueta, desde, hasta in TRAMOS_CONTROL
+        ]
+        tramo_elegido = st.selectbox("¿A quién quieres contactar?",
+                                     etiquetas_tramo, index=0,
+                                     key="crm_tramo_control")
+        _etq, desde_sel, hasta_sel = TRAMOS_CONTROL[etiquetas_tramo.index(tramo_elegido)]
+        pacientes_para_llamar = [c for c in candidatos_control
+                                 if tramo_contiene(c["Dias"], desde_sel, hasta_sel)]
 
         # Historial de compras por documento -- se trae UNA sola vez para
         # todos los pacientes de la lista (evita una consulta por tarjeta).
@@ -10539,12 +9511,26 @@ elif modulo == "📅 CRM y Fidelización":
 
             for item in pagina_anual_actual:
                 nombre_corto = item['Nombre'].split()[0]
-                msg_final = st.session_state.tpl_anual.replace("[NOMBRE]", nombre_corto)
+                # [TIEMPO] es opcional en la plantilla: sirve para no
+                # decirle "ha pasado un año" a quien lleva seis sin
+                # aparecer. Si la fecha es la del volcado no se sabe
+                # cuánto hace, y se dice de forma vaga a propósito.
+                cuanto_hace = ("bastante tiempo" if item["FechaDesconocida"]
+                               else hace_cuanto(item["Dias"]).replace("hace ", ""))
+                msg_final = (st.session_state.tpl_anual
+                             .replace("[NOMBRE]", nombre_corto)
+                             .replace("[TIEMPO]", cuanto_hace))
                 compras = compras_por_doc.get(item["Documento"])
                 with st.container(border=True):
                     c1, c2, c3 = st.columns([3, 2, 2])
                     etiqueta_legado = "" if item["Activo"] else "  ·  📜 solo en histórico"
-                    c1.markdown(f"**👤 {str(item['Nombre']).upper()}**{etiqueta_legado}\n\nCédula: {item['Documento']} | Última visita: {item['Ultima_Consulta']}")
+                    if item["FechaDesconocida"]:
+                        cuando = ("Última visita: **no se sabe** -- la fecha que "
+                                  "trae es la del volcado del cuaderno")
+                    else:
+                        cuando = (f"Última visita: {item['Ultima_Consulta']} "
+                                  f"({hace_cuanto(item['Dias'])})")
+                    c1.markdown(f"**👤 {str(item['Nombre']).upper()}**{etiqueta_legado}\n\nCédula: {item['Documento']} | {cuando}")
                     if compras:
                         c1.caption(f"🛍️ {compras['cantidad']} compra(s) -- ${format_currency_co(compras['total'])} en total")
                     else:
@@ -10567,7 +9553,10 @@ elif modulo == "📅 CRM y Fidelización":
                     st.session_state.anual_pagina = pag_anual + 1; st.rerun()
                 if nva5.button("Última ⏭", key="anual_last", disabled=(pag_anual == total_pags_anual)):
                     st.session_state.anual_pagina = total_pags_anual; st.rerun()
-        else: st.info("No hay pacientes cumpliendo un año de su última consulta.")
+        elif candidatos_control:
+            st.info("No hay pacientes en este tramo. Prueba con otro.")
+        else:
+            st.info("No hay pacientes cumpliendo un año de su última consulta.")
 
     with tab_cumple:
         with st.spinner("Cargando directorio..."):
@@ -10705,10 +9694,216 @@ elif modulo == "📅 CRM y Fidelización":
             st.download_button("📊 Descargar Directorio completo (.xlsx)", convert_df_to_excel(df_full, "Pacientes"), "Directorio.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         else:
             st.info("No hay registros que coincidan.")
+    with tab_nombres:
+        # Hay cédulas bajo las que las historias traen DOS O MÁS nombres
+        # distintos. Pueden ser dos cosas: el mismo nombre escrito de dos
+        # maneras, o dos personas con la cédula arrastrada al importar el
+        # cuaderno viejo (ya se vio un documento con tres personas).
+        #
+        # Mientras no se sepa cuál es, esos documentos se quedan SIN ficha
+        # a propósito: el nombre de la ficha manda sobre el de la historia,
+        # así que una ficha con el nombre equivocado empieza a tapar el
+        # correcto en todas las pantallas. Sin ficha, cada historia se
+        # muestra con el nombre que trae, que es lo correcto.
+        #
+        # Los casos que la aplicación pudo decidir sola (mismo nombre con
+        # una letra de más, un apellido que falta) ya tienen su ficha. Aquí
+        # quedan los que necesitan ojo humano.
+        st.caption("Cédulas con varios nombres en sus historias. Decide si es "
+                   "la misma persona escrita de dos maneras, o si son dos "
+                   "personas distintas con la misma cédula.")
+
+        try:
+            pendientes_rev = supabase.table("revision_nombres_duplicados") \
+                .select("documento,nombres,cuantos") \
+                .eq("decision", "por_decidir") \
+                .order("documento").execute().data or []
+        except Exception as e:
+            pendientes_rev = None
+            reportar_fallo("cargar la lista de nombres por revisar", e, aviso=False)
+            st.error("⚠️ No se pudo cargar la lista de nombres por revisar. "
+                     "Revisa el aviso de arriba y vuelve a intentarlo.")
+
+        if pendientes_rev is not None and not pendientes_rev:
+            st.success("✅ No queda ningún nombre por revisar.")
+        elif pendientes_rev:
+            st.info(f"Quedan **{len(pendientes_rev)}** por revisar.")
+
+            # Las historias ya vienen en caché (el Control Anual las usa),
+            # así que mostrar fechas y celulares de cada nombre no cuesta
+            # un viaje más a la base.
+            historias_rev = _indice_historias_cacheado()
+            por_documento = {}
+            for h in historias_rev:
+                doc_h = str(h.get("paciente_documento") or "").strip()
+                if doc_h:
+                    por_documento.setdefault(doc_h, []).append(h)
+
+            POR_PAGINA_REV = 10
+            total_rev = len(pendientes_rev)
+            pags_rev = max(1, (total_rev + POR_PAGINA_REV - 1) // POR_PAGINA_REV)
+            if "rev_nom_pagina" not in st.session_state:
+                st.session_state.rev_nom_pagina = 1
+            pag_rev = min(st.session_state.rev_nom_pagina, pags_rev)
+            desde_rev = (pag_rev - 1) * POR_PAGINA_REV
+
+            for caso in pendientes_rev[desde_rev:desde_rev + POR_PAGINA_REV]:
+                doc_rev = str(caso.get("documento") or "")
+                with st.container(border=True):
+                    st.markdown(f"**Documento:** `{doc_rev}`")
+
+                    # Cada nombre con sus visitas, sus fechas y su celular:
+                    # es lo que permite decidir. Dos nombres que comparten
+                    # celular suelen ser la misma persona; fechas el mismo
+                    # día con nombres muy distintos suelen ser dos.
+                    resumen_nombres = {}
+                    for h in por_documento.get(doc_rev, []):
+                        nom_h = str(h.get("nombre_legado") or "").strip().upper()
+                        if not nom_h:
+                            continue
+                        datos_n = resumen_nombres.setdefault(
+                            nom_h, {"visitas": 0, "fechas": [], "celulares": set()})
+                        datos_n["visitas"] += 1
+                        if h.get("fecha"):
+                            datos_n["fechas"].append(str(h["fecha"])[:10])
+                        cel_h = str(h.get("celular_legado") or "").strip()
+                        if cel_h:
+                            datos_n["celulares"].add(cel_h)
+
+                    if not resumen_nombres:
+                        # La historia pudo cambiar desde que se llenó la
+                        # tabla de revisión. Se muestra lo que quedó
+                        # apuntado y se deja descartar el caso.
+                        st.caption("Ya no hay historias con nombre bajo este "
+                                   "documento. Quedó apuntado: "
+                                   f"{caso.get('nombres', '')}")
+
+                    # Se propone primero el nombre con MÁS APELLIDOS: un
+                    # apellido de más es información, una abreviatura es
+                    # información perdida. A igualdad, el de la historia más
+                    # reciente, que es la última vez que alguien lo escribió
+                    # mirando al paciente. Es la misma regla con la que se
+                    # crearon las 85 fichas de la migración, para que la
+                    # pantalla no contradiga a lo ya hecho.
+                    # Tres ordenaciones estables encadenadas: la última
+                    # manda y las anteriores deshacen los empates.
+                    opciones_nom = sorted(resumen_nombres)          # alfabético
+                    opciones_nom.sort(                              # más reciente
+                        key=lambda n: max(resumen_nombres[n]["fechas"] or [""]),
+                        reverse=True)
+                    opciones_nom.sort(                              # más apellidos
+                        key=lambda n: len(n.split()), reverse=True)
+                    for nom_r in opciones_nom:
+                        d_n = resumen_nombres[nom_r]
+                        fechas_n = sorted(d_n["fechas"])
+                        rango = ""
+                        if fechas_n:
+                            rango = (fechas_n[0] if fechas_n[0] == fechas_n[-1]
+                                     else f"{fechas_n[0]} → {fechas_n[-1]}")
+                        cels = ", ".join(sorted(d_n["celulares"])) or "sin celular"
+                        st.markdown(
+                            f"- **{nom_r}** — {d_n['visitas']} visita(s)"
+                            + (f" · {rango}" if rango else "")
+                            + f" · {cels}")
+
+                    c_r1, c_r2 = st.columns([3, 2])
+                    nombre_elegido = c_r1.selectbox(
+                        "Si es la misma persona, ¿cuál es el nombre correcto?",
+                        options=opciones_nom or ["(sin nombres)"],
+                        key=f"rev_nom_sel_{doc_rev}",
+                        disabled=not opciones_nom)
+
+                    b_r1, b_r2 = c_r2.columns(2)
+                    es_misma = b_r1.button(
+                        "✅ Misma persona", key=f"rev_nom_misma_{doc_rev}",
+                        use_container_width=True, disabled=not opciones_nom,
+                        help="Crea la ficha con el nombre elegido.")
+                    son_dos = b_r2.button(
+                        "👥 Son distintas", key=f"rev_nom_dos_{doc_rev}",
+                        use_container_width=True,
+                        help="No crea ninguna ficha: cada historia sigue "
+                             "mostrándose con su propio nombre.")
+
+                    if es_misma and opciones_nom:
+                        # El celular solo si tiene forma de celular
+                        # colombiano: un número equivocado es peor que
+                        # ninguno, porque el CRM manda WhatsApp a ese
+                        # número.
+                        cel_bueno = None
+                        for h in sorted(por_documento.get(doc_rev, []),
+                                        key=lambda x: str(x.get("fecha") or ""),
+                                        reverse=True):
+                            cand_cel = str(h.get("celular_legado") or "").strip()
+                            if re.fullmatch(r"3\d{9}", cand_cel):
+                                cel_bueno = cand_cel
+                                break
+                        try:
+                            supabase.table("pacientes").insert({
+                                "documento": doc_rev,
+                                "nombre_completo": nombre_elegido,
+                                "celular": cel_bueno,
+                                "habeas_data": False,
+                                **sello_auditoria(),
+                            }).execute()
+                            supabase.table("respaldo_fichas_creadas").upsert({
+                                "documento": doc_rev,
+                                "nombre": nombre_elegido,
+                                "celular": cel_bueno,
+                            }).execute()
+                            supabase.table("revision_nombres_duplicados").update({
+                                "decision": "misma_persona",
+                                "resuelto_por": st.session_state.get(
+                                    "user_info", {}).get("nombre", "Desconocido"),
+                                "resuelto_el": now_co().isoformat(),
+                            }).eq("documento", doc_rev).execute()
+                            limpiar_cache_datos()
+                            st.session_state.global_toast = (
+                                f"✅ Ficha creada: {nombre_elegido}")
+                            st.rerun()
+                        except Exception as e:
+                            reportar_fallo(
+                                f"crear la ficha del documento {doc_rev}", e)
+
+                    if son_dos:
+                        try:
+                            supabase.table("revision_nombres_duplicados").update({
+                                "decision": "personas_distintas",
+                                "resuelto_por": st.session_state.get(
+                                    "user_info", {}).get("nombre", "Desconocido"),
+                                "resuelto_el": now_co().isoformat(),
+                            }).eq("documento", doc_rev).execute()
+                            limpiar_cache_datos()
+                            st.session_state.global_toast = (
+                                "👥 Marcado como personas distintas: no se creó "
+                                "ninguna ficha.")
+                            st.rerun()
+                        except Exception as e:
+                            reportar_fallo(
+                                f"marcar el documento {doc_rev} como dos personas", e)
+
+            if pags_rev > 1:
+                rv1, rv2, rv3 = st.columns([1, 2, 1])
+                if rv1.button("◀ Anterior", key="rev_nom_prev",
+                              disabled=(pag_rev == 1)):
+                    st.session_state.rev_nom_pagina = pag_rev - 1
+                    st.rerun()
+                rv2.markdown(
+                    f"<div style='text-align:center; padding-top:8px;'>"
+                    f"{pag_rev} / {pags_rev}</div>", unsafe_allow_html=True)
+                if rv3.button("Siguiente ▶", key="rev_nom_next",
+                              disabled=(pag_rev == pags_rev)):
+                    st.session_state.rev_nom_pagina = pag_rev + 1
+                    st.rerun()
+
     with tab_plantillas:
         st.markdown("### Personaliza tus Mensajes de WhatsApp")
         st.caption("Usa la etiqueta [NOMBRE] para insertar automáticamente el nombre del paciente.")
-        st.session_state.tpl_anual = st.text_area("Plantilla Control Anual", value=st.session_state.tpl_anual, height=100)
+        st.session_state.tpl_anual = st.text_area(
+            "Plantilla Control Anual", value=st.session_state.tpl_anual, height=100,
+            help="Aquí también puedes usar [TIEMPO]: se cambia por el tiempo real "
+                 "que lleva ese paciente sin venir ('1 año', '3 años y 2 meses'). "
+                 "Sirve para no decirle 'ha pasado un año' a quien lleva seis sin "
+                 "aparecer. Ejemplo: 'Han pasado [TIEMPO] desde tu último examen'.")
         st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=100)
         if st.button("💾 Guardar Plantillas", type="primary"):
             try:

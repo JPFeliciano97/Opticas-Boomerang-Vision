@@ -80,11 +80,15 @@ def archivos_de_la_app():
     """
     Los ficheros de codigo de la aplicacion.
 
-    Hoy es solo app.py. El dia que se parta en varios modulos al lado
-    (que es el plan), apareceran aqui solos y las pruebas unitarias
-    seguiran encontrando sus funciones sin que haya que tocarlas.
+    app.py primero, y despues los modulos de al lado: los sueltos de la
+    raiz y los de nucleo/, que es donde se esta llevando lo que app.py
+    sabe hacer sin interfaz ni base de datos. Van apareciendo aqui
+    solos conforme se parte el archivo, asi que las pruebas unitarias
+    siguen encontrando sus funciones sin que haya que tocarlas.
     """
     otros = [p for p in sorted(RAIZ.glob("*.py")) if p != APP]
+    otros += [p for p in sorted((RAIZ / "nucleo").glob("*.py"))
+              if p.name != "__init__.py"]
     return [APP] + otros
 
 

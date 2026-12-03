@@ -1,0 +1,354 @@
+"""
+Dinero, fechas y plazos de entrega: leerlos y escribirlos.
+
+Esto vivía dentro de app.py. Se movió aquí tal cual, sin cambiar una
+línea: lo único distinto es dónde está.
+
+Dos cosas que parecen detalles y no lo son:
+
+  · El dinero se muestra con punto de miles y SIN perder el signo. Una
+    ganancia neta en pérdida tiene que poder verse negativa.
+  · La hora es la de Colombia. Postgres devuelve los timestamptz
+    normalizados a UTC, así que comparar el texto tal cual llega de la
+    base pone una venta de las 8 de la noche del 31 de julio en agosto.
+    Para eso están now_co() y hora_co().
+"""
+import re
+from datetime import datetime, timedelta, timezone
+
+
+# ---------------------------------------------------------------------
+# La zona horaria de Colombia
+# ---------------------------------------------------------------------
+
+# =====================================================================
+# 1. CONFIGURACIÓN INICIAL DE PÁGINA Y ESTILOS (MODO CLARO CON ACENTOS SUAVES)
+# =====================================================================
+# Zona horaria Colombia GMT-5
+TZ_CO = timezone(timedelta(hours=-5))
+
+def now_co():
+    """Retorna datetime actual en hora Colombia (GMT-5)."""
+    return datetime.now(TZ_CO)
+
+def hora_co(fecha_iso_str, formato="%H:%M"):
+    """
+    Extrae la hora de un timestamp ISO guardado en la BD, garantizando
+    que se muestre en hora Colombia sin importar en qué zona horaria
+    la haya devuelto Postgres/PostgREST. Postgres normaliza las
+    columnas timestamptz a UTC al leerlas de vuelta -- tomar el string
+    crudo con [11:16] asumiendo que sigue en hora Colombia mostraba la
+    hora equivocada (esto causó el reporte de gastos "guardados 4
+    horas tarde"). Nunca lanza excepción: ante formato irreconocible
+    devuelve "--:--".
+    """
+    if not fecha_iso_str:
+        return "--:--"
+    try:
+        dt = datetime.fromisoformat(str(fecha_iso_str).replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone(timedelta(hours=-5)))
+        return dt.strftime(formato)
+    except (ValueError, TypeError):
+        return "--:--"
+
+
+# ---------------------------------------------------------------------
+# Dinero
+# ---------------------------------------------------------------------
+
+# =====================================================================
+# 4. FUNCIONES DE FORMATEO Y PDF (sin cambios)
+# =====================================================================
+def clean_numeric_string(val_str):
+    """Deja solo los dígitos. Sirve para teléfonos y documentos.
+    NO usar para dinero: descarta el separador decimal, de modo que
+    "5.500,00" se convierte en 550000. Para importes usar parse_money_co."""
+    val = str(val_str).strip()
+    if not val: return ""
+    return "".join(c for c in val if c.isdigit())
+
+def parse_money_co(val_str):
+    """
+    Interpreta un importe en pesos tal y como lo escribe una persona.
+
+    El problema que resuelve: antes los montos se leían con
+    clean_numeric_string, que borra TODO lo que no sea dígito. Así,
+    escribir "5.500,00" guardaba 550.000 y "2.100.000,00" guardaba
+    210 millones -- el importe quedaba multiplicado por 10 elevado al
+    número de decimales, en silencio y sin ningún aviso.
+
+    Regla: si tras el último separador quedan 1 o 2 dígitos, ese
+    separador es el decimal y esa parte se descarta (el peso colombiano
+    no maneja centavos en caja). Cualquier otro punto o coma es
+    separador de miles. Acepta símbolos y texto alrededor.
+    """
+    if val_str is None:
+        return 0
+    if isinstance(val_str, (int, float)):
+        return int(val_str)
+    txt = str(val_str).strip()
+    if not txt:
+        return 0
+    negativo = txt.startswith("-")
+    limpio = re.sub(r"[^0-9.,]", "", txt)
+    if not limpio:
+        return 0
+    ultimo = max(limpio.rfind("."), limpio.rfind(","))
+    if ultimo != -1 and len(limpio) - ultimo - 1 in (1, 2):
+        limpio = limpio[:ultimo]          # descarta la parte decimal
+    digitos = re.sub(r"[^0-9]", "", limpio)
+    if not digitos:
+        return 0
+    valor = int(digitos)
+    return -valor if negativo else valor
+
+def format_currency_co(val):
+    """
+    Formatea un número como moneda colombiana: separador de miles con
+    punto, consistente en cualquier magnitud (nunca apóstrofe -- el
+    código anterior alternaba entre punto y apóstrofe cada 6 dígitos,
+    dando resultados como "1'234.567" o "1.234'567.890" para cifras
+    sobre el millón, que no es el formato colombiano estándar y podía
+    confundirse con notación de otros países). También preserva el
+    signo negativo: antes, un valor negativo (ej. una "Ganancia Neta"
+    en pérdida) se mostraba idéntico al positivo, sin ningún indicador
+    de que en realidad era una pérdida.
+    """
+    if val is None or val == "": return ""
+    if isinstance(val, (int, float)): val = int(val)
+    val_str = str(val).strip()
+    if val_str.endswith(".0"): val_str = val_str[:-2]
+    es_negativo = val_str.strip().startswith("-")
+    digits = clean_numeric_string(val_str)
+    if not digits: return ""
+    rev = digits[::-1]; res = ""
+    for i, char in enumerate(rev):
+        if i > 0 and i % 3 == 0: res += "."
+        res += char
+    resultado = res[::-1]
+    return f"-{resultado}" if es_negativo else resultado
+
+def formatear_campo_money(val_str):
+    """Normaliza lo que hay en un campo de dinero: interpreta y reescribe.
+    Al salir del campo, "5.500,00" se muestra ya como "5.500", de modo
+    que la persona ve el importe que realmente se va a guardar."""
+    return format_currency_co(parse_money_co(val_str))
+
+
+# ---------------------------------------------------------------------
+# Números de factura
+# ---------------------------------------------------------------------
+
+def formatear_numero_factura_display(numero_factura):
+    """
+    Solo para VISUALIZACIÓN: convierte 'LEG-2670' -> '2670' y preserva
+    sufijos de desambiguación ('LEG-2347-B' -> '2347-B'). Las ventas
+    menores ('MEN-...') se muestran como 'Venta menor'. Las facturas
+    reales (sin prefijo especial) se muestran tal cual. El valor
+    original completo se sigue usando internamente para keys de
+    widgets y operaciones en BD.
+
+    'LEG-TR02385' se muestra como 'TR2385', CON el prefijo visible: el
+    contador TR NO es un número de factura (ver
+    filtro_busqueda_factura), y mostrarlo como '2385' hacía que un
+    registro legado sin número apareciera -- incluido en el PDF
+    impreso que se entrega al paciente -- con el número de factura de
+    otra persona distinta.
+    """
+    nf = str(numero_factura or "")
+    if nf.startswith("MEN-"):
+        return "Venta menor"
+    if not nf.startswith("LEG-"):
+        return nf
+    resto = nf[4:]
+    if resto.startswith("TR") and resto[2:].isdigit():
+        return f"TR{resto[2:].lstrip('0') or '0'}"
+    partes = resto.split("-", 1)
+    numero = partes[0].lstrip("0") or "0"
+    sufijo = f"-{partes[1]}" if len(partes) > 1 else ""
+    return f"{numero}{sufijo}"
+
+
+# ---------------------------------------------------------------------
+# Plazos de entrega
+# ---------------------------------------------------------------------
+
+# =====================================================================
+# LA FECHA DE ENTREGA
+# =====================================================================
+# Venia siendo texto libre -- "3 dias", "manana", "15-ago" -- asi que no
+# se podia ordenar ni saber que estaba atrasado. Las nuevas se guardan en
+# un formato fijo, 'YYYY-MM-DD HH:MM', y las viejas se siguen mostrando
+# tal como se escribieron: no se puede convertir "3 dias" en una fecha
+# sin saber desde cuando se contaban.
+ENTREGA_PENDIENTE = "PENDIENTE"
+
+# El estado de laboratorio con el que un trabajo deja de necesitar
+# seguimiento: ya se lo llevaron.
+ESTADO_LAB_ENTREGADO = "Entregado"
+
+def sumar_dias_habiles(desde, dias):
+    """
+    Suma dias habiles contando de lunes a sabado -- la optica abre el
+    sabado, asi que descontarlo prometeria entregas mas tarde de lo real.
+    """
+    d = desde
+    while dias > 0:
+        d += timedelta(days=1)
+        if d.weekday() != 6:          # 6 = domingo
+            dias -= 1
+    return d
+
+def entrega_a_fecha(valor):
+    """
+    La fecha de entrega como fecha de verdad, o None si no se puede leer
+    (las de texto libre de antes, y las que estan en PENDIENTE).
+    """
+    t = str(valor or "").strip()
+    if not t or t.upper() == ENTREGA_PENDIENTE:
+        return None
+    try:
+        return datetime.strptime(t[:16], "%Y-%m-%d %H:%M")
+    except ValueError:
+        try:
+            return datetime.strptime(t[:10], "%Y-%m-%d")
+        except ValueError:
+            return None
+
+def formatear_entrega(valor):
+    """Como se le ensena al cliente. Lo viejo pasa tal cual."""
+    t = str(valor or "").strip()
+    if not t:
+        return ""
+    if t.upper() == ENTREGA_PENDIENTE:
+        return ENTREGA_PENDIENTE
+    d = entrega_a_fecha(t)
+    if not d:
+        return t
+    am_pm = "a. m." if d.hour < 12 else "p. m."
+    h12 = d.hour % 12 or 12
+    return f"{d.strftime('%d/%m/%Y')} {h12}:{d.strftime('%M')} {am_pm}"
+
+def estado_entrega(valor, ahora=None):
+    """
+    En que punto esta la entrega: ('atrasado'|'hoy'|'manana'|'proximo'|
+    'pendiente'|'sin_fecha', texto para mostrar). Solo lo sabe de las
+    fechas nuevas; de "3 dias" no se puede deducir nada.
+    """
+    t = str(valor or "").strip()
+    if t.upper() == ENTREGA_PENDIENTE:
+        return "pendiente", "Sin fecha acordada"
+    d = entrega_a_fecha(t)
+    if not d:
+        return "sin_fecha", ""
+    hoy = (ahora or now_co()).replace(tzinfo=None).date()
+    dias = (d.date() - hoy).days
+    if dias < 0:
+        return "atrasado", f"Atrasado {abs(dias)} día(s)"
+    if dias == 0:
+        return "hoy", "Se entrega hoy"
+    if dias == 1:
+        return "manana", "Se entrega mañana"
+    return "proximo", f"En {dias} día(s)"
+
+def orden_por_entrega(trabajo):
+    """
+    Para poner arriba lo que hay que atender hoy.
+
+    Primero lo que no se ha entregado y tiene fecha, de lo mas atrasado a
+    lo mas lejano. Despues lo que esta en PENDIENTE o con una fecha vieja
+    escrita a mano, que no se puede comparar. Y al final lo ya entregado,
+    que no hay que perseguir.
+    """
+    entregado = str(trabajo.get("estado_lab") or "") == ESTADO_LAB_ENTREGADO
+    reciente = -valor_numerico_factura(trabajo.get("numero_factura"))
+    if entregado:
+        return (2, datetime.max, reciente)
+    d = entrega_a_fecha(trabajo.get("fecha_entrega"))
+    if d:
+        return (0, d, reciente)
+    return (1, datetime.max, reciente)
+
+def dias_abierto(trabajo, ahora=None):
+    """Días transcurridos desde la venta de un trabajo que todavía no
+    está entregado. Devuelve None si ya se entregó o si la fecha no se
+    puede leer -- nunca lanza excepción."""
+    if str((trabajo or {}).get("estado_lab") or "") == ESTADO_LAB_ENTREGADO:
+        return None
+    try:
+        dt = datetime.fromisoformat(
+            str(trabajo.get("fecha_venta")).replace("Z", "+00:00"))
+        dt = dt.astimezone(TZ_CO) if dt.tzinfo else dt.replace(tzinfo=TZ_CO)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return ((ahora or now_co()).date() - dt.date()).days
+
+def dias_en_vitrina(fecha_ingreso):
+    """Días desde que entró. None si la fecha no se puede leer."""
+    try:
+        d = datetime.strptime(str(fecha_ingreso)[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+    return (now_co().date() - d).days
+
+
+# ---------------------------------------------------------------------
+# Control anual: cuánto hace que no viene un paciente
+# ---------------------------------------------------------------------
+
+# El volcado del cuaderno viejo puso esta fecha a las historias que no
+# traían una. No es la última visita de nadie: es "no se sabe". Hay 798
+# historias con ella, y para 537 pacientes es la fecha más reciente que
+# tienen, así que enseñarla como "última visita" sería mentir.
+FECHA_DEL_VOLCADO = "2019-01-01"
+
+# Los tramos del control anual. Antes la pantalla solo miraba de 330 a
+# 400 días: quien llevaba más de 400 sin volver no salía en ninguna
+# lista -- justo el que más falta hace contactar. Son 2.315 personas
+# contra las 27 del tramo de siempre, así que no se pueden mezclar en
+# una sola lista: se eligen por tramo.
+#
+# (etiqueta, desde_dias, hasta_dias o None si no hay tope)
+TRAMOS_CONTROL = (
+    ("Justo al año (330 a 400 días)",        330,  400),
+    ("Más de un año (401 días a 2 años)",    401,  730),
+    ("Entre 2 y 4 años",                     731, 1460),
+    ("Más de 4 años",                       1461, None),
+    ("Todos los que ya pasaron el año",      330, None),
+)
+
+
+def tramo_contiene(dias, desde, hasta):
+    """¿Caen `dias` dentro del tramo? `hasta=None` es sin tope."""
+    if dias is None or dias < desde:
+        return False
+    return hasta is None or dias <= hasta
+
+
+def hace_cuanto(dias):
+    """
+    'hace 8 meses', 'hace 1 año y 2 meses', 'hace 3 años'.
+
+    Para que quien va a escribir por WhatsApp vea de un vistazo si le
+    está diciendo "ha pasado un año" a alguien que lleva seis sin
+    aparecer.
+    """
+    if dias is None or dias < 0:
+        return ""
+    if dias < 30:
+        return "hace unos días" if dias else "hoy"
+    # Se redondea al mes más cercano, y nunca a cero: 30 días son "1
+    # mes", no "0 meses". 365 días salen como "1 año", que es lo que
+    # diría una persona.
+    meses_totales = max(1, round(dias / 30.44))
+    anios, meses = divmod(meses_totales, 12)
+
+    def plural(n, uno, varios):
+        return f"{n} {uno if n == 1 else varios}"
+
+    if not anios:
+        return "hace " + plural(meses, "mes", "meses")
+    if not meses:
+        return "hace " + plural(anios, "año", "años")
+    return f"hace {plural(anios, 'año', 'años')} y {plural(meses, 'mes', 'meses')}"
