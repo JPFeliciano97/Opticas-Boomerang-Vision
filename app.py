@@ -1404,7 +1404,7 @@ def filtro_nombre_por_palabras(columna, texto):
     # por el espacio: "PEREZ-GOMEZ" y "PEREZ GOMEZ" son lo mismo para
     # quien busca, y un guion no debe pegar las dos palabras en una.
     palabras = [p for p in re.split(r"[^0-9A-ZÁÉÍÓÚÑÜ]+",
-                                    normalizar_texto_busqueda(texto)) if p]
+                                    normalizar_texto_busqueda(texto)) if p]
     largas = [p for p in palabras if len(p) >= LARGO_MINIMO_PALABRA]
     # Si todo lo escrito son palabras cortas, se usan ésas: más vale
     # buscar por "ANA" que no buscar por nada.
@@ -3087,6 +3087,92 @@ def convert_df_to_excel(df, sheet_name="Reporte"):
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine='openpyxl') as writer: df.to_excel(writer, index=False, sheet_name=sheet_name)
     return output.getvalue()
+
+
+# =====================================================================
+# RESPALDO COMPLETO DE LA BASE
+# =====================================================================
+# Supabase en plan gratuito NO hace copias automáticas: el único
+# respaldo que existe es el que se baje el dueño. Antes este respaldo
+# se llamaba "completo" y llevaba cinco tablas de veintiséis -- se
+# habrían perdido los abonos, los pagos a laboratorios, el cuaderno
+# viejo entero y nueve años de histórico, y encima sin que nadie se
+# enterara, porque el archivo se descargaba igual.
+#
+# La lista va aquí, en un solo sitio, y hay una prueba que comprueba
+# que toda tabla que la aplicación toca está en esta lista. Si algún
+# día se añade una tabla nueva y se olvida aquí, la prueba lo dice.
+TABLAS_RESPALDO = (
+    # (tabla, hoja del Excel, grupo para el informe)
+    ("pacientes",                 "Pacientes",               "Negocio"),
+    ("historias_clinicas",        "HistoriasClinicas",       "Negocio"),
+    ("ventas_facturacion",        "VentasFacturacion",       "Negocio"),
+    ("pagos_saldos",              "PagosSaldos",             "Negocio"),
+    ("gastos_caja",               "GastosCaja",              "Negocio"),
+    ("inventario",                "Inventario",              "Negocio"),
+    ("movimientos_inventario",    "MovimientosInventario",   "Negocio"),
+    ("laboratorios",              "Laboratorios",            "Negocio"),
+    ("facturas_laboratorio",      "FacturasLaboratorio",     "Negocio"),
+    ("pagos_laboratorio",         "PagosLaboratorio",        "Negocio"),
+    ("registro_legado",           "RegistroLegado",          "Negocio"),
+    ("configuracion",             "Configuracion",           "Negocio"),
+    ("auditoria_diaria",          "AuditoriaDiaria",         "Histórico"),
+    ("excepciones_no_procesadas", "ExcepcionesNoProcesadas", "Histórico"),
+    ("historico_ventas",          "HistoricoVentas",         "Histórico"),
+    ("historico_gastos",          "HistoricoGastos",         "Histórico"),
+    ("historico_control_diario",  "HistoricoControlDiario",  "Histórico"),
+    ("historico_monturas",        "HistoricoMonturas",       "Histórico"),
+    ("respaldo_cedulas_registro", "RespCedulasRegistro",     "Migraciones"),
+    ("respaldo_documentos_pacientes", "RespDocumentosPacientes", "Migraciones"),
+    ("respaldo_facturas_prueba",  "RespFacturasPrueba",      "Migraciones"),
+    ("respaldo_fechas_1995",      "RespFechas1995",          "Migraciones"),
+    ("respaldo_gastos_corregidos", "RespGastosCorregidos",   "Migraciones"),
+    ("respaldo_gastos_repetidos", "RespGastosRepetidos",     "Migraciones"),
+    ("respaldo_laboratorios",     "RespLaboratorios",        "Migraciones"),
+    ("respaldo_marcas_lente_contacto", "RespMarcasLenteContacto", "Migraciones"),
+)
+
+# Excel no admite celdas de más de 32.767 caracteres ni caracteres de
+# control; una celda así tumba la generación del archivo entero.
+_CONTROL_EXCEL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _celda_para_excel(v):
+    if v is None or isinstance(v, (int, float, bool)):
+        return v
+    texto = v if isinstance(v, str) else str(v)   # dicts y listas, a texto
+    texto = _CONTROL_EXCEL.sub("", texto)
+    return texto[:32000]
+
+
+def armar_respaldo_completo():
+    """
+    Arma el .xlsx con TODAS las tablas y devuelve (bytes, informe).
+
+    El informe lleva una fila por tabla con cuántas filas salieron, o el
+    error si no se pudo leer. Eso se le muestra al usuario: un respaldo
+    al que le falta una tabla tiene que verse, no descargarse en
+    silencio como si estuviera completo.
+    """
+    informe = []
+    salida = io.BytesIO()
+    with pd.ExcelWriter(salida, engine="openpyxl") as writer:
+        for tabla, hoja, grupo in TABLAS_RESPALDO:
+            try:
+                filas = traer_todas_las_filas(tabla)
+            except Exception as e:
+                informe.append({"grupo": grupo, "tabla": tabla, "hoja": hoja,
+                                "filas": None, "error": f"{type(e).__name__}: {e}"})
+                continue
+            df = pd.DataFrame(filas) if filas else pd.DataFrame()
+            if not df.empty:
+                df = df.map(_celda_para_excel)
+            # Una tabla vacía también lleva su hoja: así se ve que se
+            # miró y que estaba vacía, en vez de dejar la duda.
+            df.to_excel(writer, index=False, sheet_name=hoja)
+            informe.append({"grupo": grupo, "tabla": tabla, "hoja": hoja,
+                            "filas": len(filas), "error": None})
+    return salida.getvalue(), informe
 
 def styled_header(text, icon="", badge_html=""):
     st.markdown(f"""
@@ -11898,38 +11984,91 @@ elif modulo == "📈 Analítica y Estadísticas":
     # PESTAÑA: RESPALDO
     # =================================================================
     with tab_an_respaldo:
-        st.markdown("### 💾 Respaldo Total de Base de Datos (Master Backup)")
-        st.caption("Descarga un archivo Excel con todas las tablas críticas del sistema para tu respaldo local.")
+        st.markdown("### 💾 Respaldo completo de la base de datos")
+        st.caption("Supabase, en el plan gratuito, **no hace copias "
+                   "automáticas**: el único respaldo que existe es el que "
+                   "descargues aquí. Hazlo cada tanto y guárdalo fuera del "
+                   "computador.")
         st.warning("🔒 Este archivo lleva la historia clínica y los datos personales "
                    "de tus pacientes. Es para tu respaldo, en tu computador. "
                    "**No lo compartas con nadie** -- ni conmigo, ni por correo, ni "
                    "por WhatsApp. Si lo que quieres es que alguien revise las "
                    "cifras, usa la exportación de abajo.")
-        if st.button("📥 Generar Respaldo Completo en Excel", type="primary"):
-            output = io.BytesIO()
-            with pd.ExcelWriter(output, engine='openpyxl') as writer:
-                p_data = traer_todas_las_filas("pacientes")
-                if p_data: pd.DataFrame(p_data).to_excel(writer, index=False, sheet_name="Pacientes")
-            
-                h_data = traer_todas_las_filas("historias_clinicas")
-                if h_data: pd.DataFrame(h_data).to_excel(writer, index=False, sheet_name="HistoriasClinicas")
-            
-                v_data = traer_todas_las_filas("ventas_facturacion")
-                if v_data: pd.DataFrame(v_data).to_excel(writer, index=False, sheet_name="VentasFacturacion")
-            
-                i_data = traer_todas_las_filas("inventario")
-                if i_data: pd.DataFrame(i_data).to_excel(writer, index=False, sheet_name="Inventario")
-            
-                g_data = traer_todas_las_filas("gastos_caja")
-                if g_data: pd.DataFrame(g_data).to_excel(writer, index=False, sheet_name="GastosCaja")
-        
-            excel_bytes = output.getvalue()
+        st.caption(f"Son **{len(TABLAS_RESPALDO)} tablas**, cada una en su hoja: "
+                   "los pacientes y sus historias, las facturas y sus abonos, "
+                   "la caja, el inventario y sus movimientos, los laboratorios "
+                   "y lo que se les paga, el cuaderno viejo entero y el "
+                   "histórico del Excel.")
+
+        if st.button("📥 Generar Respaldo Completo en Excel", type="primary",
+                     key="btn_generar_respaldo"):
+            with st.spinner(f"Leyendo {len(TABLAS_RESPALDO)} tablas..."):
+                try:
+                    datos, informe = armar_respaldo_completo()
+                    st.session_state.respaldo_bytes = datos
+                    st.session_state.respaldo_informe = informe
+                    st.session_state.respaldo_hora = now_co()
+                except Exception as e:
+                    # Si el respaldo no se puede armar, hay que decirlo y
+                    # no dejar a medias el archivo anterior.
+                    st.session_state.pop("respaldo_bytes", None)
+                    st.session_state.pop("respaldo_informe", None)
+                    st.error(f"No se pudo armar el respaldo: {type(e).__name__}: {e}")
+
+        # El archivo se guarda en la sesión: así el botón de descarga no
+        # desaparece al pulsarlo y se puede volver a bajar sin esperar
+        # otra vez la lectura de todas las tablas.
+        if st.session_state.get("respaldo_bytes"):
+            informe = st.session_state.get("respaldo_informe") or []
+            fallaron = [r for r in informe if r["error"]]
+            total_filas = sum(r["filas"] or 0 for r in informe)
+            _bytes = len(st.session_state.respaldo_bytes)
+            peso = (f"{_bytes / (1024 * 1024):.1f} MB" if _bytes >= 1024 * 1024
+                    else f"{_bytes / 1024:.0f} KB")
+            hora = st.session_state.get("respaldo_hora") or now_co()
+
+            if fallaron:
+                st.error(
+                    f"⚠️ El respaldo salió INCOMPLETO: {len(fallaron)} de "
+                    f"{len(informe)} tablas no se pudieron leer. Lo que falta "
+                    "no está en el archivo:\n\n"
+                    + "\n".join(f"- **{r['tabla']}**: {r['error']}" for r in fallaron))
+            else:
+                st.success(
+                    f"Respaldo listo: **{len(informe)} tablas**, "
+                    f"**{total_filas:,}** filas, {peso} "
+                    f"(generado a las {hora.strftime('%H:%M')})".replace(",", "."))
+
             st.download_button(
-                label="📥 Descargar Master Backup (.xlsx)",
-                data=excel_bytes,
-                file_name=f"MasterBackup_BoomerangVision_{now_co().strftime('%d-%m-%Y')}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            )
+                label="📥 Descargar Respaldo Completo (.xlsx)",
+                data=st.session_state.respaldo_bytes,
+                file_name=f"RespaldoCompleto_BoomerangVision_"
+                          f"{hora.strftime('%Y-%m-%d_%H%M')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary", key="btn_bajar_respaldo")
+
+            st.caption("Guárdalo FUERA del computador (una memoria USB, un "
+                       "disco externo, tu correo personal). Un respaldo que "
+                       "vive en el mismo equipo que todo lo demás no es un "
+                       "respaldo.")
+
+            with st.expander(f"Ver qué lleva el archivo ({total_filas:,} filas)"
+                             .replace(",", ".")):
+                for grupo in ("Negocio", "Histórico", "Migraciones"):
+                    delgrupo = [r for r in informe if r["grupo"] == grupo]
+                    if not delgrupo:
+                        continue
+                    st.markdown(f"**{grupo}** — "
+                                f"{sum(r['filas'] or 0 for r in delgrupo):,} filas"
+                                .replace(",", "."))
+                    st.dataframe(
+                        pd.DataFrame([{
+                            "Tabla": r["tabla"],
+                            "Hoja del Excel": r["hoja"],
+                            "Filas": "no se pudo leer" if r["error"]
+                                     else f"{r['filas']:,}".replace(",", "."),
+                        } for r in delgrupo]),
+                        hide_index=True, use_container_width=True)
 
 
         st.divider()

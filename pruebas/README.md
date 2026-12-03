@@ -20,6 +20,13 @@ la aplicación). En una máquina justa de memoria o de núcleos conviene
 bajarlo: `--a-la-vez 1`. Y `--callado` imprime el detalle solo de las
 que fallan.
 
+**Y se corren solas.** `.github/workflows/pruebas.yml` lanza las
+unitarias en cada pull request a `main`, así que una regresión se ve
+antes de llegar a producción. Las del navegador no corren en cada PR
+(necesitan Chromium y tardan unos 8 minutos): van en su propio trabajo,
+que se lanza a mano desde la pestaña Actions y una vez por semana. Si
+fallan, suben las capturas de pantalla como artefacto.
+
 Cada prueba es además un programa suelto, útil cuando se está
 arreglando algo concreto:
 
