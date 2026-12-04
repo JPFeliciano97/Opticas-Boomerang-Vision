@@ -51,6 +51,22 @@ async def m():
         ok("esta FIJO en una esquina (abajo a la derecha)",
            caja and caja["x"] > 900 and caja["y"] > 800, f"{caja}")
         ok("cerrado ocupa poco", caja and caja["height"] < 140, f"alto={caja['height']:.0f}")
+        # El recuadro blanco de 430 px es del panel ABIERTO. Cerrado tiene
+        # que ser la pastilla y nada mas. Esto ya se rompio una vez y la
+        # suite no lo noto: la regla base lleva dos atributos y le gana
+        # por peso a la clase sola de "cerrado", asi que el boton salia
+        # con el rectangulo blanco detras aunque todo lo demas funcionara.
+        pinta = await panel.first.evaluate("""el => {
+            const e = getComputedStyle(el);
+            return {fondo: e.backgroundColor, sombra: e.boxShadow,
+                    borde: e.borderTopWidth, relleno: e.paddingTop};
+        }""")
+        ok("cerrado es solo la pastilla, no el recuadro del panel abierto",
+           caja and caja["width"] < 300, f"ancho={caja and caja['width']:.0f} px")
+        ok("y no arrastra fondo, sombra, borde ni relleno propios",
+           pinta["fondo"] in ("rgba(0, 0, 0, 0)", "transparent")
+           and pinta["sombra"] == "none" and pinta["borde"] == "0px"
+           and pinta["relleno"] == "0px", str(pinta))
         # Lo que fallaba: el boton quedaba debajo de los iconos de Streamlit
         choca = await pg.evaluate("""() => {
             const p = document.querySelector('.st-key-bv_flotante_abierto, .st-key-bv_flotante_cerrado').getBoundingClientRect();

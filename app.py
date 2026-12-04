@@ -4139,7 +4139,12 @@ CSS_PANEL_FLOTANTE = """
      la historia clínica de detrás. El recuadro desaparece y queda el
      botón solo: blanco, con el borde y la letra en el rojo de la casa,
      y la sombra que lo despega de la página. */
-  .st-key-bv_flotante_cerrado {
+  /* El data-testid delante NO es adorno: la regla base de arriba usa
+     dos atributos, asi que pesa mas que una clase sola y le ganaba a
+     todo esto. El boton cerrado salia con el recuadro blanco de 430px
+     detras en vez de ser solo la pastilla. Antes no pasaba porque el
+     selector llevaba un :not(), que ya sumaba ese peso. */
+  [data-testid="stVerticalBlock"].st-key-bv_flotante_cerrado {
       width: auto;
       background: transparent; box-shadow: none;
       /* Cerrado no debe haber ningún recuadro: solo la pastilla. El
