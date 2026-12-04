@@ -27,8 +27,8 @@ from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
 from comun import (app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
-                   marco_de_impresion, ok, pdf_para_imprimir, terminar,
-                   texto_de_pdf)
+                   fuente_app, marco_de_impresion, ok, pdf_para_imprimir,
+                   terminar, texto_de_pdf)
 
 BASE = None
 S = carpeta_salida()
@@ -73,8 +73,39 @@ async def main():
             await nav.close()
             return
 
+        # Antes aqui solo se miraba que el elemento EXISTIERA, y por eso
+        # esta prueba nunca iba a cazar el fallo que aparecio en
+        # produccion: en Chrome y en Brave el visor salia como un cuadro
+        # gris que decia "bloqueo esta pagina", mientras en Firefox se
+        # veia bien. El elemento estaba; lo que no habia era documento.
         ok("el visor muestra el documento antes de imprimir",
            await marco.locator("#visor").count() > 0)
+
+        src_visor = await marco.locator("#visor").first.get_attribute("src")
+        ok("el visor apunta a un PDF de verdad, no a un marco vacio",
+           bool(src_visor) and src_visor.startswith("blob:"),
+           repr(src_visor))
+        ok("y ese enlace NO es de origen opaco",
+           bool(src_visor) and not src_visor.startswith("blob:null"),
+           "un blob:null no lo carga ningun Chromium: " + repr(src_visor))
+
+        # Esto se comprueba sobre el codigo porque el Chromium de las
+        # pruebas no trae visor de PDF y no puede distinguir una carga
+        # buena de una bloqueada. El enlace del visor tiene que pedirse
+        # a la ventana PRINCIPAL: el documento del componente tiene
+        # origen opaco y Chromium no le deja abrir un PDF desde ahi. El
+        # boton de imprimir ya lo hacia asi, y por eso ese si funcionaba
+        # en los tres navegadores.
+        fuente = fuente_app()
+        bloque = re.search(r"var urlVisor.*?urlVisor \+ \"#toolbar", fuente, re.S)
+        ok("el enlace del visor se le pide a la ventana principal",
+           bloque is not None and "window.top" in bloque.group(0),
+           "sin esto vuelve el cuadro gris de Chrome y Brave")
+        ok("y si no se puede, hay un plan B en vez de quedarse en blanco",
+           bloque is not None and "urlLocal" in bloque.group(0))
+        ok("la tarjeta avisa de que los botones funcionan aunque el "
+           "navegador bloquee la vista",
+           "bloque" in (await marco.inner_text("body")).lower())
 
         # --- 2. EL PAPEL: el PDF que recibe la impresora ---
         papel = await pdf_para_imprimir(pg, guardar_en=PAPEL)
