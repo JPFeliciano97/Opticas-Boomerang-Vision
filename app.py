@@ -4113,8 +4113,17 @@ CSS_PANEL_FLOTANTE = """
      Streamlit envuelve cada elemento en su propio div, asi que la
      cabecera no tiene recorrido donde pegarse y se va igual. Acotando
      el cuerpo, la cabecera se queda donde esta sin depender de nada. */
+  /* El techo deja libre la barra de arriba de Streamlit. Es fija, mide
+     60 px y va con z-index 999990, muy por encima del panel: con el
+     techo anterior el panel llegaba hasta los 34 px y su borde de
+     arriba quedaba por debajo de esa barra, cortado. Subirle el
+     z-index al panel no sirve -- taparia el menu de la propia app --,
+     igual que con los iconos de la esquina de abajo: se esquiva la
+     barra, no se pisa.
+     Las cuentas: 86 px de hueco abajo + 68 px de aire arriba (los 60
+     de la barra y 8 de respiro) = 154. */
   .st-key-bv_flotante_abierto {
-      max-height: calc(100vh - 120px); overflow: hidden;
+      max-height: calc(100vh - 154px); overflow: hidden;
   }
   /* Con la clase a secas, el recuadro gris de la regla general ganaba
      igual: usa dos atributos y pesa mas. Hay que igualarle el peso. */
@@ -4127,7 +4136,7 @@ CSS_PANEL_FLOTANTE = """
       box-shadow: 0 1px 0 #f1dede;
   }
   [data-testid="stVerticalBlock"].st-key-bv_flotante_cuerpo {
-      max-height: calc(100vh - 215px);
+      max-height: calc(100vh - 249px);
       overflow-y: auto; overflow-x: hidden;
       border: none !important;
       border-radius: 0 !important;

@@ -182,6 +182,37 @@ async def m():
            "historia" in texto_panel.lower() or "trabajo" in texto_panel.lower(),
            "")
 
+        # EL BORDE DE ARRIBA. La barra propia de Streamlit es fija, mide
+        # 60 px y lleva z-index 999990; el panel va con 9990, asi que le
+        # pasa por debajo. Con el techo antiguo (100vh - 120px) el panel
+        # llegaba hasta los 34 px y su borde superior quedaba tapado: se
+        # veia cortado. Hay que mirarlo CON LA HISTORIA YA CARGADA y la
+        # ventana encogida -- con el panel vacio el contenido no da de si
+        # y el techo no manda, asi que la comprobacion pasaria sola.
+        await pg.set_viewport_size({"width": 1500, "height": 420})
+        await pg.wait_for_timeout(1500)
+        arriba = await pg.locator(PANEL).first.evaluate("""el => {
+            const r = el.getBoundingClientRect();
+            const c = el.querySelector('.st-key-bv_flotante_cuerpo');
+            const h = document.querySelector('[data-testid="stHeader"]');
+            const hr = h && h.getBoundingClientRect();
+            return {panel_top: Math.round(r.top),
+                    barra_hasta: hr ? Math.round(hr.bottom) : 0,
+                    alto_panel: Math.round(r.height),
+                    cuerpo_desborda: !!c && c.scrollHeight > c.clientHeight + 1};
+        }""")
+        # Primero, que haya algo que limitar: con el panel holgado el
+        # borde nunca llegaria arriba y lo de abajo pasaria solo. El que
+        # muerde es el techo del CUERPO -- el del panel queda unos px por
+        # encima --, asi que lo que se comprueba es que el cuerpo
+        # desborde, que es tener mas historia de la que cabe.
+        ok("hay mas historia de la que cabe (si no, no se prueba nada)",
+           arriba["cuerpo_desborda"], str(arriba))
+        ok("el borde de arriba no se mete debajo de la barra de Streamlit",
+           arriba["panel_top"] >= arriba["barra_hasta"], str(arriba))
+        await pg.set_viewport_size({"width": 1500, "height": 1100})
+        await pg.wait_for_timeout(1200)
+
         print("\n== LO ESCRITO SIGUE AHI ==")
         if escrito:
             c = pg.locator(f'input[aria-label="{escrito}"], textarea[aria-label="{escrito}"]')
