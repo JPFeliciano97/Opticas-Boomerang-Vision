@@ -3,7 +3,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (PANEL_FLOTANTE, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -50,7 +50,7 @@ async def main():
                "")
             ok(f"{modulo}: quedan {esperadas} pestañas", len(pest) == esperadas, f"son {len(pest)}")
             ok(f"{modulo}: el panel flotante esta presente",
-               await pg.locator(".st-key-bv_flotante").count() == 1)
+               await pg.locator(PANEL_FLOTANTE).count() == 1)
 
         ok("sin errores de javascript", not errores, str(errores[:3]))
         await nav.close()

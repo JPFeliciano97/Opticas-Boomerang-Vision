@@ -3265,7 +3265,7 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
 # pueden desviar cuando son una sola.
 
 
-def panel_impresion(pdf_bytes, alto=900, etiqueta="🖨️ Imprimir"):
+def panel_impresion(pdf_bytes, etiqueta="🖨️ Imprimir"):
     """
     Enseña e imprime EL MISMO PDF que se descarga. Un solo documento.
 
@@ -3287,27 +3287,37 @@ def panel_impresion(pdf_bytes, alto=900, etiqueta="🖨️ Imprimir"):
     entonces el documento tal cual, sin cabeceras ni pies suyos y con
     sus dos hojas. Si el navegador no deja (Firefox lo impide), se abre
     el PDF en una pestaña y allí Ctrl+P hace lo mismo.
+
+    POR QUÉ NO HAY VISTA PREVIA AQUÍ DENTRO
+    ---------------------------------------
+    La había, y en Chrome y en Brave salía como un cuadro gris que
+    decía "el navegador bloqueó esta página"; en Firefox se veía bien.
+    El motivo es que este panel vive dentro del marco de un componente
+    de Streamlit, cuyo documento tiene ORIGEN OPACO, y Chromium no deja
+    que un marco de ese origen abra un PDF. Se intentó pedirle el
+    enlace a la ventana principal -- que es lo que hace el botón de
+    imprimir, y por eso ese sí funciona -- y no bastó: Chromium mira el
+    origen de QUIEN CARGA el marco, no el de quien creó el enlace.
+
+    Así que no hay vista previa: quedan el botón de descargar, que está
+    justo encima, y el de imprimir. Son los dos que se usan. Un cuadro
+    gris que dice "bloqueado" parece que el sistema está roto aunque no
+    lo esté, y eso lo ve el cliente por encima del hombro.
     """
     b64 = base64.b64encode(pdf_bytes).decode()
     visor = f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><style>
  body {{ margin:0; font-family:Helvetica,Arial,sans-serif; }}
- .barra {{ display:flex; align-items:center; gap:10px; margin-bottom:8px; }}
- button {{ font:600 14px Helvetica,Arial,sans-serif; padding:8px 16px; cursor:pointer;
-          border:none; border-radius:6px; background:#D50000; color:#fff; }}
+ /* De ancho completo, para que quede igual que el boton de descargar
+    que va a su lado: los dos son la misma clase de accion. */
+ button {{ width:100%; font:600 15px Helvetica,Arial,sans-serif; padding:9px 16px;
+          cursor:pointer; border:none; border-radius:8px;
+          background:#D50000; color:#fff; }}
  button:hover {{ background:#b00000; }}
- .nota {{ font-size:12px; color:#555; }}
- /* 96 y no 60: la nota de debajo de la barra ocupa dos renglones y,
-    sin dejarle sitio, el visor se sale de la tarjeta. */
- #visor {{ width:100%; height:{alto - 96}px; border:1px solid #ddd; border-radius:6px; }}
+ .nota {{ font-size:12px; color:#555; margin:6px 2px 0 2px;
+         min-height:15px; text-align:center; }}
 </style></head><body>
- <div class="barra">
-   <button id="btnImp" type="button">{_html.escape(str(etiqueta))}</button>
-   <span class="nota" id="nota">Sale exactamente este documento, las dos copias.</span>
- </div>
- <p class="nota" style="margin:2px 0 6px 0;">Si aqu&iacute; abajo sale un cuadro gris
-   que dice que el navegador bloque&oacute; la p&aacute;gina, es cosa del navegador:
-   el bot&oacute;n de arriba y el de descargar funcionan igual.</p>
- <iframe id="visor" title="Factura"></iframe>
+ <button id="btnImp" type="button">{_html.escape(str(etiqueta))}</button>
+ <div class="nota" id="nota"></div>
  <script>
    var B64 = "{b64}";
 
@@ -3317,24 +3327,9 @@ def panel_impresion(pdf_bytes, alto=900, etiqueta="🖨️ Imprimir"):
      return arr;
    }}
 
-   // El visor de esta misma tarjeta: lo que se ve es el PDF de verdad.
    var urlLocal = URL.createObjectURL(
        new Blob([aBytes(B64)], {{ type: "application/pdf" }}));
 
-   // El enlace del visor se pide a la ventana PRINCIPAL, no a este
-   // marco. El documento del componente tiene origen opaco, y Chromium
-   // no deja que un marco de ese origen abra un PDF: en Chrome y en
-   // Brave salia un cuadro gris que decia "bloqueo esta pagina".
-   // Firefox si lo dejaba, por eso solo se veia en unos navegadores. El
-   // boton de imprimir ya hacia esto mismo, y por eso ese si funcionaba
-   // en los tres.
-   var urlVisor = urlLocal;
-   try {{
-     var Wv = window.top || window.parent;
-     urlVisor = Wv.URL.createObjectURL(
-         new Wv.Blob([aBytes(B64)], {{ type: "application/pdf" }}));
-   }} catch (e) {{ /* sin acceso a la principal: se queda con el de aqui */ }}
-   document.getElementById("visor").src = urlVisor + "#toolbar=0&navpanes=0";
 
    function avisar(texto) {{ document.getElementById("nota").textContent = texto; }}
 
@@ -3385,7 +3380,10 @@ def panel_impresion(pdf_bytes, alto=900, etiqueta="🖨️ Imprimir"):
      D.body.appendChild(marco);
    }});
  </script></body></html>"""
-    components.html(visor, height=alto)
+    # 78 px: el boton y el renglon donde el propio boton escribe si
+    # algo no salio bien. Antes eran 900, que era el sitio del visor
+    # incrustado; sin el, ese hueco quedaba en blanco.
+    components.html(visor, height=78)
 
 
 def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", logo_path="logo.png", fecha_impresion=None):
@@ -4064,13 +4062,29 @@ with st.sidebar:
 # nombre entre versiones.
 CSS_PANEL_FLOTANTE = """
 <style>
-  /* El selector lleva el data-testid delante a propósito. La regla
+  /* El estado va en la CLAVE del contenedor, no en una clase que
+     ponga JavaScript después.
+
+     Antes la clase 'bv-abierto' la añadía un <script> que corre cuando
+     Streamlit ya ha dibujado el panel. En ese hueco el contenedor ya
+     tenía dentro el panel ABIERTO -- título, columnas y buscador --
+     pero todavía casaba con la regla de cerrado (width:auto, sin
+     recuadro), así que el contenido se desplegaba a lo ancho de la
+     pantalla y un instante después saltaba a su sitio. Se veía como un
+     parpadeo: una barra horizontal y luego la tarjeta.
+
+     Con la clave no hay hueco: el navegador recibe el elemento ya con
+     .st-key-bv_flotante_abierto o .st-key-bv_flotante_cerrado puesta, y
+     lo pinta bien a la primera.
+
+     El selector lleva el data-testid delante a propósito. La regla
      general de más arriba usa DOS atributos, así que pesa más que una
-     clase sola: con .st-key-bv_flotante a secas, el !important de abajo
-     perdía igual y la tarjeta salía con el borde gris de serie en vez
-     del rojo. Cerrado sí funcionaba, porque el :not() ya añadía peso.
-     Se vio midiendo el color en el navegador, no leyendo el CSS. */
-  [data-testid="stVerticalBlock"].st-key-bv_flotante {
+     clase sola: con la clase a secas, el !important de abajo perdía
+     igual y la tarjeta salía con el borde gris de serie en vez del
+     rojo. Se vio midiendo el color en el navegador, no leyendo el
+     CSS. */
+  [data-testid="stVerticalBlock"].st-key-bv_flotante_abierto,
+  [data-testid="stVerticalBlock"].st-key-bv_flotante_cerrado {
       position: fixed !important;
       /* Arriba de los iconos propios de Streamlit Cloud, que viven
          pegados a esta misma esquina y tapaban el botón de abrir.
@@ -4087,10 +4101,37 @@ CSS_PANEL_FLOTANTE = """
       border: 1px solid #e57373 !important;
       border-radius: 12px !important;
       box-shadow: 0 8px 28px rgba(0,0,0,.20);
-      padding: 6px 14px 10px 14px !important;
+      /* Sin relleno arriba: ese hueco es de la cabecera, que va
+         pegada. Si lo deja el panel, al bajar se ve una rendija de
+         contenido pasando por encima del titulo. */
+      padding: 0 14px 10px 14px !important;
   }
-  .st-key-bv_flotante.bv-abierto {
-      max-height: calc(100vh - 120px); overflow-y: auto; overflow-x: hidden;
+  /* Lo que se desplaza es el CUERPO, no el panel entero. Con el panel
+     entero desplazandose, el titulo y la ✕ se iban hacia arriba y, con
+     una historia larga, para cerrar habia que volver a subir del todo.
+     Se probo dejar la cabecera pegada con position:sticky y no sirve:
+     Streamlit envuelve cada elemento en su propio div, asi que la
+     cabecera no tiene recorrido donde pegarse y se va igual. Acotando
+     el cuerpo, la cabecera se queda donde esta sin depender de nada. */
+  .st-key-bv_flotante_abierto {
+      max-height: calc(100vh - 120px); overflow: hidden;
+  }
+  /* Con la clase a secas, el recuadro gris de la regla general ganaba
+     igual: usa dos atributos y pesa mas. Hay que igualarle el peso. */
+  [data-testid="stVerticalBlock"].st-key-bv_flotante_cabecera {
+      border: none !important;
+      padding: 8px 0 6px 0 !important;
+      margin: 0 !important;
+      /* Una linea fina que separa la cabecera de lo que pasa por
+         debajo; sin ella el texto parece meterse en el titulo. */
+      box-shadow: 0 1px 0 #f1dede;
+  }
+  [data-testid="stVerticalBlock"].st-key-bv_flotante_cuerpo {
+      max-height: calc(100vh - 215px);
+      overflow-y: auto; overflow-x: hidden;
+      border: none !important;
+      border-radius: 0 !important;
+      padding: 0 !important;
   }
   /* Cerrado no es una barra: es solo la pastilla del botón, del ancho
      de su texto. Antes ocupaba los 430px enteros y en rojo, y aunque
@@ -4098,7 +4139,7 @@ CSS_PANEL_FLOTANTE = """
      la historia clínica de detrás. El recuadro desaparece y queda el
      botón solo: blanco, con el borde y la letra en el rojo de la casa,
      y la sombra que lo despega de la página. */
-  .st-key-bv_flotante:not(.bv-abierto) {
+  .st-key-bv_flotante_cerrado {
       width: auto;
       background: transparent; box-shadow: none;
       /* Cerrado no debe haber ningún recuadro: solo la pastilla. El
@@ -4107,7 +4148,7 @@ CSS_PANEL_FLOTANTE = """
       border: none !important;
       padding: 0 !important;
   }
-  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button {
+  .st-key-bv_flotante_cerrado .st-key-bv_flotante_toggle button {
       background: #ffffff;
       border: 1px solid #f0c3c3;
       border-radius: 999px;
@@ -4118,28 +4159,29 @@ CSS_PANEL_FLOTANTE = """
   /* Streamlit mete la etiqueta en su propio <p>: el color va ahí, no en
      el botón. Ponerlo solo en el botón dejaba la letra del color por
      defecto. */
-  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button p,
-  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button div {
+  .st-key-bv_flotante_cerrado .st-key-bv_flotante_toggle button p,
+  .st-key-bv_flotante_cerrado .st-key-bv_flotante_toggle button div {
       color: #D50000 !important; font-weight: 600;
   }
-  .st-key-bv_flotante:not(.bv-abierto) .st-key-bv_flotante_toggle button:hover {
+  .st-key-bv_flotante_cerrado .st-key-bv_flotante_toggle button:hover {
       border-color: #D50000; box-shadow: 0 6px 18px rgba(213,0,0,.22);
   }
   /* Abierto, la ✕ se va a la derecha y se queda cuadrada. En pantalla
      ancha cae en su columna; en el teléfono, donde las columnas se
      apilan, sin esto quedaría pegada a la izquierda debajo del título. */
-  .st-key-bv_flotante.bv-abierto .st-key-bv_flotante_toggle,
-  .st-key-bv_flotante.bv-abierto .st-key-bv_flotante_toggle .stButton {
+  .st-key-bv_flotante_abierto .st-key-bv_flotante_toggle,
+  .st-key-bv_flotante_abierto .st-key-bv_flotante_toggle .stButton {
       display: flex; justify-content: flex-end; width: 100%;
   }
-  .st-key-bv_flotante.bv-abierto .st-key-bv_flotante_toggle button {
+  .st-key-bv_flotante_abierto .st-key-bv_flotante_toggle button {
       width: 46px; min-width: 46px;
   }
-  .st-key-bv_flotante [data-testid="stDataFrame"] { font-size: 12px; }
+  .st-key-bv_flotante_abierto [data-testid="stDataFrame"],
+  .st-key-bv_flotante_cerrado [data-testid="stDataFrame"] { font-size: 12px; }
   @media (max-width: 760px) {
       /* Abierto sí se pega a los dos lados: en un teléfono la tarjeta
          necesita todo el ancho para que la tabla de fórmulas se lea. */
-      [data-testid="stVerticalBlock"].st-key-bv_flotante.bv-abierto {
+      [data-testid="stVerticalBlock"].st-key-bv_flotante_abierto {
           right: 8px; left: 8px; width: auto; bottom: 76px;
       }
       /* Cerrado NO. Antes esta regla le ponía left y right a la vez
@@ -4148,7 +4190,7 @@ CSS_PANEL_FLOTANTE = """
          en el ordenador. Ancho automático y pegada a la derecha.
          Y el peso del selector tiene que igualar al de la regla de
          arriba, o no se aplica ninguna de las dos. */
-      [data-testid="stVerticalBlock"].st-key-bv_flotante:not(.bv-abierto) {
+      [data-testid="stVerticalBlock"].st-key-bv_flotante_cerrado {
           right: 8px; left: auto; width: auto; bottom: 76px;
       }
   }
@@ -4161,37 +4203,41 @@ def panel_historial_flotante():
     """La consulta del historial, flotando, sin tocar lo que se esté
     escribiendo. Ver la nota de arriba."""
     abierto = st.session_state.get("bv_flotante_abierto", False)
-    with st.container(key="bv_flotante"):
+    # La clave lleva el estado: así el navegador recibe el panel ya con
+    # la clase que le toca y no hay parpadeo. Las claves de los widgets
+    # de dentro no cambian, así que no se pierde nada de lo escrito.
+    with st.container(key="bv_flotante_abierto" if abierto
+                      else "bv_flotante_cerrado"):
         # Cerrado es solo la pastilla: ni título ni columnas, que es lo
         # que lo hacía ancho. El título aparece al abrirlo, donde sí
         # hace falta saber qué es ese recuadro.
-        if abierto:
-            c1, c2 = st.columns([5, 1], vertical_alignment="center")
-            c1.markdown("**🔎 Consultar historial**")
-            sitio = c2
-        else:
-            sitio = st
         # Nada de use_container_width: en el teléfono las dos columnas
         # se apilan, y con el ancho del contenedor la ✕ salía como una
         # caja enorme de lado a lado con una equis diminuta en medio.
-        if sitio.button("✕" if abierto else "🔎 Historial",
-                     key="bv_flotante_toggle",
-                     help="Mira fórmulas, historias y trabajos de otro "
-                          "paciente sin perder lo que llevas escrito"):
+        ayuda = ("Mira fórmulas, historias y trabajos de otro paciente "
+                 "sin perder lo que llevas escrito")
+        if abierto:
+            # En su propio contenedor para poder dejarla pegada arriba:
+            # con una historia larga, la ✕ se iba con el scroll y había
+            # que subir del todo para cerrar.
+            with st.container(key="bv_flotante_cabecera"):
+                c1, c2 = st.columns([5, 1], vertical_alignment="center")
+                c1.markdown("**🔎 Consultar historial**")
+                cambiar = c2.button("✕", key="bv_flotante_toggle",
+                                    help="Cerrar el historial")
+        else:
+            cambiar = st.button("🔎 Historial", key="bv_flotante_toggle",
+                                help=ayuda)
+        if cambiar:
             st.session_state.bv_flotante_abierto = not abierto
             st.rerun(scope="fragment")
         if abierto:
-            st.caption("Lo que busques aquí no toca lo que tengas a medio "
-                       "escribir en la pantalla de atrás.")
-            mostrar_buscador_historial("flotante", ambito="fragment")
-    # La clase que abre o encoge el recuadro. Va por JS porque el
-    # contenedor lo dibuja Streamlit y no se le puede poner una clase
-    # desde Python.
-    components.html(
-        "<script>(function(){var d=(window.parent||window).document;"
-        "var p=d.querySelector('.st-key-bv_flotante');"
-        "if(p){p.classList." + ("add" if abierto else "remove")
-        + "('bv-abierto');}})();</script>", height=0)
+            # El cuerpo en su propio contenedor: es ESTO lo que se
+            # desplaza, para que la cabecera con la ✕ no se vaya.
+            with st.container(key="bv_flotante_cuerpo"):
+                st.caption("Lo que busques aquí no toca lo que tengas a medio "
+                           "escribir en la pantalla de atrás.")
+                mostrar_buscador_historial("flotante", ambito="fragment")
 
 
 modulo = st.session_state.current_module
@@ -4740,17 +4786,23 @@ elif modulo == "🛍️ Óptica y Facturación":
                 if uc2.button("✕", key="cerrar_ultima_venta", help="Ocultar este aviso"):
                     del st.session_state["ultima_venta_pdfs"]
                     st.rerun()
-                st.download_button(
-                    "📥 Descargar Facturación (incluye orden de laboratorio)",
-                    data=ultima["pdf_bytes"],
-                    file_name=f"Facturacion_{ultima['numero_factura']}.pdf",
-                    mime="application/pdf", use_container_width=True,
-                    key="dl_ultima_factura")
-                if ultima.get("pdf_bytes"):
-                    st.caption("Este es el mismo documento que descarga el botón "
-                               "de arriba, y es tal cual lo que sale por la "
-                               "impresora.")
+                # Las dos únicas cosas que se hacen con una factura recién
+                # creada, una al lado de la otra y del mismo tamaño:
+                # imprimirla o guardarla. Imprimir va primero porque es lo
+                # que se hace casi siempre, con el cliente delante.
+                bc1, bc2 = st.columns(2)
+                with bc1:
                     panel_impresion(ultima["pdf_bytes"])
+                with bc2:
+                    st.download_button(
+                        "📥 Descargar PDF",
+                        data=ultima["pdf_bytes"],
+                        file_name=f"Facturacion_{ultima['numero_factura']}.pdf",
+                        mime="application/pdf", use_container_width=True,
+                        key="dl_ultima_factura")
+                st.caption("El mismo documento en los dos casos: las dos copias "
+                           "—la del cliente y la de la óptica— y la orden de "
+                           "laboratorio, tal cual salen por la impresora.")
             st.divider()
 
         search_doc = st.text_input("🔍 Buscar Cédula del Paciente:", key="search_opt").upper()
@@ -6410,7 +6462,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                     st.markdown("**🖨️ Imprimir la factura directamente**")
                     st.caption("Sin descargar nada. Se imprime este mismo PDF, "
                                "con las dos copias.")
-                    panel_impresion(_pdf_reimp)
+                    # Del mismo ancho que las tarjetas de descarga de
+                    # arriba, para que no quede un boton rojo cruzando la
+                    # pantalla entera.
+                    _ci1, _ci2, _ci3 = st.columns(3)
+                    with _ci1:
+                        panel_impresion(_pdf_reimp)
 
 
 

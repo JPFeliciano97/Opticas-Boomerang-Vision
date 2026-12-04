@@ -76,6 +76,12 @@ def hay_fallos():
 
 # ------------------------------------------------------- leer app.py sola
 
+# El panel flotante lleva su estado en la CLAVE del contenedor, asi que
+# no hay UNA clase sino dos: abierto y cerrado. Vive aqui para que un
+# cambio de nombre se arregle en un sitio y no en cinco pruebas.
+PANEL_FLOTANTE = ".st-key-bv_flotante_abierto, .st-key-bv_flotante_cerrado"
+
+
 def archivos_de_la_app():
     """
     Los ficheros de codigo de la aplicacion.

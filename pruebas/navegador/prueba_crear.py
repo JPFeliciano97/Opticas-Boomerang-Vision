@@ -129,8 +129,20 @@ async def main():
         #        La factura no se dibuja como HTML: se arma un PDF y se
         #        mete en un visor. Se lee ESE PDF, el que sale impreso.
         marco = await marco_de_impresion(pg)
-        ok("tras la venta queda el visor listo para imprimir",
+        ok("tras la venta queda el boton de imprimir listo",
            marco is not None)
+
+        # Los dos botones de la factura recien hecha, uno al lado del
+        # otro: imprimir y descargar. Antes habia ademas un visor con el
+        # PDF incrustado, que en Chrome y en Brave salia como un cuadro
+        # gris que decia "bloqueado" -- ese es el motivo de que ya no
+        # este, y de que esta prueba vigile que no vuelva.
+        ok("y NO hay ningun PDF incrustado que pueda salir bloqueado",
+           marco is None or await marco.locator("#visor").count() == 0)
+        ok("el boton de descargar esta al lado",
+           await pg.get_by_role("button", name=re.compile("Descargar PDF")).count() > 0
+           or await pg.get_by_text("Descargar PDF").count() > 0)
+        await pg.screenshot(path=f"{S}/factura_recien_hecha.png", full_page=True)
         papel = await pdf_para_imprimir(pg, guardar_en=f"{S}/factura_nueva.pdf")
         ok("y lleva dentro el PDF de la factura", bool(papel),
            f"{len(papel or b'')} bytes")
