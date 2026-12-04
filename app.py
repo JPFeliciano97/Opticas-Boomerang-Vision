@@ -9878,12 +9878,37 @@ elif modulo == "📅 CRM y Fidelización":
                             if re.fullmatch(r"3\d{9}", cand_cel):
                                 cel_bueno = cand_cel
                                 break
+                        # La ocupación y la dirección de esta persona ya
+                        # están sacadas del Excel viejo (fase 26), esperando
+                        # a que su ficha exista. Si se crea sin ellas, la
+                        # ficha nace vacía y el dato se queda ahí sin que
+                        # nadie vuelva a buscarlo: 66 de los 76 casos tienen
+                        # algo guardado.
+                        del_excel = {}
+                        try:
+                            guardado = (supabase.table("importado_excel_historias")
+                                        .select("ocupacion_limpia,direccion")
+                                        .eq("documento", doc_rev).execute().data or [])
+                            if guardado:
+                                if guardado[0].get("ocupacion_limpia"):
+                                    del_excel["ocupacion"] = guardado[0]["ocupacion_limpia"]
+                                if guardado[0].get("direccion"):
+                                    del_excel["direccion"] = guardado[0]["direccion"]
+                        except Exception as e:
+                            # Que no haya datos del Excel no impide crear la
+                            # ficha, pero sí hay que decirlo: si no, el dato
+                            # se pierde en silencio.
+                            reportar_fallo(
+                                f"buscar la ocupación y la dirección guardadas "
+                                f"del documento {doc_rev}", e, aviso=False)
+
                         try:
                             supabase.table("pacientes").insert({
                                 "documento": doc_rev,
                                 "nombre_completo": nombre_elegido,
                                 "celular": cel_bueno,
                                 "habeas_data": False,
+                                **del_excel,
                                 **sello_auditoria(),
                             }).execute()
                             supabase.table("respaldo_fichas_creadas").upsert({
@@ -9899,7 +9924,9 @@ elif modulo == "📅 CRM y Fidelización":
                             }).eq("documento", doc_rev).execute()
                             limpiar_cache_datos()
                             st.session_state.global_toast = (
-                                f"✅ Ficha creada: {nombre_elegido}")
+                                f"✅ Ficha creada: {nombre_elegido}"
+                                + (" (con la ocupación y la dirección del "
+                                   "registro viejo)" if del_excel else ""))
                             st.rerun()
                         except Exception as e:
                             reportar_fallo(
