@@ -73,39 +73,36 @@ async def main():
             await nav.close()
             return
 
-        # Antes aqui solo se miraba que el elemento EXISTIERA, y por eso
-        # esta prueba nunca iba a cazar el fallo que aparecio en
-        # produccion: en Chrome y en Brave el visor salia como un cuadro
-        # gris que decia "bloqueo esta pagina", mientras en Firefox se
-        # veia bien. El elemento estaba; lo que no habia era documento.
-        ok("el visor muestra el documento antes de imprimir",
-           await marco.locator("#visor").count() > 0)
+        # Aqui NO puede haber un PDF incrustado. Lo hubo, y en Chrome y
+        # en Brave salia como un cuadro gris que decia "el navegador
+        # bloqueo esta pagina" -- en Firefox se veia bien. El motivo es
+        # que este panel vive en el marco de un componente de Streamlit,
+        # con origen opaco, y Chromium no deja abrir un PDF desde ahi.
+        # Se intento pedirle el enlace a la ventana principal y no
+        # basto: Chromium mira el origen de QUIEN CARGA el marco, no el
+        # de quien creo el enlace. Asi que no hay vista previa: quedan
+        # el boton de descargar y el de imprimir, que son los que se
+        # usan.
+        ok("no se incrusta ningun PDF dentro del componente",
+           await marco.locator("#visor").count() == 0,
+           "un PDF aqui dentro sale como un cuadro gris que dice "
+           "'bloqueado' en Chrome y en Brave")
+        ok("ni ningun otro marco donde pueda salir el cuadro gris",
+           await marco.locator("iframe").count() == 0)
+        ok("el boton de imprimir sigue ahi, que es lo que se usa",
+           await marco.locator("#btnImp").count() > 0)
 
-        src_visor = await marco.locator("#visor").first.get_attribute("src")
-        ok("el visor apunta a un PDF de verdad, no a un marco vacio",
-           bool(src_visor) and src_visor.startswith("blob:"),
-           repr(src_visor))
-        ok("y ese enlace NO es de origen opaco",
-           bool(src_visor) and not src_visor.startswith("blob:null"),
-           "un blob:null no lo carga ningun Chromium: " + repr(src_visor))
-
-        # Esto se comprueba sobre el codigo porque el Chromium de las
-        # pruebas no trae visor de PDF y no puede distinguir una carga
-        # buena de una bloqueada. El enlace del visor tiene que pedirse
-        # a la ventana PRINCIPAL: el documento del componente tiene
-        # origen opaco y Chromium no le deja abrir un PDF desde ahi. El
-        # boton de imprimir ya lo hacia asi, y por eso ese si funcionaba
-        # en los tres navegadores.
-        fuente = fuente_app()
-        bloque = re.search(r"var urlVisor.*?urlVisor \+ \"#toolbar", fuente, re.S)
-        ok("el enlace del visor se le pide a la ventana principal",
-           bloque is not None and "window.top" in bloque.group(0),
-           "sin esto vuelve el cuadro gris de Chrome y Brave")
-        ok("y si no se puede, hay un plan B en vez de quedarse en blanco",
-           bloque is not None and "urlLocal" in bloque.group(0))
-        ok("la tarjeta avisa de que los botones funcionan aunque el "
-           "navegador bloquee la vista",
-           "bloque" in (await marco.inner_text("body")).lower())
+        # El panel es ahora una barra, no media pantalla: si se queda el
+        # alto del visor que ya no existe, abre un hueco en blanco.
+        alto = await pg.evaluate(
+            """() => {
+                 const f = [...document.querySelectorAll('iframe')]
+                   .find(x => (x.title || '').indexOf('st.iframe') >= 0
+                           || (x.getAttribute('srcdoc') || '').indexOf('btnImp') >= 0);
+                 return f ? f.getBoundingClientRect().height : -1;
+               }""")
+        ok("y no deja un hueco en blanco donde estaba el visor",
+           alto < 0 or alto <= 140, f"{alto} px de alto")
 
         # --- 2. EL PAPEL: el PDF que recibe la impresora ---
         papel = await pdf_para_imprimir(pg, guardar_en=PAPEL)

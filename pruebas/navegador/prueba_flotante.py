@@ -9,10 +9,17 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
 from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
-                   celdas, datos_actuales, entrar, exige_navegador, ok,
-                   quieta, terminar)
+                   celdas, datos_actuales, entrar, exige_navegador,
+                   fuente_app, ok, quieta, terminar)
 
 BASE = None
+# El panel lleva el estado en la CLAVE del contenedor, no en una clase
+# que ponga JavaScript despues: por eso hay dos claves posibles. Antes
+# era una sola, la clase llegaba tarde, y el panel se veia un instante
+# como una barra horizontal antes de saltar a su sitio.
+PANEL = ".st-key-bv_flotante_abierto, .st-key-bv_flotante_cerrado"
+ABIERTO = ".st-key-bv_flotante_abierto"
+CERRADO = ".st-key-bv_flotante_cerrado"
 CROMO = exige_navegador()
 S = str(carpeta_salida())
 
@@ -38,7 +45,7 @@ async def m():
         }""")
 
         print("== El panel esta ahi, cerrado y sin estorbar ==")
-        panel = pg.locator(".st-key-bv_flotante")
+        panel = pg.locator(PANEL)
         ok("el panel existe", await panel.count() == 1)
         caja = await panel.bounding_box()
         ok("esta FIJO en una esquina (abajo a la derecha)",
@@ -46,21 +53,21 @@ async def m():
         ok("cerrado ocupa poco", caja and caja["height"] < 140, f"alto={caja['height']:.0f}")
         # Lo que fallaba: el boton quedaba debajo de los iconos de Streamlit
         choca = await pg.evaluate("""() => {
-            const p = document.querySelector('.st-key-bv_flotante').getBoundingClientRect();
+            const p = document.querySelector('.st-key-bv_flotante_abierto, .st-key-bv_flotante_cerrado').getBoundingClientRect();
             const i = document.getElementById('bv-falsos-iconos').getBoundingClientRect();
             return !(p.bottom <= i.top || p.top >= i.bottom
                      || p.right <= i.left || p.left >= i.right);
         }""")
         ok("NO se solapa con los iconos de Streamlit Cloud", not choca,
            "el panel se monta encima de ellos" if choca else "")
-        boton = await pg.locator(".st-key-bv_flotante").get_by_role("button").first.bounding_box()
+        boton = await pg.locator(PANEL).get_by_role("button").first.bounding_box()
         tapado = await pg.evaluate("""(b) => {
             const el = document.elementFromPoint(b.x + b.width/2, b.y + b.height/2);
-            return !el || !el.closest('.st-key-bv_flotante');
+            return !el || !el.closest('.st-key-bv_flotante_abierto, .st-key-bv_flotante_cerrado');
         }""", boton)
         ok("el boton de abrir se puede pulsar, nada lo tapa", not tapado)
         pos = await pg.evaluate("""() => getComputedStyle(
-            document.querySelector('.st-key-bv_flotante')).position""")
+            document.querySelector('.st-key-bv_flotante_abierto, .st-key-bv_flotante_cerrado')).position""")
         ok("el CSS de .st-key- SI se aplica (position fixed)", pos == "fixed", f"position={pos}")
 
         print("\n== Escribo en la historia clinica ==")
@@ -83,24 +90,73 @@ async def m():
         ok("pude escribir en un campo de la consulta", escrito is not None, f"campo={escrito}")
 
         print("\n== Abro el panel y busco a OTRO paciente ==")
-        await pg.locator(".st-key-bv_flotante").get_by_role("button").first.click()
+        await pg.locator(PANEL).get_by_role("button").first.click()
         await pg.wait_for_timeout(4000)
         ok("el panel se abrio",
-           await pg.locator(".st-key-bv_flotante").get_by_role("textbox").count() > 0)
-        caja2 = await pg.locator(".st-key-bv_flotante").bounding_box()
+           await pg.locator(PANEL).get_by_role("textbox").count() > 0)
+        caja2 = await pg.locator(PANEL).bounding_box()
         ok("abierto sigue fijo y cabe en pantalla",
            caja2 and caja2["height"] > 140 and caja2["y"] + caja2["height"] <= 1105,
            f"{caja2}")
-        busc = pg.locator(".st-key-bv_flotante").get_by_role("textbox").first
+
+        # EL PARPADEO. Al abrirlo se veia un instante como una barra de
+        # lado a lado y luego saltaba a su sitio: la clase que lo
+        # encuadra la ponia un <script> DESPUES de que Streamlit hubiera
+        # dibujado el panel, y en ese hueco el contenido abierto se
+        # maquetaba con las reglas de "cerrado" (width:auto, sin
+        # recuadro). Ahora el estado viaja en la clave del contenedor,
+        # asi que el navegador lo recibe ya bien puesto.
+        ok("abierto, el contenedor ya trae su clase puesta",
+           await pg.locator(ABIERTO).count() == 1,
+           "sin esto la clase llega tarde y el panel parpadea")
+        ok("y no se estira de lado a lado",
+           caja2 and caja2["width"] <= 470, f"{caja2 and caja2['width']} px de ancho")
+        # La ✕ no se puede esconder al bajar por el panel: con una
+        # historia larga habia que volver a subir del todo para cerrar.
+        # Lo que se desplaza es el CUERPO, no el panel entero.
+        # En una pantalla alta el panel no llega a desplazarse y la
+        # comprobacion pasaria siempre sin mirar nada. Se encoge la
+        # ventana para que haya scroll de verdad.
+        await pg.set_viewport_size({"width": 1500, "height": 420})
+        await pg.wait_for_timeout(1500)
+        bajado = await pg.locator(PANEL).first.evaluate("""el => {
+            // Se baja del todo lo que se pueda bajar: el panel y el
+            // cuerpo. Asi, si el que se desplaza vuelve a ser el panel
+            // entero, la ✕ se va de la vista y esta prueba lo dice.
+            const cuerpo = el.querySelector('.st-key-bv_flotante_cuerpo');
+            el.scrollTop = el.scrollHeight;
+            if (cuerpo) { cuerpo.scrollTop = cuerpo.scrollHeight; }
+            const b = el.querySelector('.st-key-bv_flotante_toggle button');
+            const p = el.getBoundingClientRect(), r = b.getBoundingClientRect();
+            return {hay_cuerpo: !!cuerpo,
+                    bajo: Math.max(el.scrollTop, cuerpo ? cuerpo.scrollTop : 0),
+                    alto: cuerpo ? cuerpo.scrollHeight : el.scrollHeight,
+                    x_dentro: r.top >= p.top - 1 && r.bottom <= p.bottom + 1};
+        }""")
+        ok("el cuerpo del panel es lo que se desplaza, no el panel entero",
+           bajado.get("hay_cuerpo"),
+           "sin cuerpo propio, la cabecera se va con el scroll")
+        ok("y se desplaza de verdad (si no, no se estaria probando nada)",
+           (bajado.get("bajo") or 0) > 0, str(bajado))
+        ok("y la ✕ sigue a la vista despues de bajar del todo",
+           bajado.get("x_dentro"), str(bajado))
+        await pg.set_viewport_size({"width": 1500, "height": 1100})
+        await pg.wait_for_timeout(1200)
+
+        ok("no queda ningun JavaScript poniendo la clase a mano",
+           "bv-abierto" not in fuente_app().replace("'bv-abierto'", "")
+           or "classList" not in fuente_app(),
+           "si vuelve el script, vuelve el parpadeo")
+        busc = pg.locator(PANEL).get_by_role("textbox").first
         await busc.fill("1000000001")
         await pg.keyboard.press("Enter")
         await pg.wait_for_timeout(7000)
         try:
-            bb = pg.locator(".st-key-bv_flotante").get_by_role("button", name=re.compile("Buscar"))
+            bb = pg.locator(PANEL).get_by_role("button", name=re.compile("Buscar"))
             if await bb.count(): await bb.first.click()
         except Exception: pass
         await pg.wait_for_timeout(7000)
-        texto_panel = await pg.locator(".st-key-bv_flotante").inner_text()
+        texto_panel = await pg.locator(PANEL).inner_text()
         # Con un solo resultado la app abre su ficha directamente, sin
         # pasar por la lista de coincidencias.
         ok("el panel ENCUENTRA al otro paciente y abre su ficha",
@@ -132,10 +188,10 @@ async def m():
         ok("Facturación ya no tiene pestaña Historial",
            not any("Historial" in t for t in pest2), f"{pest2}")
         ok("el panel sigue estando en Facturación",
-           await pg.locator(".st-key-bv_flotante").count() == 1)
+           await pg.locator(PANEL).count() == 1)
         ok("y conserva la busqueda al cambiar de modulo",
-           "1000000001" in (await pg.locator(".st-key-bv_flotante").inner_text()),
-           (await pg.locator(".st-key-bv_flotante").inner_text())[:80].replace("\n"," | "))
+           "1000000001" in (await pg.locator(PANEL).inner_text()),
+           (await pg.locator(PANEL).inner_text())[:80].replace("\n"," | "))
 
         await pg.screenshot(path=f"{S}/panel_flotante.png")
         ok("sin errores de javascript", not err, str(err[:2]))

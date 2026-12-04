@@ -38,20 +38,25 @@ async def m():
         ok("no queda ninguna hoja HTML dibujada",
            await pg.locator(".bv-hoja").count() == 0)
 
-        print("\n== Lo que se ve en pantalla ES el PDF ==")
-        marcos = pg.frame_locator('iframe[title="streamlit_component"], iframe[srcdoc]')
+        print("\n== La tarjeta: el boton, y ningun PDF incrustado ==")
+        # Hubo un visor con el PDF dentro de la tarjeta. Se quito: en
+        # Chrome y en Brave salia como un cuadro gris que decia "el
+        # navegador bloqueo esta pagina" -- este panel vive en el marco
+        # de un componente de Streamlit, con origen opaco, y Chromium no
+        # deja abrir un PDF desde ahi. Quedan el boton de imprimir y el
+        # de descargar, que son los que se usan.
         visor = None
         for fr in pg.frames:
             try:
-                if await fr.locator("#visor").count():
+                if await fr.locator("#btnImp").count():
                     visor = fr; break
             except Exception: pass
-        ok("hay un visor de PDF en la tarjeta", visor is not None)
+        ok("hay un boton de imprimir en la tarjeta", visor is not None)
         if visor:
-            src = await visor.locator("#visor").get_attribute("src")
-            ok("el visor carga un PDF de verdad (blob)",
-               bool(src) and src.startswith("blob:"), f"src={str(src)[:48]}")
-            ok("hay un boton de imprimir", await visor.locator("#btnImp").count() == 1)
+            ok("y NO hay un PDF incrustado que pueda salir bloqueado",
+               await visor.locator("#visor").count() == 0)
+            ok("ni ningun otro marco donde salga el cuadro gris",
+               await visor.locator("iframe").count() == 0)
 
             print("\n== El boton manda a imprimir ESE PDF ==")
             # OJO: no se deja que la impresion ocurra de verdad. Chromium

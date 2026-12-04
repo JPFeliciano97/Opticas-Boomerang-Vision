@@ -3,7 +3,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (PANEL_FLOTANTE, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -17,7 +17,7 @@ from playwright.async_api import async_playwright
 CHROME = exige_navegador()
 
 async def buscar(pg, texto):
-    panel = pg.locator(".st-key-bv_flotante")
+    panel = pg.locator(PANEL_FLOTANTE)
     caja = panel.get_by_role("textbox").first
     await caja.fill(texto); await caja.press("Enter"); await pg.wait_for_timeout(3000)
     b = panel.get_by_role("button", name=re.compile("Buscar"))
@@ -34,7 +34,7 @@ async def main():
         if await pg.get_by_label("Usuario").count():
             await pg.get_by_label("Usuario").fill("admin"); await pg.get_by_label("Contraseña").fill("admin")
             await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await pg.wait_for_timeout(7000)
-        await pg.locator(".st-key-bv_flotante").get_by_role("button").first.click()
+        await pg.locator(PANEL_FLOTANTE).get_by_role("button").first.click()
         await pg.wait_for_timeout(4000)
 
         print("\n== buscando el numero del cuaderno de una fila sin nombre ==")

@@ -8,7 +8,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (PANEL_FLOTANTE, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -74,7 +74,7 @@ async def main():
            f"{sb}")
 
         print("\n== el panel flotante en el telefono ==")
-        panel = pg.locator(".st-key-bv_flotante")
+        panel = pg.locator(PANEL_FLOTANTE)
         ok("el panel existe", await panel.count() == 1)
         caja = await panel.bounding_box()
         ancho_pantalla = tel["viewport"]["width"]

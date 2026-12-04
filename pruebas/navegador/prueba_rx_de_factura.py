@@ -11,7 +11,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (PANEL_FLOTANTE, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -30,7 +30,7 @@ async def main():
             await pg.get_by_label("Usuario").fill("admin"); await pg.get_by_label("Contraseña").fill("admin")
             await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click()
             await pg.wait_for_timeout(8000)
-        panel = pg.locator(".st-key-bv_flotante")
+        panel = pg.locator(PANEL_FLOTANTE)
         await panel.locator("button").locator("visible=true").first.click()
         await pg.wait_for_timeout(4000)
         caja = panel.get_by_role("textbox").first
