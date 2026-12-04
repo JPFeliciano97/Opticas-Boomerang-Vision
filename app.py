@@ -3296,12 +3296,17 @@ def panel_impresion(pdf_bytes, alto=900, etiqueta="🖨️ Imprimir"):
           border:none; border-radius:6px; background:#D50000; color:#fff; }}
  button:hover {{ background:#b00000; }}
  .nota {{ font-size:12px; color:#555; }}
- #visor {{ width:100%; height:{alto - 60}px; border:1px solid #ddd; border-radius:6px; }}
+ /* 96 y no 60: la nota de debajo de la barra ocupa dos renglones y,
+    sin dejarle sitio, el visor se sale de la tarjeta. */
+ #visor {{ width:100%; height:{alto - 96}px; border:1px solid #ddd; border-radius:6px; }}
 </style></head><body>
  <div class="barra">
    <button id="btnImp" type="button">{_html.escape(str(etiqueta))}</button>
    <span class="nota" id="nota">Sale exactamente este documento, las dos copias.</span>
  </div>
+ <p class="nota" style="margin:2px 0 6px 0;">Si aqu&iacute; abajo sale un cuadro gris
+   que dice que el navegador bloque&oacute; la p&aacute;gina, es cosa del navegador:
+   el bot&oacute;n de arriba y el de descargar funcionan igual.</p>
  <iframe id="visor" title="Factura"></iframe>
  <script>
    var B64 = "{b64}";
@@ -3315,7 +3320,21 @@ def panel_impresion(pdf_bytes, alto=900, etiqueta="🖨️ Imprimir"):
    // El visor de esta misma tarjeta: lo que se ve es el PDF de verdad.
    var urlLocal = URL.createObjectURL(
        new Blob([aBytes(B64)], {{ type: "application/pdf" }}));
-   document.getElementById("visor").src = urlLocal + "#toolbar=0&navpanes=0";
+
+   // El enlace del visor se pide a la ventana PRINCIPAL, no a este
+   // marco. El documento del componente tiene origen opaco, y Chromium
+   // no deja que un marco de ese origen abra un PDF: en Chrome y en
+   // Brave salia un cuadro gris que decia "bloqueo esta pagina".
+   // Firefox si lo dejaba, por eso solo se veia en unos navegadores. El
+   // boton de imprimir ya hacia esto mismo, y por eso ese si funcionaba
+   // en los tres.
+   var urlVisor = urlLocal;
+   try {{
+     var Wv = window.top || window.parent;
+     urlVisor = Wv.URL.createObjectURL(
+         new Wv.Blob([aBytes(B64)], {{ type: "application/pdf" }}));
+   }} catch (e) {{ /* sin acceso a la principal: se queda con el de aqui */ }}
+   document.getElementById("visor").src = urlVisor + "#toolbar=0&navpanes=0";
 
    function avisar(texto) {{ document.getElementById("nota").textContent = texto; }}
 
