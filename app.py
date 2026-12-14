@@ -10131,6 +10131,26 @@ elif modulo == "📈 Analítica y Estadísticas":
                delta_color="off",
                help="Facturado menos el costo de operar.")
     km4.metric("⏳ Por cobrar",        f"${format_currency_co(pendiente_mes)}")
+    # Debajo de la cifra, las facturas que la forman. Se calcula con la
+    # MISMA cuenta que la cifra (total - abono de las ventas del mes), no
+    # con la columna 'saldo': asi la lista suma exactamente lo que dice
+    # arriba. Hoy las dos coinciden, pero si alguna vez se desfasan, lo
+    # que no puede pasar es que la tabla no cuadre con su propio titulo.
+    # Va dentro de la misma columna para que en el telefono, donde las
+    # cuatro cifras se apilan, se despliegue pegada a "Por cobrar".
+    _por_cobrar = [
+        {"Factura": str(v.get("numero_factura") or "—"),
+         "Fecha": hora_co(v.get("fecha_venta"), "%d/%m/%Y"),
+         "Saldo": int(v.get("total", 0)) - int(v.get("abono", 0))}
+        for v in ventas_mes
+        if int(v.get("total", 0)) - int(v.get("abono", 0)) > 0]
+    if _por_cobrar:
+        _por_cobrar.sort(key=lambda f: f["Saldo"], reverse=True)
+        with km4.expander(f"Ver las {len(_por_cobrar)} facturas"):
+            st.dataframe(
+                pd.DataFrame(_por_cobrar).style.format(
+                    {"Saldo": lambda x: f"${format_currency_co(x)}"}),
+                use_container_width=True, hide_index=True)
     st.caption(f"De lo facturado este mes ya entraron "
                f"**${format_currency_co(recaudado_mes)}**"
                + (f" — el {recaudado_mes / total_mes * 100:.0f}%." if total_mes else "."))
