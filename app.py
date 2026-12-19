@@ -69,6 +69,9 @@ from nucleo.formato import (ENTREGA_PENDIENTE,
                             orden_por_entrega,
                             parse_money_co,
                             sumar_dias_habiles)
+from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, cambios_de_gasto,
+                           fecha_co, mover_a_fecha,
+                           problema_al_corregir)
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -6828,9 +6831,11 @@ elif modulo == "📊 Cuadre de Caja Físico":
                 _guardar_gasto()
 
         st.divider()
-        st.markdown("#### 🔄 Reclasificar Gastos Recientes")
-        st.caption("¿Registraste un gasto con el tipo o la categoría equivocados? "
-                   "Cámbialo aquí sin necesidad de borrarlo y volver a crearlo.")
+        st.markdown("#### ✏️ Corregir Gastos Recientes")
+        st.caption("¿Te equivocaste en un gasto? Con **✏️ Corregir** cambias el concepto, "
+                   "el valor, la forma de salida, el día, el tipo o la categoría, sin "
+                   "borrarlo y volver a crearlo. El tipo y la categoría también se "
+                   "cambian directamente en cada fila.")
         dias_reclasificar = st.slider("Ver gastos de los últimos N días:", 1, 30, 7, key="dias_reclasificar")
         limite_reclasificar = (now_co() - timedelta(days=dias_reclasificar)).isoformat()
         gastos_recientes = gastos_vigentes(supabase.table("gastos_caja").select("*") \
@@ -6858,17 +6863,200 @@ elif modulo == "📊 Cuadre de Caja Físico":
                       .eq("descripcion", gasto["descripcion"])
                       .eq("monto", gasto["monto"]))
             q.execute()
+            # La analítica lee los gastos con 60 s de caché. Antes solo
+            # «Pasar a Mensual» la vaciaba: pasar a diario o cambiar la
+            # categoría dejaba las gráficas con el dato viejo un minuto.
+            limpiar_cache_datos()
+
+        # Qué gastos nacieron de un pago a laboratorio. El pago guarda el
+        # id de su gasto, y su valor, forma de pago y día se corrigen desde
+        # «Pagos a Laboratorios», que mueve los dos a la vez. Si se
+        # cambiaran aquí, el pago diría una cosa y la caja otra. Son 107 de
+        # 5.148 gastos. La tabla de pagos es pequeña: se lee entera y se
+        # compara como texto, porque el id llega como número en una tabla
+        # y como texto en la otra.
+        _ids_pago_lab = set()
+        _enlace_desconocido = False
+        if gastos_recientes:
+            try:
+                _ids_pago_lab = {
+                    str(p.get("id_gasto")) for p in (
+                        supabase.table("pagos_laboratorio").select("id_gasto")
+                        .execute().data or [])
+                    if p.get("id_gasto") not in (None, "", "ERROR")}
+            except Exception as _e_enl:
+                # Sin saber cuáles están atados a un pago, se bloquea el
+                # dinero en TODOS: es preferible no dejar corregir un rato a
+                # dejar que la caja y los pagos se descuadren.
+                _enlace_desconocido = True
+                reportar_fallo(
+                    "comprobar qué gastos vienen de un pago a laboratorio. Mientras "
+                    "tanto no se deja cambiar el valor, la forma de salida ni el día "
+                    "de ningún gasto desde aquí", _e_enl)
+
+        def _abrir_edicion_gasto(g):
+            """Rellena el editor con lo que tiene el gasto. Va en el on_click
+            del botón: así se escribe en session_state ANTES de que existan
+            los campos en esta pasada, que es lo único que Streamlit
+            permite."""
+            gid = g.get("id_gasto")
+            ss = st.session_state
+            ss.gasto_editando = gid
+            ss[f"eg_desc_{gid}"] = str(g.get("descripcion") or "")
+            ss[f"eg_monto_{gid}"] = format_currency_co(int(float(g.get("monto") or 0)))
+            ss[f"eg_metodo_{gid}"] = str(g.get("metodo_pago") or "DESCONOCIDO").upper()
+            _dt = fecha_co(g.get("fecha_gasto"))
+            ss[f"eg_fecha_{gid}"] = _dt.date() if _dt else now_co().date()
+            ss[f"eg_tipo_{gid}"] = str(g.get("tipo_gasto") or "DIARIO").upper()
+            ss[f"eg_cat_{gid}"] = str(g.get("categoria_gasto") or CATEGORIA_POR_DEFECTO)
+            ss.pop(f"eg_alto_{gid}", None)
+
+        def _cerrar_edicion_gasto():
+            st.session_state.pop("gasto_editando", None)
+
+        def _formatear_monto_edicion(clave):
+            st.session_state[clave] = formatear_campo_money(st.session_state[clave])
+
+        def _editor_de_gasto(g, enlazado):
+            gid = g.get("id_gasto")
+            # Streamlit borra el valor de un campo en cuanto deja de
+            # dibujarse. Con el editor abierto, irse a otro módulo y volver
+            # dejaba «gasto_editando» puesto pero los campos vacíos, y leerlos
+            # reventaba. Si falta alguno, se vuelve a rellenar desde el gasto.
+            if any(f"eg_{c}_{gid}" not in st.session_state
+                   for c in ("desc", "monto", "metodo", "fecha", "tipo", "cat")):
+                _abrir_edicion_gasto(g)
+            bloqueados = CAMPOS_DEL_PAGO_LAB if enlazado else ()
+            if enlazado:
+                st.info(
+                    "🔗 Este gasto nació de un **pago a laboratorio**. El valor, la "
+                    "forma de salida y el día se corrigen desde **🧾 Pagos a "
+                    "Laboratorios**, que cambia el pago y el gasto a la vez: si se "
+                    "cambiaran aquí, el pago y la caja dejarían de cuadrar. El "
+                    "concepto, el tipo y la categoría sí se cambian aquí.")
+            e1, e2, e3 = st.columns([2, 1, 1])
+            nuevo_desc = e1.text_input("Concepto", key=f"eg_desc_{gid}")
+            nuevo_monto = parse_money_co(e2.text_input(
+                "Valor ($)", key=f"eg_monto_{gid}",
+                on_change=_formatear_monto_edicion, args=(f"eg_monto_{gid}",),
+                disabled="monto" in bloqueados))
+            # 4.702 gastos migrados traen la forma de pago DESCONOCIDO. Si
+            # no estuviera en la lista, abrir y guardar sin tocar ese campo
+            # la cambiaría sin que nadie lo pidiera.
+            _met_actual = st.session_state[f"eg_metodo_{gid}"]
+            _metodos = METODOS_PAGO_GASTO + (
+                [_met_actual] if _met_actual not in METODOS_PAGO_GASTO else [])
+            nuevo_metodo = e3.selectbox(
+                "Forma de salida", _metodos, key=f"eg_metodo_{gid}",
+                disabled="metodo_pago" in bloqueados)
+            e4, e5, e6 = st.columns([1, 1, 2])
+            nueva_fecha = e4.date_input(
+                "Día", key=f"eg_fecha_{gid}", max_value=now_co().date(),
+                format="DD/MM/YYYY", disabled="fecha_gasto" in bloqueados)
+            nuevo_tipo = e5.selectbox(
+                "Tipo", ["DIARIO", "MENSUAL"], key=f"eg_tipo_{gid}",
+                format_func=lambda t: "🗓️ Diario" if t == "DIARIO" else "📅 Mensual")
+            propuesto = {
+                "descripcion": nuevo_desc, "monto": nuevo_monto,
+                "metodo_pago": nuevo_metodo,
+                "fecha_gasto": mover_a_fecha(g.get("fecha_gasto"), nueva_fecha),
+                "tipo_gasto": nuevo_tipo,
+            }
+            if hay_categoria:
+                _cat_actual = st.session_state[f"eg_cat_{gid}"]
+                _cats = CATEGORIAS_GASTO + (
+                    [_cat_actual] if _cat_actual not in CATEGORIAS_GASTO else [])
+                propuesto["categoria_gasto"] = e6.selectbox(
+                    "Categoría", _cats, key=f"eg_cat_{gid}")
+
+            cambios = cambios_de_gasto(g, propuesto, bloqueados)
+
+            # Lo que se va a guardar, antes de guardarlo: la misma defensa
+            # que al registrar, contra un cero de más que en un campo de
+            # texto no se ve.
+            _nombres = {"descripcion": "Concepto", "monto": "Valor",
+                        "metodo_pago": "Forma de salida", "fecha_gasto": "Día",
+                        "tipo_gasto": "Tipo", "categoria_gasto": "Categoría"}
+
+            def _mostrar(campo, valor):
+                if campo == "monto":
+                    return f"${format_currency_co(int(float(valor or 0)))}"
+                if campo == "fecha_gasto":
+                    return hora_co(valor, "%d/%m/%Y")
+                return str(valor or "—")
+
+            confirmado = True
+            if cambios:
+                st.caption("Se guardará: " + " · ".join(
+                    f"**{_nombres[c]}** {_mostrar(c, g.get(c))} → {_mostrar(c, v)}"
+                    for c, v in cambios.items()))
+                if cambios.get("monto", 0) >= UMBRAL_GASTO_ALTO:
+                    st.warning(f"🔎 El valor nuevo es **${format_currency_co(cambios['monto'])}**. "
+                               f"Es un importe alto: confirma que está bien escrito.")
+                    confirmado = st.checkbox(
+                        f"Sí, el gasto es de ${format_currency_co(cambios['monto'])}",
+                        key=f"eg_alto_{gid}")
+                # Cambiar el dinero o el día de un gasto diario cambia el
+                # cuadre de ese día, y si es de otro día, ese cuadre ya se
+                # hizo. No se bloquea -- corregir es justo para eso --, pero
+                # se dice.
+                _dias = {hora_co(g.get("fecha_gasto"), "%d/%m/%Y"),
+                         hora_co(propuesto["fecha_gasto"], "%d/%m/%Y")}
+                _hoy_txt = now_co().strftime("%d/%m/%Y")
+                _toca_caja = ({"monto", "metodo_pago", "fecha_gasto", "tipo_gasto"} & set(cambios)
+                              and "DIARIO" in (str(g.get("tipo_gasto") or "DIARIO").upper(), nuevo_tipo))
+                if _toca_caja and _dias - {_hoy_txt}:
+                    st.caption("⚠️ Esto cambia el cuadre de caja del "
+                               + " y del ".join(sorted(_dias - {_hoy_txt})) + ".")
+
+            b1, b2 = st.columns(2)
+            if b1.button("💾 Guardar cambios", type="primary", use_container_width=True,
+                         key=f"eg_guardar_{gid}", disabled=not cambios):
+                _problema = problema_al_corregir({**g, **cambios}, now_co().date())
+                if _problema:
+                    st.error(f"⚠️ {_problema}")
+                elif not confirmado:
+                    st.error(f"Marca la casilla de confirmación para guardar "
+                             f"${format_currency_co(cambios['monto'])}.")
+                else:
+                    try:
+                        _actualizar_gasto(g, cambios)
+                    except Exception as _e_corr:
+                        reportar_fallo(
+                            f"guardar la corrección del gasto «{g.get('descripcion', '')}». "
+                            f"El gasto sigue como estaba", _e_corr)
+                    else:
+                        _cerrar_edicion_gasto()
+                        st.session_state.global_toast = (
+                            f"Gasto corregido: {', '.join(_nombres[c].lower() for c in cambios)}.")
+                        st.rerun()
+            b2.button("Cancelar", use_container_width=True, key=f"eg_cancelar_{gid}",
+                      on_click=_cerrar_edicion_gasto)
 
         if gastos_recientes:
             for idx, g in enumerate(gastos_recientes):
                 tipo_actual = str(g.get("tipo_gasto") or "DIARIO").upper()
                 cat_actual = str(g.get("categoria_gasto") or CATEGORIA_POR_DEFECTO)
+                _gid = g.get("id_gasto")
+                _enlazado = _enlace_desconocido or str(_gid) in _ids_pago_lab
                 with st.container(border=True):
-                    gc1, gc2, gc3 = st.columns([3, 1, 1])
+                    gc1, gc2, gc3, gc4 = st.columns([3, 1, 1, 1])
                     fecha_g = hora_co(g.get("fecha_gasto"), "%d/%m/%Y %H:%M")
                     gc1.markdown(f"**{g.get('descripcion','')}** -- ${format_currency_co(g.get('monto',0))} "
                                  f"· {fecha_g} · {'📅 Mensual' if tipo_actual == 'MENSUAL' else '🗓️ Diario'}"
-                                 + (f" · 🏷️ {cat_actual}" if hay_categoria else ""))
+                                 + (f" · 🏷️ {cat_actual}" if hay_categoria else "")
+                                 + (" · 🔗 pago a laboratorio"
+                                    if str(_gid) in _ids_pago_lab else ""))
+
+                    if _gid is not None and st.session_state.get("gasto_editando") == _gid:
+                        _editor_de_gasto(g, _enlazado)
+                        continue
+
+                    gc4.button("✏️ Corregir", key=f"editar_gasto_{_gid}",
+                               use_container_width=True, disabled=_gid is None,
+                               on_click=_abrir_edicion_gasto, args=(g,),
+                               help=None if _gid is not None else
+                               "Este gasto no tiene identificador y no se puede corregir aquí.")
 
                     if tipo_actual == "DIARIO":
                         if gc3.button("➡️ Pasar a Mensual", key=f"a_mensual_{idx}", use_container_width=True):
