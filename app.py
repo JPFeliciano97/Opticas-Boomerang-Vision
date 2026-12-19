@@ -69,8 +69,9 @@ from nucleo.formato import (ENTREGA_PENDIENTE,
                             orden_por_entrega,
                             parse_money_co,
                             sumar_dias_habiles)
-from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, cambios_de_gasto,
-                           fecha_co, mover_a_fecha,
+from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_NO_CONTABLE,
+                           cambios_de_gasto, fecha_co, gastos_que_cuentan,
+                           gastos_vigentes, mover_a_fecha,
                            problema_al_corregir)
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
@@ -2264,12 +2265,8 @@ def laboratorio_parecido(nombre, existentes=None):
 
 
 CATEGORIA_POR_DEFECTO = "SIN CLASIFICAR"
-# Para lo que se registró en gastos pero no es un gasto: el saldo del día
-# anotado por error, un duplicado, una nota. Borrar la fila perdería el
-# rastro de lo que pasó, así que se marca y la analítica la ignora. La
-# fila sigue ahí para quien vaya a mirar por qué las cuentas de ese día
-# no cuadran.
-CATEGORIA_NO_CONTABLE = "NO ES UN GASTO"
+# CATEGORIA_NO_CONTABLE ("NO ES UN GASTO") vive en nucleo/gastos.py, junto
+# a gastos_que_cuentan, que es la que la deja fuera de las sumas.
 # Estas tres NO son costo de operar: son reparto de utilidad, servicio de
 # deuda e impuestos. Salen del negocio, pero mezclarlas con el gasto
 # operativo hace creer que tener la óptica abierta cuesta más de lo que
@@ -2482,16 +2479,8 @@ DIAS_TRABAJO_ESTANCADO = 60
 CILINDROS_LC = [0.0, -0.75, -1.25, -1.75, -2.25, -2.75]
 
 
-def gastos_vigentes(filas):
-    """
-    Los gastos que de verdad cuentan: fuera los anulados.
-
-    Un gasto anulado se queda en la base -- para saber que existio y quien
-    lo deshizo -- pero no es dinero que salio. Se filtra aqui y no en cada
-    suma: olvidarlo en una sola daria cifras que no cuadran entre si.
-    """
-    return [g for g in filas
-            if str(g.get("estado") or "ACTIVO").upper() != "ANULADO"]
+# gastos_vigentes (sin anulados) y gastos_que_cuentan (tampoco los «NO ES
+# UN GASTO») viven en nucleo/gastos.py, para poder probarlas sin la app.
 
 
 # Cuánto tiempo atrás se busca un gasto idéntico antes de dar por bueno
@@ -6600,7 +6589,9 @@ elif modulo == "📊 Cuadre de Caja Físico":
 
     ventas = supabase.table("ventas_facturacion").select("*").gte("fecha_venta", f"{fecha_str}T00:00:00-05:00").lte("fecha_venta", f"{fecha_str}T23:59:59-05:00").neq("estado", "ANULADA").execute().data or []
     recaudos = supabase.table("pagos_saldos").select("*").gte("fecha_pago", f"{fecha_str}T00:00:00-05:00").lte("fecha_pago", f"{fecha_str}T23:59:59-05:00").execute().data or []
-    gastos_todos_dia = gastos_vigentes(supabase.table("gastos_caja").select("*").gte("fecha_gasto", f"{fecha_str}T00:00:00-05:00").lte("fecha_gasto", f"{fecha_str}T23:59:59-05:00").execute().data or [])
+    # gastos_que_cuentan y no gastos_vigentes: un gasto marcado «NO ES UN
+    # GASTO» no es dinero que salió de la gaveta. Antes se restaba igual.
+    gastos_todos_dia = gastos_que_cuentan(supabase.table("gastos_caja").select("*").gte("fecha_gasto", f"{fecha_str}T00:00:00-05:00").lte("fecha_gasto", f"{fecha_str}T23:59:59-05:00").execute().data or [])
     # El cuadre diario solo se cierra con gastos DIARIOS (operativos).
     # Los MENSUALES (nómina, arriendo, facturas de proveedores) no
     # distorsionan el cierre de caja del día -- se reflejan aparte, en
@@ -7101,14 +7092,18 @@ elif modulo == "📊 Cuadre de Caja Físico":
         ultimo_dia = calendar.monthrange(anio_gm, mes_num_gm)[1]
         fin_mes = f"{mes_sel_gm}-{ultimo_dia:02d}T23:59:59-05:00"
 
-        gastos_mes = gastos_vigentes(supabase.table("gastos_caja").select("*") \
+        gastos_mes = gastos_que_cuentan(supabase.table("gastos_caja").select("*") \
             .eq("tipo_gasto", "MENSUAL") \
             .gte("fecha_gasto", inicio_mes).lte("fecha_gasto", fin_mes).execute().data or [])
         ventas_mes_gm = traer_todas_las_filas(
             "ventas_facturacion",
             filtros_fn=lambda q: q.neq("estado", "ANULADA").gte("fecha_venta", inicio_mes).lte("fecha_venta", fin_mes)
         )
-        gastos_diarios_mes = gastos_vigentes(supabase.table("gastos_caja").select("monto") \
+        # Antes se pedía solo 'monto': sin 'estado', los anulados parecían
+        # activos y se sumaban. En diciembre de 2026 inflaba esta cifra en
+        # 197.000 (dos anulados y uno «NO ES UN GASTO»).
+        gastos_diarios_mes = gastos_que_cuentan(supabase.table("gastos_caja")
+            .select("monto,estado,categoria_gasto") \
             .eq("tipo_gasto", "DIARIO") \
             .gte("fecha_gasto", inicio_mes).lte("fecha_gasto", fin_mes).execute().data or [])
 

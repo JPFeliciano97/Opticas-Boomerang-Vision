@@ -21,7 +21,8 @@ sys.path.insert(0, str(RAIZ))
 from comun import ok, terminar  # noqa: E402
 
 from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, cambios_de_gasto,  # noqa: E402
-                           fecha_co, mover_a_fecha, problema_al_corregir)
+                           fecha_co, gastos_que_cuentan, gastos_vigentes,
+                           mover_a_fecha, problema_al_corregir)
 
 # Así llega un gasto de la base: el timestamp normalizado a UTC.
 # 14:30 UTC son las 9:30 de la mañana en Colombia.
@@ -80,5 +81,16 @@ ok("fecha de mañana",
        GASTO["fecha_gasto"], datetime.date(2026, 12, 20))), HOY))
 ok("y un gasto correcto sí se deja", problema_al_corregir(GASTO, HOY) is None,
    repr(problema_al_corregir(GASTO, HOY)))
+
+print("\n== qué gastos cuentan en el cuadre ==")
+FILAS = [dict(GASTO, id_gasto=1),
+         dict(GASTO, id_gasto=2, categoria_gasto="NO ES UN GASTO"),
+         dict(GASTO, id_gasto=3, estado="ANULADO"),
+         dict(GASTO, id_gasto=4, categoria_gasto=" no es un gasto ")]
+ok("gastos_vigentes quita solo los anulados (la lista de Corregir los necesita)",
+   [g["id_gasto"] for g in gastos_vigentes(FILAS)] == [1, 2, 4])
+ok("gastos_que_cuentan quita también los «NO ES UN GASTO», escritos como sea",
+   [g["id_gasto"] for g in gastos_que_cuentan(FILAS)] == [1],
+   str([g["id_gasto"] for g in gastos_que_cuentan(FILAS)]))
 
 terminar()

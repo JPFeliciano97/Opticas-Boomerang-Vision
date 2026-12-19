@@ -214,6 +214,17 @@ class _Q:
                 if self.rango:
                     a, b = self.rango; out = out[a:b + 1]
                 if self.lim: out = out[:self.lim]
+                # Solo las columnas pedidas, como Supabase. Antes devolvía
+                # la fila entera, y eso escondía un fallo real: el balance
+                # de Gastos Mensuales pedía solo 'monto', así que en
+                # producción no le llegaba 'estado' y sumaba los gastos
+                # anulados; aquí sí le llegaba y la prueba pasaba.
+                # Lo que no es una lista simple de columnas (relaciones,
+                # alias) se deja como estaba.
+                if (self.cols not in ("*", None)
+                        and not any(ch in self.cols for ch in "(*:")):
+                    pedidas = [c.strip() for c in self.cols.split(",") if c.strip()]
+                    out = [{c: f.get(c) for c in pedidas} for f in out]
                 return _Res(out)
             if self.op in ("insert", "upsert"):
                 # Para probar qué hace la app cuando la base falla:

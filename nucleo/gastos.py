@@ -20,6 +20,47 @@ from datetime import datetime, timedelta, timezone
 
 TZ_CO = timezone(timedelta(hours=-5))
 
+# Para lo que se registró en gastos pero no es un gasto: el saldo del día
+# anotado por error, un duplicado, una nota. Borrar la fila perdería el
+# rastro de lo que pasó, así que se marca y no entra en ninguna cuenta. La
+# fila sigue ahí para quien vaya a mirar por qué las cuentas de ese día
+# no cuadran.
+CATEGORIA_NO_CONTABLE = "NO ES UN GASTO"
+
+
+def gastos_vigentes(filas):
+    """
+    Los gastos que no están anulados.
+
+    Un gasto anulado se queda en la base -- para saber que existio y quien
+    lo deshizo -- pero no es dinero que salio. Se filtra aqui y no en cada
+    suma: olvidarlo en una sola daria cifras que no cuadran entre si.
+
+    OJO: la fila tiene que traer la columna 'estado'. Sin ella todos
+    parecen activos y los anulados se cuelan en la suma. Pasaba en el
+    balance de Gastos Mensuales, que pedía solo 'monto'.
+    """
+    return [g for g in filas
+            if str(g.get("estado") or "ACTIVO").upper() != "ANULADO"]
+
+
+def gastos_que_cuentan(filas):
+    """
+    Los gastos que son dinero que salió: ni anulados, ni «NO ES UN GASTO».
+
+    Es lo que tiene que sumar el cuadre de caja. Antes el cuadre usaba
+    gastos_vigentes y un gasto anotado por error y marcado «NO ES UN
+    GASTO» se seguía restando de la gaveta: la analítica lo ignoraba y el
+    cuadre no. Medido en la base: 90.000 en efectivo de menos en un día
+    de diciembre.
+
+    No es lo que tiene que enseñar la lista de «Corregir gastos»: ahí
+    tienen que seguir apareciendo, o una marca puesta por error ya no se
+    podría quitar. Para esa lista, gastos_vigentes.
+    """
+    return [g for g in gastos_vigentes(filas)
+            if str(g.get("categoria_gasto") or "").strip().upper() != CATEGORIA_NO_CONTABLE]
+
 # Un gasto que nació de un pago a laboratorio está atado a ese pago: el
 # pago guarda el id del gasto (pagos_laboratorio.id_gasto). Si desde
 # Caja se cambiara el valor, el pago diría una cosa y el gasto otra, y
