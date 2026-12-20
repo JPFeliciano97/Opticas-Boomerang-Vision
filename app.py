@@ -20,6 +20,17 @@ import bcrypt
 import hmac
 import hashlib
 import logging
+import sys
+
+# Streamlit Cloud, al recibir un merge, vuelve a ejecutar app.py en el
+# mismo proceso; pero los módulos de nucleo/ ya importados se quedan en
+# memoria con su versión VIEJA. Si el app.py nuevo importa algo que solo
+# existe en la versión nueva, la app entera cae con un ImportError hasta
+# que alguien la reinicia a mano (pasó al hacer merge del PR #65). Se
+# sueltan antes de importarlos: son unos pocos archivos pequeños de
+# Python puro y volver a cargarlos cuesta milisegundos.
+for _mod_nucleo in [m for m in sys.modules if m == "nucleo" or m.startswith("nucleo.")]:
+    del sys.modules[_mod_nucleo]
 
 # Lo que app.py sabe hacer sin interfaz ni base de datos vive en
 # nucleo/. Se movio tal cual, sin cambiar una linea, y lo cubren las
