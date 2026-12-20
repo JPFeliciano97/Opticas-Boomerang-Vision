@@ -13,7 +13,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import abrir_accion_factura, (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -37,7 +37,7 @@ async def main():
         await pg.wait_for_timeout(9000)
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
         await pg.wait_for_timeout(5000)
-        await pg.get_by_role("tab", name=re.compile("Editar Reciente")).click()
+        await abrir_accion_factura(pg, "editar")
         await pg.wait_for_timeout(4000)
 
         # Se elige con un botón "Editar" dentro de la tarjeta de cada factura

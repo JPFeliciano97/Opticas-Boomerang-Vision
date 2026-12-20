@@ -26,7 +26,7 @@ import sys
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
+from comun import abrir_accion_factura, (app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
                    fuente_app, marco_de_impresion, ok, pdf_para_imprimir,
                    terminar, texto_de_pdf)
 
@@ -42,10 +42,7 @@ async def abrir_reimpresion(pg):
     await pg.get_by_role(
         "button", name=re.compile("Óptica y Facturación")).first.click()
     await pg.wait_for_timeout(5000)
-    for t in [t.strip() for t in await pg.get_by_role("tab").all_inner_texts()]:
-        if "eimprimir" in t:
-            await pg.get_by_role("tab", name=t).click()
-            break
+    await abrir_accion_factura(pg, "reimprimir")
     await pg.wait_for_timeout(2500)
     await pg.locator(
         'input[aria-label="N° de Factura o Cédula del paciente:"]'

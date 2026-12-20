@@ -5005,35 +5005,70 @@ elif modulo == "🛍️ Óptica y Facturación":
     # (st.session_state.tabs_facturacion = etiqueta), cosa que antes no.
     # Todas las pestañas se siguen dibujando siempre: si se saltara la
     # que no está abierta, Streamlit borraría lo escrito en sus campos.
-    tab_venta, tab_buscar, tab_menor, tab_recaudo, tab_anular, tab_editar, tab_reimprimir = st.tabs(
-        [TAB_NUEVA_VENTA, TAB_BUSCAR, "🧦 Venta Menor", TAB_RECAUDO, TAB_ANULAR, TAB_EDITAR, TAB_REIMPRIMIR],
+    # Tres pestañas, y no siete: Cobrar, Anular, Editar y Reimprimir
+    # empezaban las cuatro buscando una factura, y en el teléfono la barra
+    # de siete no cabía. Ahora viven DENTRO de «Buscar Factura»: arriba,
+    # un atajo a cada una tal como era (con su lista de recientes y su
+    # propio buscador); y al buscar una factura, cada acción abre la suya
+    # debajo con la factura ya cargada.
+    tab_venta, tab_buscar, tab_menor = st.tabs(
+        [TAB_NUEVA_VENTA, TAB_BUSCAR, "🧦 Venta Menor"],
         key="tabs_facturacion", on_change="rerun",
     )
+    _ACCIONES_FAC = {"cobrar": TAB_RECAUDO, "editar": TAB_EDITAR,
+                     "reimprimir": TAB_REIMPRIMIR, "anular": TAB_ANULAR}
+
+    def _abrir_accion(accion):
+        st.session_state.bf_accion = accion
+        st.session_state.tabs_facturacion = TAB_BUSCAR
+
+    def _cerrar_accion():
+        st.session_state.pop("bf_accion", None)
 
     def _ir_a_factura(accion, numero):
         """on_click de las acciones de «Buscar Factura»: carga la factura
-        en la pestaña de destino y la abre. Va en callback porque los
-        campos de esas pestañas se dibujan después en esta misma pasada."""
+        en la pantalla de esa acción y la abre. Va en callback porque los
+        campos de esas pantallas se dibujan después en esta misma pasada."""
         ss = st.session_state
         if accion == "cobrar":
             ss.fac_search_input = numero
-            ss.tabs_facturacion = TAB_RECAUDO
         elif accion == "anular":
             ss.input_anular = numero
-            ss.tabs_facturacion = TAB_ANULAR
         elif accion == "editar":
             ss.categoria_editar_reciente = ("🧦 Ventas Menores" if numero.startswith("MEN-")
                                             else "🧾 Facturas Normales")
             ss.editar_factura_sel = numero
-            ss.tabs_facturacion = TAB_EDITAR
         elif accion == "reimprimir":
             ss.reimp_search = numero
-            ss.tabs_facturacion = TAB_REIMPRIMIR
+        _abrir_accion(accion)
 
     with tab_buscar:
+        # Atajos: cada pantalla tal como era, sin buscar antes. En el
+        # teléfono, de dos en dos: uno debajo de otro ocupaban media
+        # pantalla antes del buscador.
+        st.markdown("""<style>
+          [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"].st-key-bf_atajos {
+              border: none !important; padding: 0 !important; box-shadow: none !important;
+          }
+          @media (max-width: 640px) {
+            .st-key-bf_atajos [data-testid="stHorizontalBlock"] {
+                flex-wrap: wrap !important; gap: 0.5rem !important;
+            }
+            .st-key-bf_atajos [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+                flex: 1 1 calc(50% - 0.5rem) !important;
+                min-width: calc(50% - 0.5rem) !important;
+                width: calc(50% - 0.5rem) !important;
+            }
+          }
+        </style>""", unsafe_allow_html=True)
+        with st.container(key="bf_atajos"):
+            for _col_a, (_acc_a, _etq_a) in zip(st.columns(4), _ACCIONES_FAC.items()):
+                _col_a.button(_etq_a, key=f"bf_ir_{_acc_a}", use_container_width=True,
+                              type="primary" if st.session_state.get("bf_accion") == _acc_a else "secondary",
+                              on_click=_abrir_accion, args=(_acc_a,))
         st.markdown("<h4 style='color: #000000;'>🔍 Buscar una Factura</h4>", unsafe_allow_html=True)
         st.caption("Por número, cédula o nombre. Al encontrarla, elige qué hacer con ella "
-                   "y te lleva a esa pestaña con la factura ya cargada.")
+                   "y se abre aquí debajo con la factura ya cargada.")
         _q_bf = _sanitizar_para_filtro_postgrest(
             st.text_input("N° de factura, cédula o nombre", key="bf_q",
                           placeholder="Ej: 5430, 1020304050 o PEREZ")).upper()
@@ -5082,6 +5117,28 @@ elif modulo == "🛍️ Óptica y Facturación":
                                     on_click=_ir_a_factura, args=(_acc, _num_bf))
             if len(_hall_bf) > 20:
                 st.caption("Hay más de 20: escribe algo más concreto.")
+
+        # Los cuatro paneles van aquí, en contenedores: el código de cada
+        # uno sigue más abajo (with tab_recaudo:, ...) y escribe en el suyo.
+        # Se dibujan los cuatro siempre y se esconden con CSS los que no
+        # tocan: si se dejaran de dibujar, Streamlit borraría lo escrito
+        # en sus campos.
+        _accion_bf = st.session_state.get("bf_accion")
+        if _accion_bf in _ACCIONES_FAC:
+            st.divider()
+            # Sin título propio: cada pantalla ya trae el suyo justo debajo.
+            _ca1, _ca2 = st.columns([4, 1])
+            _ca2.button("✕ Cerrar", key="bf_cerrar", use_container_width=True,
+                        on_click=_cerrar_accion)
+        st.markdown("<style>" + "".join(
+            f"[data-testid=\"stLayoutWrapper\"] > [data-testid=\"stVerticalBlock\"].st-key-bf_panel_{a}"
+            f"{{border:none !important; padding:0 !important; box-shadow:none !important;"
+            f"{'' if a == _accion_bf else 'display:none !important;'}}}"
+            for a in _ACCIONES_FAC) + "</style>", unsafe_allow_html=True)
+        tab_recaudo = st.container(key="bf_panel_cobrar")
+        tab_editar = st.container(key="bf_panel_editar")
+        tab_reimprimir = st.container(key="bf_panel_reimprimir")
+        tab_anular = st.container(key="bf_panel_anular")
 
     with tab_venta:
         # Confirmación de la última venta guardada: se muestra ARRIBA del

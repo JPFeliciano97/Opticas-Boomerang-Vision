@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (DATOS, app_corriendo, carpeta_salida, datos_actuales,  # noqa: E402
+from comun import abrir_accion_factura, (DATOS, app_corriendo, carpeta_salida, datos_actuales,  # noqa: E402
                    entrar, exige_navegador, ok, poner_fecha, quieta, terminar)
 
 S = carpeta_salida()
@@ -92,7 +92,7 @@ async def gaveta(pg, fecha=None):
 async def ir_a_recaudar(pg):
     await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
     await quieta(pg)
-    await pg.get_by_role("tab", name=re.compile("Recaudar")).click()
+    await abrir_accion_factura(pg, "cobrar")
     await quieta(pg)
     await pg.wait_for_timeout(1500)
 

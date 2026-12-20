@@ -48,6 +48,15 @@ def fabricar_base():
     return ruta
 
 
+async def panel_visible(pg):
+    """Cuál de las cuatro pantallas de acción se ve bajo la búsqueda."""
+    vistos = []
+    for a in ("cobrar", "editar", "reimprimir", "anular"):
+        if await pg.locator(f".st-key-bf_panel_{a}").is_visible():
+            vistos.append(a)
+    return vistos
+
+
 async def pestana_abierta(pg):
     t = pg.locator('[role="tab"][aria-selected="true"]').first
     return (await t.inner_text()).strip() if await t.count() else ""
@@ -93,27 +102,38 @@ async def main(url):
         print("\n== cada acción lleva a su pestaña ==")
         await buscar(pg, CON_SALDO)
         await accion(pg, "cobrar", CON_SALDO)
-        ok("Cobrar abre «Recaudar Saldo»", "Recaudar" in await pestana_abierta(pg), await pestana_abierta(pg))
+        ok("Cobrar abre debajo «Recaudar Saldo», y solo esa", await panel_visible(pg) == ["cobrar"], str(await panel_visible(pg)))
         ok("con la factura y su saldo",
            await pg.get_by_label("Ingrese el N° de Factura o Cédula a buscar:", exact=True).input_value() == CON_SALDO
            and "$300.000" in await pg.inner_text("body"))
 
         await buscar(pg, CON_SALDO)
         await accion(pg, "editar", CON_SALDO)
-        ok("Editar abre «Editar Reciente»", "Editar" in await pestana_abierta(pg), await pestana_abierta(pg))
+        ok("Editar abre debajo «Editar Reciente», y solo esa", await panel_visible(pg) == ["editar"], str(await panel_visible(pg)))
         ok("con el formulario de esa factura",
            f"Editando Factura N° {CON_SALDO}" in await pg.inner_text("body"))
 
         await buscar(pg, CON_SALDO)
         await accion(pg, "reimprimir", CON_SALDO)
-        ok("Reimprimir abre «Reimprimir»", "Reimprimir" in await pestana_abierta(pg), await pestana_abierta(pg))
+        ok("Reimprimir abre debajo «Reimprimir», y solo esa", await panel_visible(pg) == ["reimprimir"], str(await panel_visible(pg)))
         ok("con esa factura", await pg.get_by_label("N° de Factura o Cédula del paciente:", exact=True).input_value() == CON_SALDO)
 
         await buscar(pg, CON_SALDO)
         await accion(pg, "anular", CON_SALDO)
-        ok("Anular abre «Anular»", "Anular" in await pestana_abierta(pg), await pestana_abierta(pg))
+        ok("Anular abre debajo «Anular», y solo esa", await panel_visible(pg) == ["anular"], str(await panel_visible(pg)))
         ok("con el número puesto",
            await pg.get_by_label("Ingrese el N° de Factura a Anular:", exact=True).input_value() == CON_SALDO)
+
+        print("\n== tres pestañas, y los atajos ==")
+        t_fac = [(await x.inner_text()).strip() for x in await pg.get_by_role("tab").all()]
+        ok("Facturación tiene tres pestañas", len(t_fac) == 3 and "Buscar" in t_fac[1], str(t_fac))
+        await pg.locator(".st-key-bf_cerrar button").click()
+        await quieta(pg)
+        ok("«Cerrar» esconde la pantalla de la acción", await panel_visible(pg) == [])
+        await pg.locator(".st-key-bf_ir_cobrar button").click()
+        await quieta(pg)
+        ok("el atajo «Recaudar Saldo» la abre sin buscar",
+           await panel_visible(pg) == ["cobrar"] and "Corregir cobros recientes" in await pg.inner_text("body"))
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)

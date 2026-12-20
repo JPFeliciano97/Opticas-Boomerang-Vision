@@ -20,6 +20,7 @@ import ast
 import contextlib
 import glob
 import json
+import re as _re_comun
 import os
 import pathlib
 import shutil
@@ -401,6 +402,21 @@ async def entrar(pg, url, segundos=6000):
         await pg.get_by_role(
             "button", name=_re.compile("Ingresar|Entrar")).first.click()
         await pg.wait_for_timeout(8000)
+
+
+async def abrir_accion_factura(pg, accion):
+    """
+    Abre en Facturación la pantalla de una acción: "cobrar", "editar",
+    "reimprimir" o "anular".
+
+    Eran pestañas propias; desde que Facturación tiene tres pestañas viven
+    dentro de «Buscar Factura», con un atajo arriba para cada una.
+    """
+    await pg.get_by_role("tab", name=_re_comun.compile("Buscar Factura")).click()
+    await quieta(pg)
+    await pg.locator(f".st-key-bf_ir_{accion} button").click()
+    await quieta(pg)
+    await pg.wait_for_timeout(800)
 
 
 async def quieta(pg, quietud=700, limite=25000):
