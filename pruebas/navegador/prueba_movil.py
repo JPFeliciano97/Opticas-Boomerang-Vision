@@ -63,6 +63,12 @@ async def main():
             await pg.wait_for_timeout(8000)
         await pg.screenshot(path=f"{S}/movil_inicio.png")
 
+        print("\n== el botón flotante del historial (cerrado) ==")
+        lupa = pg.get_by_role("button", name=re.compile("Historial"))
+        caja = await lupa.bounding_box() if await lupa.count() else None
+        ok("en el teléfono es un círculo con la lupa, no la pastilla con la palabra",
+           caja and 40 <= caja["width"] <= 50 and abs(caja["width"] - caja["height"]) < 3, str(caja))
+
         print("\n== el menu lateral al entrar ==")
         sb = await pg.evaluate("""() => { const s=document.querySelector('[data-testid=\"stSidebar\"]');
             if(!s) return null; const r=s.getBoundingClientRect();

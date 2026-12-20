@@ -4343,6 +4343,22 @@ CSS_PANEL_FLOTANTE = """
       [data-testid="stVerticalBlock"].st-key-bv_flotante_cerrado {
           right: 8px; left: auto; width: auto; bottom: 76px;
       }
+      /* En el teléfono, cerrado es solo la lupa en un círculo: la
+         pastilla con la palabra tapaba a veces la mitad de un botón de
+         la pantalla de detrás. 44 px es lo mínimo cómodo para el dedo.
+         La palabra no se borra, se hace de tamaño 0: el botón sigue
+         llamándose «🔎 Historial» para quien usa lector de pantalla. */
+      .st-key-bv_flotante_cerrado .st-key-bv_flotante_toggle button {
+          width: 44px; min-width: 44px; height: 44px; min-height: 44px;
+          padding: 0; border-radius: 50%;
+          display: flex; align-items: center; justify-content: center;
+      }
+      .st-key-bv_flotante_cerrado .st-key-bv_flotante_toggle button p {
+          font-size: 0 !important; line-height: 0;
+      }
+      .st-key-bv_flotante_cerrado .st-key-bv_flotante_toggle button p::before {
+          content: "🔎"; font-size: 18px; line-height: 1;
+      }
   }
 </style>
 """
