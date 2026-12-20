@@ -79,6 +79,7 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
 from nucleo.fichas import cambios_de_ficha, problema_en_ficha
 from nucleo.cobros import ajuste_de_venta, cobros_vigentes, recargo_de
 from nucleo.historial import filas_de_historial
+from nucleo.frecuentes import pagos_frecuentes
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_para_avanzar, siguiente_estado,
@@ -7000,9 +7001,60 @@ elif modulo == "📊 Cuadre de Caja Físico":
 
     with tab_gastos:
         st.markdown("### 💸 Registrar Salida de Dinero (Gasto)")
+        _OPC_TIPO_GASTO = ["🗓️ Diario (operativo)",
+                           "📅 Mensual (nómina, arriendo, facturas de proveedores...)"]
+
+        # -------------------------------------------------------------
+        # Pagos frecuentes: un toque rellena el formulario
+        # -------------------------------------------------------------
+        # La nómina es el 40 % de los gastos y casi siempre del mismo
+        # valor; los buses, la consulta de la doctora, igual. Se escribían
+        # a mano cada vez, y el mismo concepto acababa escrito de tres
+        # maneras. Las fichas salen de los gastos de los últimos 90 días
+        # (ver nucleo/frecuentes.py) y proponen un solo nombre.
+        # Solo RELLENAN: guardar sigue siendo un toque aparte, con el
+        # freno al doble clic y la confirmación de los valores altos.
+        # Fichas y no una rejilla de botones: un bloque de atajos aparte
+        # ya se probó y se quitó porque ocupaba media pantalla.
+        try:
+            _frec = pagos_frecuentes(_gastos_cacheados(), now_co(),
+                                     conocidos=CAT_POR_CONCEPTO,
+                                     metodos=METODOS_PAGO_GASTO)
+        except Exception as _e_frec:
+            _frec = []
+            reportar_fallo("calcular los pagos frecuentes", _e_frec, aviso=False)
+        _frec_por_etiqueta = {f"{f['concepto']} · ${format_currency_co(f['monto'] or 0)}": f
+                              for f in _frec}
+
+        def _rellenar_frecuente():
+            _sel = st.session_state.get("pago_frecuente")
+            # Se desmarca enseguida: así cada toque es un botón, y volver
+            # a tocar la misma ficha la aplica otra vez en vez de apagarla.
+            st.session_state.pago_frecuente = None
+            f = _frec_por_etiqueta.get(_sel)
+            if not f:
+                return
+            ss = st.session_state
+            ss.tipo_gasto_radio = _OPC_TIPO_GASTO[1] if f["tipo"] == "MENSUAL" else _OPC_TIPO_GASTO[0]
+            ss.desc_gasto_input = f["concepto"]
+            ss.monto_gasto_input = format_currency_co(f["monto"] or 0)
+            if f.get("metodo") in METODOS_PAGO_GASTO:
+                ss.metodo_gasto_input = f["metodo"]
+            if f.get("categoria") in CATEGORIAS_GASTO:
+                ss.categoria_gasto_input = f["categoria"]
+            ss.pop("gasto_repetido", None)
+            ss.pop("confirmar_gasto_alto", None)
+
+        if _frec_por_etiqueta:
+            st.pills("⚡ Pagos frecuentes", list(_frec_por_etiqueta), key="pago_frecuente",
+                     on_change=_rellenar_frecuente,
+                     help="Los gastos que más se repiten en los últimos 90 días, con su "
+                          "valor habitual. Un toque rellena el formulario de abajo; revisa "
+                          "y pulsa Guardar.")
+
         tipo_gasto_sel = st.radio(
             "Tipo de gasto:",
-            ["🗓️ Diario (operativo)", "📅 Mensual (nómina, arriendo, facturas de proveedores...)"],
+            _OPC_TIPO_GASTO,
             key="tipo_gasto_radio", horizontal=True,
         )
         es_mensual = tipo_gasto_sel.startswith("📅")
@@ -7019,7 +7071,10 @@ elif modulo == "📊 Cuadre de Caja Físico":
             # algo opcional y obligaba a decidir por dónde empezar.
             _concepto = st.selectbox(
                 "Concepto / Descripción del Gasto",
-                [c for c, _ in CONCEPTOS_FRECUENTES],
+                # Con los de las fichas: si no estuvieran en la lista, la
+                # ficha no podría dejar el concepto puesto.
+                list(dict.fromkeys([c for c, _ in CONCEPTOS_FRECUENTES]
+                                   + [f["concepto"] for f in _frec])),
                 index=None, accept_new_options=True,
                 key="desc_gasto_input", on_change=on_concepto_gasto,
                 placeholder="Escribe o elige el concepto",
