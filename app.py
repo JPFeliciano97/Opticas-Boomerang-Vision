@@ -76,7 +76,8 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            gastos_vigentes, metodo_de_devolucion,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
-from nucleo.fichas import cambios_de_ficha, problema_en_ficha
+from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha, lo_que_falta,
+                            problema_en_ficha)
 from nucleo.cobros import ajuste_de_venta, cobros_vigentes, recargo_de
 from nucleo.historial import filas_de_historial
 from nucleo.frecuentes import pagos_frecuentes
@@ -4946,6 +4947,69 @@ elif modulo == "🛍️ Óptica y Facturación":
                 paciente = res_paciente.data[0]
                 
                 st.success(f"✅ Paciente Encontrado: **{paciente['nombre_completo']}** | Cédula: `{paciente['documento']}` | Tel: `{paciente.get('celular', 'N/A')}`")
+
+                # Completar la ficha mientras el paciente está delante. De
+                # 2.909 fichas, 208 no tienen celular y casi ninguna tiene
+                # fecha de nacimiento -- que es de donde sale la lista de
+                # cumpleaños del CRM. Después, nadie vuelve a buscarlas; al
+                # facturar, basta con preguntar.
+                _falta_f = lo_que_falta(paciente)
+                _doc_cf = paciente["documento"]
+                if _falta_f and _doc_cf not in st.session_state.get("ficha_ahora_no", set()):
+                    _nombres_f = dict(CAMPOS_PARA_COMPLETAR)
+                    with st.container(border=True, key="completar_ficha_venta"):
+                        st.markdown(
+                            "📋 **A esta ficha le falta "
+                            + " y ".join(_nombres_f[c] for c in _falta_f)
+                            + ".** Pregúntaselo ahora que está aquí: sirve para "
+                              "avisarle de su control anual y de su cumpleaños.")
+                        _prop_cf = {}
+                        _cols_cf = st.columns(len(_falta_f))
+                        for _col, _campo in zip(_cols_cf, _falta_f):
+                            if _campo == "celular":
+                                _prop_cf["celular"] = _col.text_input(
+                                    "Celular", key=f"cf_cel_{_doc_cf}",
+                                    placeholder="10 dígitos")
+                            else:
+                                _prop_cf["fecha_nacimiento"] = _col.date_input(
+                                    "Fecha de nacimiento", value=None,
+                                    key=f"cf_nac_{_doc_cf}",
+                                    min_value=datetime(1900, 1, 1).date(),
+                                    max_value=now_co().date(), format="DD/MM/YYYY")
+                        _cambios_cf = cambios_de_ficha(
+                            paciente, {c: v for c, v in _prop_cf.items() if v})
+                        _cb1, _cb2 = st.columns(2)
+                        if _cb1.button("💾 Guardar en la ficha", type="primary",
+                                       use_container_width=True,
+                                       key=f"cf_guardar_{_doc_cf}",
+                                       disabled=not _cambios_cf):
+                            _problema_cf = problema_en_ficha(
+                                {**paciente, **_prop_cf}, now_co().date())
+                            if _problema_cf:
+                                st.error(f"⚠️ {_problema_cf}")
+                            else:
+                                try:
+                                    supabase.table("pacientes").update(
+                                        {**_cambios_cf, **sello_auditoria()}
+                                    ).eq("documento", _doc_cf).execute()
+                                    anotar_cambios("pacientes", _doc_cf, paciente, _cambios_cf)
+                                except Exception as _e_cf:
+                                    reportar_fallo(
+                                        f"completar la ficha del paciente {_doc_cf}. "
+                                        f"La ficha sigue como estaba", _e_cf)
+                                else:
+                                    limpiar_cache_datos()
+                                    st.session_state.global_toast = (
+                                        "Ficha completada: " + " y ".join(
+                                            _nombres_f[c] for c in _cambios_cf) + ".")
+                                    st.rerun()
+                        # Si no lo sabe o no quiere darlo, no se insiste
+                        # mientras dure la sesión: el aviso es para ayudar,
+                        # no para frenar la venta.
+                        if _cb2.button("Ahora no", use_container_width=True,
+                                       key=f"cf_ahora_no_{_doc_cf}"):
+                            st.session_state.setdefault("ficha_ahora_no", set()).add(_doc_cf)
+                            st.rerun()
                 
                 res_historias = supabase.table("historias_clinicas").select("*").eq("paciente_documento", search_doc).order("id_consulta", desc=True).execute()
                 historias_data = res_historias.data or []

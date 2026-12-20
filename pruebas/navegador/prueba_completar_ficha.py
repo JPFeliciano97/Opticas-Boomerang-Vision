@@ -1,0 +1,125 @@
+"""
+Al facturar, completar la ficha si le falta el celular o la fecha de
+nacimiento.
+
+  · Una ficha completa no enseña ningún aviso.
+  · A una ficha sin celular ni fecha se le piden las dos, ahí mismo.
+  · Un celular con el largo de una cédula no se guarda.
+  · Guardar escribe la ficha, deja el rastro en el historial de cambios y
+    el aviso desaparece; la venta sigue donde estaba.
+  · «Ahora no» lo esconde sin escribir nada.
+"""
+import asyncio
+import json
+import pathlib
+import re
+import sys
+import tempfile
+
+from playwright.async_api import async_playwright
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
+from comun import (DATOS, app_corriendo, datos_actuales, entrar,  # noqa: E402
+                   exige_navegador, ok, quieta, terminar)
+
+COMPLETA, SIN_DATOS, OTRA = "1000000000", "1000000001", "1000000002"
+
+
+def fabricar_base():
+    db = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
+    for x in db["pacientes"]:
+        if x["documento"] == SIN_DATOS:
+            x["celular"], x["fecha_nacimiento"] = "N/A", None
+        if x["documento"] == OTRA:
+            x["celular"], x["fecha_nacimiento"] = "", None
+    ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-ficha-")) / "db.json"
+    ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+    return ruta
+
+
+def ficha(doc):
+    return next(x for x in datos_actuales()["pacientes"] if x["documento"] == doc)
+
+
+async def buscar(pg, doc):
+    caja = pg.get_by_label("🔍 Buscar Cédula del Paciente:")
+    await caja.fill(doc)
+    await caja.press("Enter")
+    await quieta(pg)
+    await pg.wait_for_timeout(800)
+
+
+async def main(url):
+    async with async_playwright() as p:
+        nav = await p.chromium.launch(executable_path=exige_navegador())
+        pg = await nav.new_page(viewport={"width": 1500, "height": 1300})
+        errores = []
+        pg.on("pageerror", lambda e: errores.append(str(e)))
+        await entrar(pg, url)
+        await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
+        await quieta(pg)
+        aviso = pg.locator(".st-key-completar_ficha_venta")
+
+        print("== ficha completa ==")
+        await buscar(pg, COMPLETA)
+        ok("se encuentra el paciente", "Paciente Encontrado" in await pg.inner_text("body"))
+        ok("y no sale ningún aviso", await aviso.count() == 0)
+
+        print("\n== ficha sin celular ni fecha ==")
+        await buscar(pg, SIN_DATOS)
+        ok("sale el aviso", await aviso.count() == 1)
+        txt = await aviso.inner_text() if await aviso.count() else ""
+        ok("pide las dos cosas", "el celular y la fecha de nacimiento" in txt, repr(txt[:120]))
+        guardar = aviso.get_by_role("button", name=re.compile("Guardar en la ficha"))
+        ok("sin escribir nada, no se puede guardar", await guardar.is_disabled())
+
+        await aviso.get_by_label("Celular").fill("52123456")
+        await aviso.get_by_label("Celular").press("Tab")
+        await quieta(pg)
+        await guardar.click()
+        await quieta(pg)
+        ok("un celular con largo de cédula no se guarda",
+           "dígitos" in await pg.inner_text("body") and ficha(SIN_DATOS)["celular"] == "N/A")
+
+        await aviso.get_by_label("Celular").fill("310 555 0101")
+        # El campo de fecha se teclea en sus tres trozos (ver poner_fecha).
+        trozos = aviso.locator('[data-testid="stDateInputField"] [role="spinbutton"]')
+        await trozos.nth(0).click()
+        for trozo in ("04", "05", "1990"):
+            await pg.keyboard.type(trozo, delay=90)
+        await pg.keyboard.press("Escape")
+        await pg.wait_for_timeout(1500)
+        await quieta(pg)
+        await guardar.click()
+        await pg.wait_for_timeout(2000)
+        await quieta(pg)
+        f = ficha(SIN_DATOS)
+        ok("guarda el celular, solo dígitos", f.get("celular") == "3105550101", repr(f.get("celular")))
+        ok("y la fecha", str(f.get("fecha_nacimiento"))[:10] == "1990-05-04", repr(f.get("fecha_nacimiento")))
+        ok("con quién lo hizo", bool(f.get("modificado_por")), str(f.get("modificado_por")))
+        hist = [h for h in datos_actuales().get("historial_cambios", [])
+                if h.get("tabla") == "pacientes" and str(h.get("registro")) == SIN_DATOS]
+        ok("y queda en el historial de cambios", len(hist) >= 2, str(len(hist)))
+        ok("el aviso desaparece", await aviso.count() == 0)
+        ok("y la venta sigue con el paciente",
+           "Paciente Encontrado" in await pg.inner_text("body")
+           and "3105550101" in await pg.inner_text("body"))
+
+        print("\n== «Ahora no» ==")
+        await buscar(pg, OTRA)
+        ok("sale el aviso", await aviso.count() == 1)
+        await aviso.get_by_role("button", name="Ahora no").click()
+        await quieta(pg)
+        ok("se esconde", await aviso.count() == 0)
+        ok("sin escribir nada", ficha(OTRA).get("celular") == "" and not ficha(OTRA).get("modificado_por"))
+
+        ok("ningún error de Streamlit en pantalla",
+           await pg.locator('[data-testid="stException"]').count() == 0)
+        ok("sin errores de javascript", not errores, str(errores[:2]))
+        await nav.close()
+    terminar()
+
+
+if __name__ == "__main__":
+    with app_corriendo(fabricar_base()) as app:
+        asyncio.run(main(app.url))

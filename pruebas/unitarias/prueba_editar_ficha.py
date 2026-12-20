@@ -16,7 +16,7 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.fichas import cambios_de_ficha, problema_en_ficha  # noqa: E402
+from nucleo.fichas import cambios_de_ficha, lo_que_falta, problema_en_ficha  # noqa: E402
 
 FICHA = {"documento": "90000001", "nombre_completo": "JUAN PEREZ GOMEZ",
          "celular": "3001112222", "direccion": "CLL 1 #2-3",
@@ -56,5 +56,14 @@ for cel in ("3001112222", "6012345", "573001112222", ""):
     ok(f"pero sí el celular {cel or '(vacío)'}",
        problema_en_ficha(dict(FICHA, celular=cel), HOY) is None,
        repr(problema_en_ficha(dict(FICHA, celular=cel), HOY)))
+
+print("\n== lo que le falta a la ficha (aviso al facturar) ==")
+ok("una ficha completa no pide nada", lo_que_falta(FICHA) == [], str(lo_que_falta(FICHA)))
+ok("sin celular ni fecha, pide las dos, en orden",
+   lo_que_falta(dict(FICHA, celular="", fecha_nacimiento=None)) == ["celular", "fecha_nacimiento"])
+ok("«N/A» de las fichas migradas cuenta como vacío",
+   lo_que_falta(dict(FICHA, celular="N/A")) == ["celular"])
+ok("una fecha que no es fecha, también",
+   lo_que_falta(dict(FICHA, fecha_nacimiento="sin dato")) == ["fecha_nacimiento"])
 
 terminar()
