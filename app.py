@@ -76,6 +76,7 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
 from nucleo.fichas import cambios_de_ficha, problema_en_ficha
+from nucleo.cobros import ajuste_de_venta, cobros_vigentes, recargo_de
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -727,6 +728,14 @@ def _max_numero_factura_real():
 
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def cobros_tienen_estado():
+    """¿Ya se corrió la fase 27 (pagos_saldos.estado)? Hasta entonces no
+    se puede pedir esa columna: Postgres rechaza la consulta entera. Con
+    caché porque recaudos_por_factura se llama en muchas pantallas."""
+    return columna_existe("pagos_saldos", "estado")
+
+
 def recaudos_por_factura(numeros):
     """Cuánto se ha cobrado DESPUÉS de la venta, factura por factura.
 
@@ -743,9 +752,13 @@ def recaudos_por_factura(numeros):
     if not numeros:
         return {}
     acumulado = {}
+    # Sin los cobros anulados: al anular uno, el abono de su venta baja en
+    # lo mismo, así que si aquí siguiera contando, el abono inicial de la
+    # venta saldría de menos.
+    _cols = "numero_factura,monto_pagado" + (",estado" if cobros_tienen_estado() else "")
     for i in range(0, len(numeros), 100):
-        for p in (supabase.table("pagos_saldos")
-                  .select("numero_factura,monto_pagado")
+        for p in cobros_vigentes(supabase.table("pagos_saldos")
+                  .select(_cols)
                   .in_("numero_factura", numeros[i:i + 100])
                   .execute().data or []):
             nf = p.get("numero_factura")
@@ -5789,6 +5802,164 @@ elif modulo == "🛍️ Óptica y Facturación":
             else:
                 st.warning("⚠️ No se encontraron facturas para ese número de factura o cédula.")
 
+        # -------------------------------------------------------------------
+        # Corregir o anular un cobro ya registrado
+        # -------------------------------------------------------------------
+        # Un cobro solo se podía crear. Si se anotaba con el valor o la
+        # forma de pago equivocados, o en la factura que no era, no había
+        # arreglo. Cobro y factura van atados: corregir o anular el cobro
+        # mueve a la vez el abono y el saldo de la venta, como Pagos a
+        # Laboratorios hace con el gasto enlazado a cada abono.
+        st.divider()
+        st.markdown("#### ✏️ Corregir cobros recientes")
+        _hay_estado_cob = cobros_tienen_estado()
+        _hay_audit_cob = _hay_estado_cob and columna_existe("pagos_saldos", "modificado_por")
+        st.caption("¿Un cobro con el valor o la forma de pago equivocados? Corrígelo aquí: "
+                   "la factura se ajusta sola."
+                   + (" Si el cobro no debió existir, se puede anular." if _hay_estado_cob else
+                      " (Para poder anular un cobro falta correr la migración "
+                      "fase27_estado_de_los_cobros.sql.)"))
+        _dias_cob = st.slider("Ver cobros de los últimos N días:", 1, 30, 7, key="dias_cobros")
+        _desde_cob = (now_co() - timedelta(days=_dias_cob)).isoformat()
+        try:
+            _cobros_rec = cobros_vigentes(
+                supabase.table("pagos_saldos").select("*").gte("fecha_pago", _desde_cob)
+                .order("fecha_pago", desc=True).execute().data or [])
+        except Exception as _e_cob:
+            _cobros_rec = []
+            reportar_fallo("cargar los cobros recientes para corregirlos", _e_cob)
+
+        def _abrir_cobro(c):
+            _id = c.get("id_pago")
+            ss = st.session_state
+            ss.cobro_editando = _id
+            ss[f"ec_monto_{_id}"] = format_currency_co(int(float(c.get("monto_pagado") or 0)))
+            ss[f"ec_metodo_{_id}"] = str(c.get("metodo_pago") or "EFECTIVO").upper()
+            ss[f"ec_pct_{_id}"] = float(c.get("recargo_pct") or 0.0)
+            ss.pop(f"ec_anular_{_id}", None)
+
+        def _cerrar_cobro():
+            st.session_state.pop("cobro_editando", None)
+
+        def _formatear_monto_cobro(clave):
+            st.session_state[clave] = formatear_campo_money(st.session_state[clave])
+
+        def _aplicar_cobro(c, nuevo_monto, cambios_cobro, texto_ok):
+            """Guarda el cobro y ajusta su factura. Dos escrituras: si la
+            segunda falla, se dice exactamente qué quedó a medias."""
+            _num = c.get("numero_factura")
+            _ventas = supabase.table("ventas_facturacion").select("*").eq(
+                "numero_factura", _num).execute().data or []
+            if not _ventas:
+                st.error(f"⚠️ No se encontró la factura {_num} de este cobro.")
+                return
+            _ajuste, _prob = ajuste_de_venta(
+                _ventas[0], int(float(c.get("monto_pagado") or 0)), nuevo_monto)
+            if _prob:
+                st.error(f"⚠️ {_prob}")
+                return
+            if _hay_audit_cob:
+                cambios_cobro = {**cambios_cobro, **sello_auditoria()}
+            try:
+                supabase.table("pagos_saldos").update(cambios_cobro).eq(
+                    "id_pago", c.get("id_pago")).execute()
+            except Exception as _e1:
+                reportar_fallo("guardar la corrección del cobro. No se cambió nada", _e1)
+                return
+            try:
+                supabase.table("ventas_facturacion").update(
+                    {**_ajuste, **sello_auditoria()}).eq("numero_factura", _num).execute()
+            except Exception as _e2:
+                reportar_fallo(
+                    f"ajustar la factura {formatear_numero_factura_display(_num)} después de "
+                    f"corregir su cobro. El cobro SÍ quedó corregido y la factura NO: "
+                    f"su abono tiene que quedar en ${format_currency_co(_ajuste['abono'])} "
+                    f"y su saldo en ${format_currency_co(_ajuste['saldo'])}. Corrígela en "
+                    f"Editar Factura", _e2)
+                return
+            _cerrar_cobro()
+            limpiar_cache_datos()
+            st.session_state.global_toast = texto_ok
+            st.rerun()
+
+        if not _cobros_rec:
+            st.info(f"No hay cobros en los últimos {_dias_cob} día(s).")
+        for _c in _cobros_rec:
+            _cid = _c.get("id_pago")
+            _num_c = formatear_numero_factura_display(_c.get("numero_factura"))
+            with st.container(border=True):
+                cc1, cc2 = st.columns([4, 1])
+                cc1.markdown(
+                    f"**Fac #{_num_c}** — ${format_currency_co(int(float(_c.get('monto_pagado') or 0)))} "
+                    f"· {_c.get('metodo_pago') or '—'} · {hora_co(_c.get('fecha_pago'), '%d/%m/%Y %H:%M')}"
+                    + (f" · recibió {_c.get('recibido_por')}" if _c.get("recibido_por") else ""))
+                if _cid is None or st.session_state.get("cobro_editando") != _cid:
+                    cc2.button("✏️ Corregir", key=f"cobro_editar_{_cid}", use_container_width=True,
+                               disabled=_cid is None, on_click=_abrir_cobro, args=(_c,))
+                    continue
+                # Streamlit borra el valor de un campo en cuanto deja de
+                # dibujarse; si falta, se vuelve a rellenar desde el cobro.
+                if any(f"ec_{k}_{_cid}" not in st.session_state for k in ("monto", "metodo", "pct")):
+                    _abrir_cobro(_c)
+                _monto_antes = int(float(_c.get("monto_pagado") or 0))
+                ce1, ce2, ce3 = st.columns([1, 1, 1])
+                _monto_nuevo = parse_money_co(ce1.text_input(
+                    "Valor del cobro ($)", key=f"ec_monto_{_cid}",
+                    on_change=_formatear_monto_cobro, args=(f"ec_monto_{_cid}",)))
+                _met_act = st.session_state[f"ec_metodo_{_cid}"]
+                _mets = METODOS_PAGO_VENTA + ([_met_act] if _met_act not in METODOS_PAGO_VENTA else [])
+                _met_nuevo = ce2.selectbox("Forma de pago", _mets, key=f"ec_metodo_{_cid}")
+                _pct = 0.0
+                if _met_nuevo in METODOS_PAGO_CON_RECARGO:
+                    _pct = ce3.number_input(f"% Recargo ({_met_nuevo})", min_value=0.0,
+                                            max_value=100.0, step=0.5, format="%.2f",
+                                            key=f"ec_pct_{_cid}")
+                _rec_nuevo = recargo_de(_monto_nuevo, _met_nuevo, _pct, METODOS_PAGO_CON_RECARGO)
+                _cambios_c = {}
+                if _monto_nuevo != _monto_antes:
+                    _cambios_c["monto_pagado"] = _monto_nuevo
+                if _met_nuevo != str(_c.get("metodo_pago") or "").upper():
+                    _cambios_c["metodo_pago"] = _met_nuevo
+                if _rec_nuevo != int(float(_c.get("recargo_valor") or 0)):
+                    _cambios_c["recargo_valor"] = _rec_nuevo
+                    _cambios_c["recargo_pct"] = _pct if _pct > 0 else None
+                if _cambios_c:
+                    _partes = []
+                    if "monto_pagado" in _cambios_c:
+                        _partes.append(f"**Valor** ${format_currency_co(_monto_antes)} → "
+                                       f"${format_currency_co(_monto_nuevo)}")
+                    if "metodo_pago" in _cambios_c:
+                        _partes.append(f"**Forma de pago** {_c.get('metodo_pago')} → {_met_nuevo}")
+                    if "recargo_valor" in _cambios_c:
+                        _partes.append(f"**Comisión** ${format_currency_co(_rec_nuevo)}")
+                    st.caption("Se guardará: " + " · ".join(_partes)
+                               + (". La factura se ajusta en lo mismo."
+                                  if "monto_pagado" in _cambios_c else "."))
+                # La casilla va ANTES de la fila de botones: el botón de
+                # anular depende de ella, y debajo quedaba fuera de vista.
+                _conf_anul = False
+                if _hay_estado_cob:
+                    _conf_anul = st.checkbox(
+                        f"Anular este cobro: la factura {_num_c} vuelve a deber "
+                        f"${format_currency_co(_monto_antes)}",
+                        key=f"ec_anular_{_cid}")
+                eb1, eb2, eb3 = st.columns(3)
+                if eb1.button("💾 Guardar cambios", type="primary", use_container_width=True,
+                              key=f"ec_guardar_{_cid}", disabled=not _cambios_c):
+                    if _monto_nuevo <= 0:
+                        st.error("⚠️ El valor tiene que ser mayor que cero. Si el cobro "
+                                 "no debió existir, anúlalo.")
+                    else:
+                        _aplicar_cobro(_c, _monto_nuevo, _cambios_c,
+                                       f"Cobro de la factura {_num_c} corregido.")
+                if _hay_estado_cob:
+                    if eb2.button("🚫 Anular cobro", use_container_width=True,
+                                  key=f"ec_anular_btn_{_cid}", disabled=not _conf_anul):
+                        _aplicar_cobro(_c, 0, {"estado": "ANULADO"},
+                                       f"Cobro de la factura {_num_c} anulado.")
+                eb3.button("Cancelar", use_container_width=True, key=f"ec_cancelar_{_cid}",
+                           on_click=_cerrar_cobro)
+
     with tab_anular:
         st.markdown("<h4 style='color: #000000;'>🚫 Anulación de Facturas</h4>", unsafe_allow_html=True)
         num_anular = st.text_input("Ingrese el N° de Factura a Anular:", key="input_anular").upper()
@@ -6662,7 +6833,8 @@ elif modulo == "📊 Cuadre de Caja Físico":
     # a aquel cuadre una entrada que había ocurrido. La devolución sale
     # aparte, como gasto del día en que se devuelve.
     ventas = supabase.table("ventas_facturacion").select("*").gte("fecha_venta", f"{fecha_str}T00:00:00-05:00").lte("fecha_venta", f"{fecha_str}T23:59:59-05:00").execute().data or []
-    recaudos = supabase.table("pagos_saldos").select("*").gte("fecha_pago", f"{fecha_str}T00:00:00-05:00").lte("fecha_pago", f"{fecha_str}T23:59:59-05:00").execute().data or []
+    # Sin los cobros anulados: un cobro deshecho no es dinero que entró.
+    recaudos = cobros_vigentes(supabase.table("pagos_saldos").select("*").gte("fecha_pago", f"{fecha_str}T00:00:00-05:00").lte("fecha_pago", f"{fecha_str}T23:59:59-05:00").execute().data or [])
     # gastos_que_cuentan y no gastos_vigentes: un gasto marcado «NO ES UN
     # GASTO» no es dinero que salió de la gaveta. Antes se restaba igual.
     gastos_todos_dia = gastos_que_cuentan(supabase.table("gastos_caja").select("*").gte("fecha_gasto", f"{fecha_str}T00:00:00-05:00").lte("fecha_gasto", f"{fecha_str}T23:59:59-05:00").execute().data or [])
@@ -7215,7 +7387,8 @@ elif modulo == "📊 Cuadre de Caja Físico":
                                     if str(v.get("estado") or "").upper() != "ANULADA")
             total_recaudos_mes = sum(
                 int(float(p.get("monto_pagado") or 0))
-                for p in (supabase.table("pagos_saldos").select("monto_pagado")
+                for p in cobros_vigentes(supabase.table("pagos_saldos").select(
+                          "monto_pagado" + (",estado" if cobros_tienen_estado() else ""))
                           .gte("fecha_pago", inicio_mes).lte("fecha_pago", fin_mes)
                           .execute().data or []))
             total_ingresos_mes = total_abonos_mes + total_recaudos_mes
