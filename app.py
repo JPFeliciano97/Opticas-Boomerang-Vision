@@ -77,6 +77,7 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            problema_devolucion)
 from nucleo.fichas import cambios_de_ficha, problema_en_ficha
 from nucleo.cobros import ajuste_de_venta, cobros_vigentes, recargo_de
+from nucleo.historial import filas_de_historial
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -2612,6 +2613,7 @@ TABLAS_RESPALDO = (
     ("historias_clinicas",        "HistoriasClinicas",       "Negocio"),
     ("ventas_facturacion",        "VentasFacturacion",       "Negocio"),
     ("pagos_saldos",              "PagosSaldos",             "Negocio"),
+    ("historial_cambios",         "HistorialCambios",        "Auditoría"),
     ("gastos_caja",               "GastosCaja",              "Negocio"),
     ("inventario",                "Inventario",              "Negocio"),
     ("movimientos_inventario",    "MovimientosInventario",   "Negocio"),
@@ -2934,6 +2936,32 @@ def parse_for_grid(rx_str):
 
 
 
+
+
+def anotar_cambios(tabla, registro, antes, escrito):
+    """
+    Deja en historial_cambios qué había antes de una corrección.
+
+    sello_auditoria dice quién y cuándo; esto, además, QUÉ había. Una
+    fila por campo que cambia de verdad (ver nucleo/historial.py). Se
+    llama después de guardar, con la fila tal como estaba y lo que se le
+    mandó al UPDATE.
+
+    Si falla, la corrección ya está hecha y no se deshace: solo falta su
+    rastro. Se deja en el registro de fallos sin interrumpir a nadie.
+    Mientras la tabla no exista (fase 28), no hace nada.
+    """
+    try:
+        if not tabla_existe("historial_cambios"):
+            return
+        quien = (st.session_state.get("user_info") or {}).get("nombre", "Desconocido")
+        filas = filas_de_historial(tabla, registro, antes, escrito, quien,
+                                   now_co().isoformat())
+        if filas:
+            supabase.table("historial_cambios").insert(filas).execute()
+    except Exception as e:
+        reportar_fallo(f"anotar en el historial el cambio de {tabla} {registro}. "
+                       f"El cambio SÍ se guardó; solo falta su rastro", e, aviso=False)
 
 
 def sello_auditoria():
@@ -4616,6 +4644,8 @@ if modulo == "👨‍⚕️ Consultorio":
                 }
                 try:
                     supabase.table("pacientes").upsert(_ficha_paciente).execute()
+                    if _antes_pac:
+                        anotar_cambios("pacientes", doc_up, _antes_pac, _ficha_paciente)
                 except Exception:
                     # Reintento sin 'edad', por si la columna no existe
                     # todavía en esta base.
@@ -4773,6 +4803,8 @@ if modulo == "👨‍⚕️ Consultorio":
                     # exacta (192 en total, casi todas de la migración):
                     # editar una de esas reescribía las dos con el mismo
                     # contenido y se perdía la fórmula de un examen.
+                    # Para el historial: se anota después de guardar, más abajo.
+                    _antes_hist = dict(hist_e)
                     _q_hist = supabase.table("historias_clinicas").update(_cambios_hist)
                     if hist_e.get("id_consulta") is not None:
                         _q_hist = _q_hist.eq("id_consulta", hist_e["id_consulta"])
@@ -4785,6 +4817,9 @@ if modulo == "👨‍⚕️ Consultorio":
                                    "paciente tiene otra historia con la misma fecha exacta, "
                                    "las dos quedarán con estos mismos datos.")
                     _q_hist.execute()
+                    anotar_cambios("historias_clinicas",
+                                   hist_e.get("id_consulta") or f"{doc_buscar_hist} {hist_e.get('fecha')}",
+                                   _antes_hist, _cambios_hist)
                     st.session_state.global_toast = "Historia clínica actualizada."
                     st.session_state.editar_historia_sel = None
                     limpiar_cache_datos()
@@ -5863,12 +5898,14 @@ elif modulo == "🛍️ Óptica y Facturación":
             try:
                 supabase.table("pagos_saldos").update(cambios_cobro).eq(
                     "id_pago", c.get("id_pago")).execute()
+                anotar_cambios("pagos_saldos", c.get("id_pago"), c, cambios_cobro)
             except Exception as _e1:
                 reportar_fallo("guardar la corrección del cobro. No se cambió nada", _e1)
                 return
             try:
                 supabase.table("ventas_facturacion").update(
                     {**_ajuste, **sello_auditoria()}).eq("numero_factura", _num).execute()
+                anotar_cambios("ventas_facturacion", _num, _ventas[0], _ajuste)
             except Exception as _e2:
                 reportar_fallo(
                     f"ajustar la factura {formatear_numero_factura_display(_num)} después de "
@@ -6047,6 +6084,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                             # por estado). abono se preserva como registro
                             # histórico de lo que sí se alcanzó a pagar.
                             supabase.table("ventas_facturacion").update({"estado": "ANULADA", "saldo": 0, **sello_auditoria()}).eq("numero_factura", fac_a["numero_factura"]).execute()
+                            anotar_cambios("ventas_facturacion", fac_a["numero_factura"], fac_a,
+                                           {"estado": "ANULADA", "saldo": 0})
                             # Si la factura tenía una montura de vitrina, se
                             # restaura el stock descontado en la venta -- si no,
                             # el inventario del sistema queda desincronizado de
@@ -6167,12 +6206,16 @@ elif modulo == "🛍️ Óptica y Facturación":
                     guardar_menor_edit = st.form_submit_button("💾 Guardar Cambios", type="primary", use_container_width=True)
 
                 if guardar_menor_edit:
-                    supabase.table("ventas_facturacion").update({
+                    _upd_menor = {
                         "descripcion": em_desc, "metodo_pago": em_metodo,
                         "total": int(em_total), "subtotal": int(em_total),
                         "abono": int(em_total), "saldo": 0,
-                        **sello_auditoria(),
+                    }
+                    supabase.table("ventas_facturacion").update({
+                        **_upd_menor, **sello_auditoria(),
                     }).eq("numero_factura", venta_e["numero_factura"]).execute()
+                    anotar_cambios("ventas_facturacion", venta_e["numero_factura"],
+                                   venta_e, _upd_menor)
                     st.session_state.global_toast = f"Venta menor actualizada: {em_desc}"
                     st.session_state.editar_factura_sel = None
                     st.session_state.trigger_clear_editar = True
@@ -6344,7 +6387,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                         if not ok_doc:
                             st.error(f"⚠️ {msg_doc}")
                         else:
-                            supabase.table("ventas_facturacion").update({
+                            _upd_fac = {
                                 **({"observaciones": e_obs_fac}
                                    if columna_existe("ventas_facturacion", "observaciones") else {}),
                                 "descripcion": e_desc, "metodo_pago": e_metodo,
@@ -6359,8 +6402,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "av_cerca_od": e_av_cerca_od, "av_cerca_oi": e_av_cerca_oi,
                                 "titular_nombre": e_pac_nombre, "titular_doc": e_pac_doc, "titular_tel": e_pac_tel,
                                 "paciente_documento": e_pac_doc if e_pac_doc else venta_e.get("paciente_documento"),
-                                **sello_auditoria(),
+                            }
+                            supabase.table("ventas_facturacion").update({
+                                **_upd_fac, **sello_auditoria(),
                             }).eq("numero_factura", venta_e["numero_factura"]).execute()
+                            anotar_cambios("ventas_facturacion", venta_e["numero_factura"],
+                                           venta_e, _upd_fac)
                             # Se intenta vincular/actualizar la ficha del paciente
                             # correspondiente al documento FINAL (sea el original sin
                             # cambios, o uno recién asignado a una venta que antes no
@@ -6373,10 +6420,18 @@ elif modulo == "🛍️ Óptica y Facturación":
                             doc_final = e_pac_doc or doc_original
                             if doc_final:
                                 try:
+                                    # La ficha de antes, para el historial.
+                                    _ficha_antes = (supabase.table("pacientes").select("*")
+                                                    .eq("documento", doc_final).execute().data
+                                                    or [{}])[0]
                                     supabase.table("pacientes").update({
                                         "nombre_completo": e_pac_nombre, "celular": e_pac_tel,
                                         **sello_auditoria(),
                                     }).eq("documento", doc_final).execute()
+                                    if _ficha_antes:
+                                        anotar_cambios("pacientes", doc_final, _ficha_antes,
+                                                       {"nombre_completo": e_pac_nombre,
+                                                        "celular": e_pac_tel})
                                 except Exception as e:
                                     reportar_fallo(
                                         "La factura se guardó, pero el nombre "
@@ -6419,6 +6474,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                                         supabase.table("historias_clinicas").update({
                                             **_cambios_hc, **sello_auditoria(),
                                         }).eq("id_consulta", _hc_destino["id_consulta"]).execute()
+                                        anotar_cambios("historias_clinicas",
+                                                       _hc_destino["id_consulta"], _hc_destino,
+                                                       _cambios_hc)
                                         _msg_hc = (" Historia clínica del "
                                                    + hora_co(_hc_destino.get("fecha"), "%d/%m/%Y")
                                                    + " actualizada ("
@@ -7108,6 +7166,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
                       .eq("descripcion", gasto["descripcion"])
                       .eq("monto", gasto["monto"]))
             q.execute()
+            anotar_cambios("gastos_caja", id_g, gasto, cambios)
             # La analítica lee los gastos con 60 s de caché. Antes solo
             # «Pasar a Mensual» la vaciaba: pasar a diario o cambiar la
             # categoría dejaba las gráficas con el dato viejo un minuto.
@@ -9372,15 +9431,18 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     st.error(f"⚠️ Ya hay otra factura `{_num_f}` de "
                                              f"{_lab_f}. Revisa el número.")
                                 else:
-                                    supabase.table("facturas_laboratorio").update({
+                                    _upd_flab = {
                                         "laboratorio": _lab_f,
                                         "numero_factura_lab": _num_f or None,
                                         "fecha_factura": str(_e_ff),
                                         "fecha_vencimiento": str(_e_fv) if _e_fv else None,
                                         "total": _tot_f,
                                         "observaciones": _e_obs or None,
-                                        **sello_auditoria(),
+                                    }
+                                    supabase.table("facturas_laboratorio").update({
+                                        **_upd_flab, **sello_auditoria(),
                                     }).eq("id_factura_lab", _fid).execute()
+                                    anotar_cambios("facturas_laboratorio", _fid, _f, _upd_flab)
                                     st.session_state.global_toast = (
                                         f"Factura de {_lab_f} actualizada.")
                                     st.session_state.trigger_clear_editar_fac_lab = _fid
@@ -9399,6 +9461,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     supabase.table("facturas_laboratorio").update({
                                         "estado": "ACTIVA", **sello_auditoria(),
                                     }).eq("id_factura_lab", _fid).execute()
+                                    anotar_cambios("facturas_laboratorio", _fid, _f, {"estado": "ACTIVA"})
                                     st.session_state.global_toast = "Factura reactivada."
                                     st.session_state.trigger_clear_editar_fac_lab = _fid
                                     limpiar_cache_datos()
@@ -9423,6 +9486,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                         supabase.table("facturas_laboratorio").update({
                                             "estado": "ANULADA", **sello_auditoria(),
                                         }).eq("id_factura_lab", _fid).execute()
+                                        anotar_cambios("facturas_laboratorio", _fid, _f, {"estado": "ANULADA"})
                                         st.session_state.global_toast = "Factura anulada."
                                         st.session_state.trigger_clear_editar_fac_lab = _fid
                                         limpiar_cache_datos()
@@ -9615,6 +9679,9 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                            if columna_existe("pagos_laboratorio", "modificado_por")
                                            else {}),
                                     }).eq("id_pago", _pg_id).execute()
+                                    anotar_cambios("pagos_laboratorio", _pg_id, _pg,
+                                                   {"monto": int(_nuevo_monto),
+                                                    "metodo_pago": _nuevo_metodo})
                                     _con_gasto = _mover_gasto_del_pago(_pg, {
                                         "monto": int(_nuevo_monto),
                                         "metodo_pago": _nuevo_metodo,
@@ -9649,6 +9716,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                         supabase.table("pagos_laboratorio").update({
                                             "estado": "ANULADO", **sello_auditoria(),
                                         }).eq("id_pago", _pg_id).execute()
+                                        anotar_cambios("pagos_laboratorio", _pg_id, _pg, {"estado": "ANULADO"})
                                         _con_gasto = _mover_gasto_del_pago(_pg, {"estado": "ANULADO"})
                                         st.session_state.global_toast = (
                                             f"Abono de ${format_currency_co(_pg.get('monto'))} anulado. "
@@ -9667,6 +9735,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     supabase.table("pagos_laboratorio").update({
                                         "estado": "ACTIVO", **sello_auditoria(),
                                     }).eq("id_pago", _pg_id).execute()
+                                    anotar_cambios("pagos_laboratorio", _pg_id, _pg, {"estado": "ACTIVO"})
                                     _react = _mover_gasto_del_pago(_pg, {"estado": "ACTIVO"})
                                     st.session_state.global_toast = (
                                         "Abono reactivado."
@@ -10343,6 +10412,7 @@ elif modulo == "📅 CRM y Fidelización":
                             supabase.table("pacientes").update(
                                 {**_cambios_f, **sello_auditoria()}
                             ).eq("documento", _doc_ed).execute()
+                            anotar_cambios("pacientes", _doc_ed, _p_ed, _cambios_f)
                         except Exception as _e_ficha:
                             reportar_fallo(
                                 f"guardar la ficha del paciente {_doc_ed}. La ficha "
@@ -12059,6 +12129,55 @@ elif modulo == "📈 Analítica y Estadísticas":
     # PESTAÑA: RESPALDO
     # =================================================================
     with tab_an_respaldo:
+        # -------------------------------------------------------------
+        # Qué se cambió: el historial de correcciones (fase 28)
+        # -------------------------------------------------------------
+        st.markdown("### 🕵️ Qué se cambió")
+        st.caption("Cada corrección hecha desde la app deja aquí qué había antes, qué "
+                   "quedó, quién la hizo y cuándo: gastos, cobros, facturas, fichas, "
+                   "historias y pagos a laboratorio.")
+        if not tabla_existe("historial_cambios"):
+            st.info("Para activarlo falta crear la tabla: migración "
+                    "`fase28_historial_de_cambios.sql`.")
+        else:
+            _NOMBRE_TABLA = {
+                "gastos_caja": "Gasto de caja", "pagos_saldos": "Cobro de saldo",
+                "ventas_facturacion": "Factura", "pacientes": "Ficha de paciente",
+                "historias_clinicas": "Historia clínica",
+                "pagos_laboratorio": "Abono a laboratorio",
+                "facturas_laboratorio": "Factura de laboratorio",
+            }
+            hc1, hc2, hc3 = st.columns(3)
+            _dias_h = hc1.selectbox("Periodo", [7, 30, 90, 365], index=1, key="hist_dias",
+                                    format_func=lambda d: f"Últimos {d} días")
+            try:
+                _hist = (supabase.table("historial_cambios").select("*")
+                         .gte("cuando", (now_co() - timedelta(days=_dias_h)).isoformat())
+                         .order("cuando", desc=True).limit(2000).execute().data or [])
+            except Exception as _e_h:
+                _hist = []
+                reportar_fallo("leer el historial de cambios", _e_h)
+            _q_h = hc2.selectbox("Quién", ["Todos"] + sorted({h.get("quien") or "—" for h in _hist}),
+                                 key="hist_quien")
+            _t_h = hc3.selectbox("Qué", ["Todo"] + sorted({_NOMBRE_TABLA.get(h.get("tabla"), h.get("tabla"))
+                                                           for h in _hist}), key="hist_tabla")
+            _filas_h = [h for h in _hist
+                        if (_q_h == "Todos" or (h.get("quien") or "—") == _q_h)
+                        and (_t_h == "Todo" or _NOMBRE_TABLA.get(h.get("tabla"), h.get("tabla")) == _t_h)]
+            if not _filas_h:
+                st.info("No hay cambios anotados en ese periodo.")
+            else:
+                st.caption(f"{len(_filas_h)} cambio(s), del más reciente al más antiguo.")
+                st.dataframe(pd.DataFrame([{
+                    "Cuándo": hora_co(h.get("cuando"), "%d/%m/%Y %H:%M"),
+                    "Quién": h.get("quien") or "—",
+                    "Qué": _NOMBRE_TABLA.get(h.get("tabla"), h.get("tabla")),
+                    "Registro": h.get("registro"),
+                    "Campo": h.get("campo"),
+                    "Antes": h.get("antes") if h.get("antes") is not None else "(vacío)",
+                    "Después": h.get("despues") if h.get("despues") is not None else "(vacío)",
+                } for h in _filas_h]), use_container_width=True, hide_index=True)
+        st.divider()
         st.markdown("### 💾 Respaldo completo de la base de datos")
         st.caption("Supabase, en el plan gratuito, **no hace copias "
                    "automáticas**: el único respaldo que existe es el que "
