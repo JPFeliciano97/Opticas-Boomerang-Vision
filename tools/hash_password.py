@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Genera el hash bcrypt de una contraseña, para pegarlo en USUARIOS_PERMITIDOS.
 
+Desde la fase 30 los usuarios y sus contraseñas se manejan en la app:
+⚙️ Configuración → Usuarios. Este script solo hace falta si la tabla
+usuarios_app no está, porque entonces se entra con la lista del código.
+
 El comentario de app.py mandaba a este script desde hace tiempo, pero el
 script no existía -- así que cambiar una contraseña obligaba a improvisar,
 que es justo como terminan las contraseñas escritas en texto plano.
