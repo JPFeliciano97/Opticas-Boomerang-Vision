@@ -75,6 +75,7 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            gastos_vigentes, metodo_de_devolucion,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
+from nucleo.fichas import cambios_de_ficha, problema_en_ficha
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -10054,6 +10055,135 @@ elif modulo == "📅 CRM y Fidelización":
                 except: pass
             if not busqueda_dir or busqueda_dir in str(p.get("nombre_completo", "")).upper() or busqueda_dir in str(p.get("documento", "")):
                 tabla_dir.append({"Documento": str(p.get("documento", "")), "Nombre": str(p.get("nombre_completo", "")).upper(), "Celular": p.get("celular", "N/A"), "F. Nacimiento": fnac_fmt, "Habeas Data": "Sí" if p.get("habeas_data") else "No"})
+
+        # ---------------------------------------------------------------
+        # Editar la ficha desde aquí
+        # ---------------------------------------------------------------
+        # La ficha solo se podía editar en Consultorio, y ahí entran los
+        # doctores: desde el mostrador no se podía cambiar un celular sin
+        # editar de rebote una de las 10 últimas facturas. Y hay mucho que
+        # completar: de 2.909 fichas, 208 sin celular y solo 99 con fecha
+        # de nacimiento, que es de donde sale la lista de cumpleaños.
+        # El documento no se cambia aquí: arrastra historias y facturas, y
+        # tiene su propia herramienta (la de arriba, para los inválidos).
+        _por_doc = {str(p.get("documento")): p for p in todos_pacientes}
+
+        def _abrir_ficha():
+            """Rellena el editor con lo que tiene la ficha. Va en el
+            on_change del desplegable: escribe en session_state antes de
+            que existan los campos en esta pasada."""
+            _doc = st.session_state.get("ficha_a_editar")
+            st.session_state.ficha_editando = _doc
+            if not _doc or _doc not in _por_doc:
+                return
+            _p = _por_doc[_doc]
+            ss = st.session_state
+            ss[f"ef_nom_{_doc}"] = str(_p.get("nombre_completo") or "")
+            ss[f"ef_cel_{_doc}"] = str(_p.get("celular") or "")
+            ss[f"ef_dir_{_doc}"] = str(_p.get("direccion") or "")
+            ss[f"ef_ocu_{_doc}"] = str(_p.get("ocupacion") or "")
+            try:
+                ss[f"ef_nac_{_doc}"] = (datetime.strptime(
+                    str(_p.get("fecha_nacimiento"))[:10], "%Y-%m-%d").date()
+                    if _p.get("fecha_nacimiento") else None)
+            except ValueError:
+                ss[f"ef_nac_{_doc}"] = None
+
+        def _cerrar_ficha():
+            st.session_state.ficha_editando = None
+            st.session_state.ficha_a_editar = None
+
+        # Tras guardar no se puede vaciar el desplegable en esa misma
+        # pasada (ya está dibujado): se deja una señal y se vacía aquí,
+        # antes de dibujarlo, en la pasada siguiente.
+        if st.session_state.pop("limpiar_ficha_a_editar", False):
+            st.session_state.ficha_a_editar = None
+
+        if busqueda_dir and tabla_dir:
+            _opciones_ficha = [f["Documento"] for f in tabla_dir[:50]]
+            st.selectbox(
+                "✏️ Editar la ficha de:", _opciones_ficha, index=None,
+                key="ficha_a_editar", on_change=_abrir_ficha,
+                placeholder="Elige un paciente de la búsqueda",
+                format_func=lambda d: f"{str(_por_doc.get(d, {}).get('nombre_completo') or '').upper()} · {d}")
+            if len(tabla_dir) > 50:
+                st.caption(f"La búsqueda trae {len(tabla_dir)}: para editar, afínala "
+                           f"hasta que salga en las 50 primeras.")
+        elif not busqueda_dir:
+            st.caption("✏️ Para corregir la ficha de un paciente, búscalo arriba "
+                       "por nombre o cédula.")
+
+        _doc_ed = st.session_state.get("ficha_editando")
+        if _doc_ed and _doc_ed in _por_doc:
+            _p_ed = _por_doc[_doc_ed]
+            # Streamlit borra el valor de un campo en cuanto deja de
+            # dibujarse: si falta alguno (se volvió de otro módulo), se
+            # rellena otra vez desde la ficha en vez de reventar.
+            if any(f"ef_{c}_{_doc_ed}" not in st.session_state
+                   for c in ("nom", "cel", "dir", "ocu", "nac")):
+                st.session_state.ficha_a_editar = _doc_ed
+                _abrir_ficha()
+            with st.container(border=True, key="editor_ficha"):
+                st.markdown(f"**✏️ Ficha de {str(_p_ed.get('nombre_completo') or '').upper()}**"
+                            f" · documento `{_doc_ed}`")
+                if _p_ed.get("modificado_por"):
+                    st.caption(f"Última edición: {_p_ed['modificado_por']} · "
+                               f"{hora_co(_p_ed.get('modificado_fecha'), '%d/%m/%Y %H:%M')}")
+                ef1, ef2 = st.columns([2, 1])
+                _nom = ef1.text_input("Nombre completo", key=f"ef_nom_{_doc_ed}")
+                _cel = ef2.text_input("Celular", key=f"ef_cel_{_doc_ed}")
+                ef3, ef4, ef5 = st.columns([2, 1, 1])
+                _dir = ef3.text_input("Dirección", key=f"ef_dir_{_doc_ed}")
+                _ocu = ef4.text_input("Ocupación", key=f"ef_ocu_{_doc_ed}")
+                _nac = ef5.date_input(
+                    "Fecha de nacimiento", key=f"ef_nac_{_doc_ed}",
+                    min_value=datetime(1900, 1, 1).date(), max_value=now_co().date(),
+                    format="DD/MM/YYYY")
+                _propuesta = {"nombre_completo": _nom, "celular": _cel,
+                              "direccion": _dir, "ocupacion": _ocu,
+                              "fecha_nacimiento": _nac}
+                _cambios_f = cambios_de_ficha(_p_ed, _propuesta)
+                _etiq = {"nombre_completo": "Nombre", "celular": "Celular",
+                         "direccion": "Dirección", "ocupacion": "Ocupación",
+                         "fecha_nacimiento": "Nacimiento"}
+
+                def _ver(campo, valor):
+                    if campo == "fecha_nacimiento" and valor:
+                        return datetime.strptime(str(valor)[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+                    return str(valor) if valor not in (None, "") else "(vacío)"
+
+                if _cambios_f:
+                    st.caption("Se guardará: " + " · ".join(
+                        f"**{_etiq[c]}** {_ver(c, _p_ed.get(c))} → {_ver(c, v)}"
+                        for c, v in _cambios_f.items()))
+                    if "nombre_completo" in _cambios_f:
+                        st.caption("El nombre de la ficha es el que sale en todas las "
+                                   "pantallas, también en sus historias y facturas.")
+                fb1, fb2 = st.columns(2)
+                if fb1.button("💾 Guardar ficha", type="primary", use_container_width=True,
+                              key="ef_guardar", disabled=not _cambios_f):
+                    _problema_f = problema_en_ficha({**_p_ed, **_propuesta}, now_co().date())
+                    if _problema_f:
+                        st.error(f"⚠️ {_problema_f}")
+                    else:
+                        try:
+                            supabase.table("pacientes").update(
+                                {**_cambios_f, **sello_auditoria()}
+                            ).eq("documento", _doc_ed).execute()
+                        except Exception as _e_ficha:
+                            reportar_fallo(
+                                f"guardar la ficha del paciente {_doc_ed}. La ficha "
+                                f"sigue como estaba", _e_ficha)
+                        else:
+                            st.session_state.ficha_editando = None
+                            st.session_state.limpiar_ficha_a_editar = True
+                            limpiar_cache_datos()
+                            st.session_state.global_toast = (
+                                "Ficha actualizada: "
+                                + ", ".join(_etiq[c].lower() for c in _cambios_f) + ".")
+                            st.rerun()
+                fb2.button("Cancelar", use_container_width=True, key="ef_cancelar",
+                           on_click=_cerrar_ficha)
 
         total = len(tabla_dir)
         total_pags = max(1, (total + POR_PAGINA - 1) // POR_PAGINA)
