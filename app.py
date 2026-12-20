@@ -10584,7 +10584,22 @@ elif modulo == "📅 CRM y Fidelización":
         st.success(f"🔔 **¡Hoy inicia un nuevo mes!** Es el momento perfecto para revisar la lista de cumpleaños y enviar recordatorios de control anual a tus pacientes.")
     
     # Las plantillas de WhatsApp se editan en ⚙️ Configuración; aquí se usan.
-    tab_anual, tab_cumple, tab_directorio, tab_nombres = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio", "🔍 Nombres por revisar"])
+    try:
+        _hay_nombres_rev = bool(
+            supabase.table("revision_nombres_duplicados").select("documento")
+            .eq("decision", "por_decidir").limit(1).execute().data)
+    except Exception:
+        # Si no se puede saber, se enseña: dentro dirá qué falló.
+        _hay_nombres_rev = True
+    # Quien está resolviendo el último caso tiene que ver el «no queda
+    # ninguno»: si ya salió en esta sesión, sigue saliendo hasta recargar.
+    if _hay_nombres_rev:
+        st.session_state.crm_nombres_visto = True
+    _hay_nombres_rev = _hay_nombres_rev or st.session_state.get("crm_nombres_visto", False)
+    _tabs_crm = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio"]
+                        + (["🔍 Nombres por revisar"] if _hay_nombres_rev else []))
+    tab_anual, tab_cumple, tab_directorio = _tabs_crm[:3]
+    tab_nombres = _tabs_crm[3] if _hay_nombres_rev else None
 
     # «Ya le escribí». El botón de WhatsApp abre WhatsApp y la app no se
     # entera de nada: dos personas podían escribirle al mismo paciente, y
@@ -11089,233 +11104,237 @@ elif modulo == "📅 CRM y Fidelización":
             st.download_button("📊 Descargar Directorio completo (.xlsx)", convert_df_to_excel(df_full, "Pacientes"), "Directorio.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         else:
             st.info("No hay registros que coincidan.")
-    with tab_nombres:
-        # Hay cédulas bajo las que las historias traen DOS O MÁS nombres
-        # distintos. Pueden ser dos cosas: el mismo nombre escrito de dos
-        # maneras, o dos personas con la cédula arrastrada al importar el
-        # cuaderno viejo (ya se vio un documento con tres personas).
-        #
-        # Mientras no se sepa cuál es, esos documentos se quedan SIN ficha
-        # a propósito: el nombre de la ficha manda sobre el de la historia,
-        # así que una ficha con el nombre equivocado empieza a tapar el
-        # correcto en todas las pantallas. Sin ficha, cada historia se
-        # muestra con el nombre que trae, que es lo correcto.
-        #
-        # Los casos que la aplicación pudo decidir sola (mismo nombre con
-        # una letra de más, un apellido que falta) ya tienen su ficha. Aquí
-        # quedan los que necesitan ojo humano.
-        st.caption("Cédulas con varios nombres en sus historias. Decide si es "
-                   "la misma persona escrita de dos maneras, o si son dos "
-                   "personas distintas con la misma cédula.")
+    # Se esconde cuando no queda nada por decidir (hoy 0 de 76): una
+    # pestaña que solo dice «no hay nada» es un clic que no sirve. Si
+    # mañana aparece algún caso, vuelve a salir sola.
+    if tab_nombres is not None:
+        with tab_nombres:
+            # Hay cédulas bajo las que las historias traen DOS O MÁS nombres
+            # distintos. Pueden ser dos cosas: el mismo nombre escrito de dos
+            # maneras, o dos personas con la cédula arrastrada al importar el
+            # cuaderno viejo (ya se vio un documento con tres personas).
+            #
+            # Mientras no se sepa cuál es, esos documentos se quedan SIN ficha
+            # a propósito: el nombre de la ficha manda sobre el de la historia,
+            # así que una ficha con el nombre equivocado empieza a tapar el
+            # correcto en todas las pantallas. Sin ficha, cada historia se
+            # muestra con el nombre que trae, que es lo correcto.
+            #
+            # Los casos que la aplicación pudo decidir sola (mismo nombre con
+            # una letra de más, un apellido que falta) ya tienen su ficha. Aquí
+            # quedan los que necesitan ojo humano.
+            st.caption("Cédulas con varios nombres en sus historias. Decide si es "
+                       "la misma persona escrita de dos maneras, o si son dos "
+                       "personas distintas con la misma cédula.")
 
-        try:
-            pendientes_rev = supabase.table("revision_nombres_duplicados") \
-                .select("documento,nombres,cuantos") \
-                .eq("decision", "por_decidir") \
-                .order("documento").execute().data or []
-        except Exception as e:
-            pendientes_rev = None
-            reportar_fallo("cargar la lista de nombres por revisar", e, aviso=False)
-            st.error("⚠️ No se pudo cargar la lista de nombres por revisar. "
-                     "Revisa el aviso de arriba y vuelve a intentarlo.")
+            try:
+                pendientes_rev = supabase.table("revision_nombres_duplicados") \
+                    .select("documento,nombres,cuantos") \
+                    .eq("decision", "por_decidir") \
+                    .order("documento").execute().data or []
+            except Exception as e:
+                pendientes_rev = None
+                reportar_fallo("cargar la lista de nombres por revisar", e, aviso=False)
+                st.error("⚠️ No se pudo cargar la lista de nombres por revisar. "
+                         "Revisa el aviso de arriba y vuelve a intentarlo.")
 
-        if pendientes_rev is not None and not pendientes_rev:
-            st.success("✅ No queda ningún nombre por revisar.")
-        elif pendientes_rev:
-            st.info(f"Quedan **{len(pendientes_rev)}** por revisar.")
+            if pendientes_rev is not None and not pendientes_rev:
+                st.success("✅ No queda ningún nombre por revisar.")
+            elif pendientes_rev:
+                st.info(f"Quedan **{len(pendientes_rev)}** por revisar.")
 
-            # Las historias ya vienen en caché (el Control Anual las usa),
-            # así que mostrar fechas y celulares de cada nombre no cuesta
-            # un viaje más a la base.
-            historias_rev = _indice_historias_cacheado()
-            por_documento = {}
-            for h in historias_rev:
-                doc_h = str(h.get("paciente_documento") or "").strip()
-                if doc_h:
-                    por_documento.setdefault(doc_h, []).append(h)
+                # Las historias ya vienen en caché (el Control Anual las usa),
+                # así que mostrar fechas y celulares de cada nombre no cuesta
+                # un viaje más a la base.
+                historias_rev = _indice_historias_cacheado()
+                por_documento = {}
+                for h in historias_rev:
+                    doc_h = str(h.get("paciente_documento") or "").strip()
+                    if doc_h:
+                        por_documento.setdefault(doc_h, []).append(h)
 
-            POR_PAGINA_REV = 10
-            total_rev = len(pendientes_rev)
-            pags_rev = max(1, (total_rev + POR_PAGINA_REV - 1) // POR_PAGINA_REV)
-            if "rev_nom_pagina" not in st.session_state:
-                st.session_state.rev_nom_pagina = 1
-            pag_rev = min(st.session_state.rev_nom_pagina, pags_rev)
-            desde_rev = (pag_rev - 1) * POR_PAGINA_REV
+                POR_PAGINA_REV = 10
+                total_rev = len(pendientes_rev)
+                pags_rev = max(1, (total_rev + POR_PAGINA_REV - 1) // POR_PAGINA_REV)
+                if "rev_nom_pagina" not in st.session_state:
+                    st.session_state.rev_nom_pagina = 1
+                pag_rev = min(st.session_state.rev_nom_pagina, pags_rev)
+                desde_rev = (pag_rev - 1) * POR_PAGINA_REV
 
-            for caso in pendientes_rev[desde_rev:desde_rev + POR_PAGINA_REV]:
-                doc_rev = str(caso.get("documento") or "")
-                with st.container(border=True):
-                    st.markdown(f"**Documento:** `{doc_rev}`")
+                for caso in pendientes_rev[desde_rev:desde_rev + POR_PAGINA_REV]:
+                    doc_rev = str(caso.get("documento") or "")
+                    with st.container(border=True):
+                        st.markdown(f"**Documento:** `{doc_rev}`")
 
-                    # Cada nombre con sus visitas, sus fechas y su celular:
-                    # es lo que permite decidir. Dos nombres que comparten
-                    # celular suelen ser la misma persona; fechas el mismo
-                    # día con nombres muy distintos suelen ser dos.
-                    resumen_nombres = {}
-                    for h in por_documento.get(doc_rev, []):
-                        nom_h = str(h.get("nombre_legado") or "").strip().upper()
-                        if not nom_h:
-                            continue
-                        datos_n = resumen_nombres.setdefault(
-                            nom_h, {"visitas": 0, "fechas": [], "celulares": set()})
-                        datos_n["visitas"] += 1
-                        if h.get("fecha"):
-                            datos_n["fechas"].append(str(h["fecha"])[:10])
-                        cel_h = str(h.get("celular_legado") or "").strip()
-                        if cel_h:
-                            datos_n["celulares"].add(cel_h)
+                        # Cada nombre con sus visitas, sus fechas y su celular:
+                        # es lo que permite decidir. Dos nombres que comparten
+                        # celular suelen ser la misma persona; fechas el mismo
+                        # día con nombres muy distintos suelen ser dos.
+                        resumen_nombres = {}
+                        for h in por_documento.get(doc_rev, []):
+                            nom_h = str(h.get("nombre_legado") or "").strip().upper()
+                            if not nom_h:
+                                continue
+                            datos_n = resumen_nombres.setdefault(
+                                nom_h, {"visitas": 0, "fechas": [], "celulares": set()})
+                            datos_n["visitas"] += 1
+                            if h.get("fecha"):
+                                datos_n["fechas"].append(str(h["fecha"])[:10])
+                            cel_h = str(h.get("celular_legado") or "").strip()
+                            if cel_h:
+                                datos_n["celulares"].add(cel_h)
 
-                    if not resumen_nombres:
-                        # La historia pudo cambiar desde que se llenó la
-                        # tabla de revisión. Se muestra lo que quedó
-                        # apuntado y se deja descartar el caso.
-                        st.caption("Ya no hay historias con nombre bajo este "
-                                   "documento. Quedó apuntado: "
-                                   f"{caso.get('nombres', '')}")
+                        if not resumen_nombres:
+                            # La historia pudo cambiar desde que se llenó la
+                            # tabla de revisión. Se muestra lo que quedó
+                            # apuntado y se deja descartar el caso.
+                            st.caption("Ya no hay historias con nombre bajo este "
+                                       "documento. Quedó apuntado: "
+                                       f"{caso.get('nombres', '')}")
 
-                    # Se propone primero el nombre con MÁS APELLIDOS: un
-                    # apellido de más es información, una abreviatura es
-                    # información perdida. A igualdad, el de la historia más
-                    # reciente, que es la última vez que alguien lo escribió
-                    # mirando al paciente. Es la misma regla con la que se
-                    # crearon las 85 fichas de la migración, para que la
-                    # pantalla no contradiga a lo ya hecho.
-                    # Tres ordenaciones estables encadenadas: la última
-                    # manda y las anteriores deshacen los empates.
-                    opciones_nom = sorted(resumen_nombres)          # alfabético
-                    opciones_nom.sort(                              # más reciente
-                        key=lambda n: max(resumen_nombres[n]["fechas"] or [""]),
-                        reverse=True)
-                    opciones_nom.sort(                              # más apellidos
-                        key=lambda n: len(n.split()), reverse=True)
-                    for nom_r in opciones_nom:
-                        d_n = resumen_nombres[nom_r]
-                        fechas_n = sorted(d_n["fechas"])
-                        rango = ""
-                        if fechas_n:
-                            rango = (fechas_n[0] if fechas_n[0] == fechas_n[-1]
-                                     else f"{fechas_n[0]} → {fechas_n[-1]}")
-                        cels = ", ".join(sorted(d_n["celulares"])) or "sin celular"
-                        st.markdown(
-                            f"- **{nom_r}** — {d_n['visitas']} visita(s)"
-                            + (f" · {rango}" if rango else "")
-                            + f" · {cels}")
+                        # Se propone primero el nombre con MÁS APELLIDOS: un
+                        # apellido de más es información, una abreviatura es
+                        # información perdida. A igualdad, el de la historia más
+                        # reciente, que es la última vez que alguien lo escribió
+                        # mirando al paciente. Es la misma regla con la que se
+                        # crearon las 85 fichas de la migración, para que la
+                        # pantalla no contradiga a lo ya hecho.
+                        # Tres ordenaciones estables encadenadas: la última
+                        # manda y las anteriores deshacen los empates.
+                        opciones_nom = sorted(resumen_nombres)          # alfabético
+                        opciones_nom.sort(                              # más reciente
+                            key=lambda n: max(resumen_nombres[n]["fechas"] or [""]),
+                            reverse=True)
+                        opciones_nom.sort(                              # más apellidos
+                            key=lambda n: len(n.split()), reverse=True)
+                        for nom_r in opciones_nom:
+                            d_n = resumen_nombres[nom_r]
+                            fechas_n = sorted(d_n["fechas"])
+                            rango = ""
+                            if fechas_n:
+                                rango = (fechas_n[0] if fechas_n[0] == fechas_n[-1]
+                                         else f"{fechas_n[0]} → {fechas_n[-1]}")
+                            cels = ", ".join(sorted(d_n["celulares"])) or "sin celular"
+                            st.markdown(
+                                f"- **{nom_r}** — {d_n['visitas']} visita(s)"
+                                + (f" · {rango}" if rango else "")
+                                + f" · {cels}")
 
-                    c_r1, c_r2 = st.columns([3, 2])
-                    nombre_elegido = c_r1.selectbox(
-                        "Si es la misma persona, ¿cuál es el nombre correcto?",
-                        options=opciones_nom or ["(sin nombres)"],
-                        key=f"rev_nom_sel_{doc_rev}",
-                        disabled=not opciones_nom)
+                        c_r1, c_r2 = st.columns([3, 2])
+                        nombre_elegido = c_r1.selectbox(
+                            "Si es la misma persona, ¿cuál es el nombre correcto?",
+                            options=opciones_nom or ["(sin nombres)"],
+                            key=f"rev_nom_sel_{doc_rev}",
+                            disabled=not opciones_nom)
 
-                    b_r1, b_r2 = c_r2.columns(2)
-                    es_misma = b_r1.button(
-                        "✅ Misma persona", key=f"rev_nom_misma_{doc_rev}",
-                        use_container_width=True, disabled=not opciones_nom,
-                        help="Crea la ficha con el nombre elegido.")
-                    son_dos = b_r2.button(
-                        "👥 Son distintas", key=f"rev_nom_dos_{doc_rev}",
-                        use_container_width=True,
-                        help="No crea ninguna ficha: cada historia sigue "
-                             "mostrándose con su propio nombre.")
+                        b_r1, b_r2 = c_r2.columns(2)
+                        es_misma = b_r1.button(
+                            "✅ Misma persona", key=f"rev_nom_misma_{doc_rev}",
+                            use_container_width=True, disabled=not opciones_nom,
+                            help="Crea la ficha con el nombre elegido.")
+                        son_dos = b_r2.button(
+                            "👥 Son distintas", key=f"rev_nom_dos_{doc_rev}",
+                            use_container_width=True,
+                            help="No crea ninguna ficha: cada historia sigue "
+                                 "mostrándose con su propio nombre.")
 
-                    if es_misma and opciones_nom:
-                        # El celular solo si tiene forma de celular
-                        # colombiano: un número equivocado es peor que
-                        # ninguno, porque el CRM manda WhatsApp a ese
-                        # número.
-                        cel_bueno = None
-                        for h in sorted(por_documento.get(doc_rev, []),
-                                        key=lambda x: str(x.get("fecha") or ""),
-                                        reverse=True):
-                            cand_cel = str(h.get("celular_legado") or "").strip()
-                            if re.fullmatch(r"3\d{9}", cand_cel):
-                                cel_bueno = cand_cel
-                                break
-                        # La ocupación y la dirección de esta persona ya
-                        # están sacadas del Excel viejo (fase 26), esperando
-                        # a que su ficha exista. Si se crea sin ellas, la
-                        # ficha nace vacía y el dato se queda ahí sin que
-                        # nadie vuelva a buscarlo: 66 de los 76 casos tienen
-                        # algo guardado.
-                        del_excel = {}
-                        try:
-                            guardado = (supabase.table("importado_excel_historias")
-                                        .select("ocupacion_limpia,direccion")
-                                        .eq("documento", doc_rev).execute().data or [])
-                            if guardado:
-                                if guardado[0].get("ocupacion_limpia"):
-                                    del_excel["ocupacion"] = guardado[0]["ocupacion_limpia"]
-                                if guardado[0].get("direccion"):
-                                    del_excel["direccion"] = guardado[0]["direccion"]
-                        except Exception as e:
-                            # Que no haya datos del Excel no impide crear la
-                            # ficha, pero sí hay que decirlo: si no, el dato
-                            # se pierde en silencio.
-                            reportar_fallo(
-                                f"buscar la ocupación y la dirección guardadas "
-                                f"del documento {doc_rev}", e, aviso=False)
+                        if es_misma and opciones_nom:
+                            # El celular solo si tiene forma de celular
+                            # colombiano: un número equivocado es peor que
+                            # ninguno, porque el CRM manda WhatsApp a ese
+                            # número.
+                            cel_bueno = None
+                            for h in sorted(por_documento.get(doc_rev, []),
+                                            key=lambda x: str(x.get("fecha") or ""),
+                                            reverse=True):
+                                cand_cel = str(h.get("celular_legado") or "").strip()
+                                if re.fullmatch(r"3\d{9}", cand_cel):
+                                    cel_bueno = cand_cel
+                                    break
+                            # La ocupación y la dirección de esta persona ya
+                            # están sacadas del Excel viejo (fase 26), esperando
+                            # a que su ficha exista. Si se crea sin ellas, la
+                            # ficha nace vacía y el dato se queda ahí sin que
+                            # nadie vuelva a buscarlo: 66 de los 76 casos tienen
+                            # algo guardado.
+                            del_excel = {}
+                            try:
+                                guardado = (supabase.table("importado_excel_historias")
+                                            .select("ocupacion_limpia,direccion")
+                                            .eq("documento", doc_rev).execute().data or [])
+                                if guardado:
+                                    if guardado[0].get("ocupacion_limpia"):
+                                        del_excel["ocupacion"] = guardado[0]["ocupacion_limpia"]
+                                    if guardado[0].get("direccion"):
+                                        del_excel["direccion"] = guardado[0]["direccion"]
+                            except Exception as e:
+                                # Que no haya datos del Excel no impide crear la
+                                # ficha, pero sí hay que decirlo: si no, el dato
+                                # se pierde en silencio.
+                                reportar_fallo(
+                                    f"buscar la ocupación y la dirección guardadas "
+                                    f"del documento {doc_rev}", e, aviso=False)
 
-                        try:
-                            supabase.table("pacientes").insert({
-                                "documento": doc_rev,
-                                "nombre_completo": nombre_elegido,
-                                "celular": cel_bueno,
-                                "habeas_data": False,
-                                **del_excel,
-                                **sello_auditoria(),
-                            }).execute()
-                            supabase.table("respaldo_fichas_creadas").upsert({
-                                "documento": doc_rev,
-                                "nombre": nombre_elegido,
-                                "celular": cel_bueno,
-                            }).execute()
-                            supabase.table("revision_nombres_duplicados").update({
-                                "decision": "misma_persona",
-                                "resuelto_por": st.session_state.get(
-                                    "user_info", {}).get("nombre", "Desconocido"),
-                                "resuelto_el": now_co().isoformat(),
-                            }).eq("documento", doc_rev).execute()
-                            limpiar_cache_datos()
-                            st.session_state.global_toast = (
-                                f"✅ Ficha creada: {nombre_elegido}"
-                                + (" (con la ocupación y la dirección del "
-                                   "registro viejo)" if del_excel else ""))
-                            st.rerun()
-                        except Exception as e:
-                            reportar_fallo(
-                                f"crear la ficha del documento {doc_rev}", e)
+                            try:
+                                supabase.table("pacientes").insert({
+                                    "documento": doc_rev,
+                                    "nombre_completo": nombre_elegido,
+                                    "celular": cel_bueno,
+                                    "habeas_data": False,
+                                    **del_excel,
+                                    **sello_auditoria(),
+                                }).execute()
+                                supabase.table("respaldo_fichas_creadas").upsert({
+                                    "documento": doc_rev,
+                                    "nombre": nombre_elegido,
+                                    "celular": cel_bueno,
+                                }).execute()
+                                supabase.table("revision_nombres_duplicados").update({
+                                    "decision": "misma_persona",
+                                    "resuelto_por": st.session_state.get(
+                                        "user_info", {}).get("nombre", "Desconocido"),
+                                    "resuelto_el": now_co().isoformat(),
+                                }).eq("documento", doc_rev).execute()
+                                limpiar_cache_datos()
+                                st.session_state.global_toast = (
+                                    f"✅ Ficha creada: {nombre_elegido}"
+                                    + (" (con la ocupación y la dirección del "
+                                       "registro viejo)" if del_excel else ""))
+                                st.rerun()
+                            except Exception as e:
+                                reportar_fallo(
+                                    f"crear la ficha del documento {doc_rev}", e)
 
-                    if son_dos:
-                        try:
-                            supabase.table("revision_nombres_duplicados").update({
-                                "decision": "personas_distintas",
-                                "resuelto_por": st.session_state.get(
-                                    "user_info", {}).get("nombre", "Desconocido"),
-                                "resuelto_el": now_co().isoformat(),
-                            }).eq("documento", doc_rev).execute()
-                            limpiar_cache_datos()
-                            st.session_state.global_toast = (
-                                "👥 Marcado como personas distintas: no se creó "
-                                "ninguna ficha.")
-                            st.rerun()
-                        except Exception as e:
-                            reportar_fallo(
-                                f"marcar el documento {doc_rev} como dos personas", e)
+                        if son_dos:
+                            try:
+                                supabase.table("revision_nombres_duplicados").update({
+                                    "decision": "personas_distintas",
+                                    "resuelto_por": st.session_state.get(
+                                        "user_info", {}).get("nombre", "Desconocido"),
+                                    "resuelto_el": now_co().isoformat(),
+                                }).eq("documento", doc_rev).execute()
+                                limpiar_cache_datos()
+                                st.session_state.global_toast = (
+                                    "👥 Marcado como personas distintas: no se creó "
+                                    "ninguna ficha.")
+                                st.rerun()
+                            except Exception as e:
+                                reportar_fallo(
+                                    f"marcar el documento {doc_rev} como dos personas", e)
 
-            if pags_rev > 1:
-                rv1, rv2, rv3 = st.columns([1, 2, 1])
-                if rv1.button("◀ Anterior", key="rev_nom_prev",
-                              disabled=(pag_rev == 1)):
-                    st.session_state.rev_nom_pagina = pag_rev - 1
-                    st.rerun()
-                rv2.markdown(
-                    f"<div style='text-align:center; padding-top:8px;'>"
-                    f"{pag_rev} / {pags_rev}</div>", unsafe_allow_html=True)
-                if rv3.button("Siguiente ▶", key="rev_nom_next",
-                              disabled=(pag_rev == pags_rev)):
-                    st.session_state.rev_nom_pagina = pag_rev + 1
-                    st.rerun()
+                if pags_rev > 1:
+                    rv1, rv2, rv3 = st.columns([1, 2, 1])
+                    if rv1.button("◀ Anterior", key="rev_nom_prev",
+                                  disabled=(pag_rev == 1)):
+                        st.session_state.rev_nom_pagina = pag_rev - 1
+                        st.rerun()
+                    rv2.markdown(
+                        f"<div style='text-align:center; padding-top:8px;'>"
+                        f"{pag_rev} / {pags_rev}</div>", unsafe_allow_html=True)
+                    if rv3.button("Siguiente ▶", key="rev_nom_next",
+                                  disabled=(pag_rev == pags_rev)):
+                        st.session_state.rev_nom_pagina = pag_rev + 1
+                        st.rerun()
 
 elif modulo == "📈 Analítica y Estadísticas":
     styled_header("Dashboard Analítico", "📈")
