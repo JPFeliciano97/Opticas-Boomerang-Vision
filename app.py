@@ -5060,17 +5060,20 @@ elif modulo == "🛍️ Óptica y Facturación":
               background: #fdf0f0 !important;
               border: 1px solid #f1cfcf !important;
               border-radius: 10px !important;
-              box-shadow: none !important; min-height: 40px;
+              /* Una sombra leve en todas: se sienten como algo que se toca. */
+              box-shadow: 0 1px 3px rgba(0,0,0,.10) !important; min-height: 40px;
               font-weight: 500 !important;
               transition: background-color .15s ease, border-color .15s ease !important;
           }
           .st-key-bf_atajos .stButton > button:hover {
               background: #fbe2e2 !important; border-color: #e57373 !important;
+              box-shadow: 0 2px 6px rgba(0,0,0,.12) !important;
           }
           .st-key-bf_atajos .stButton > button[kind="primary"] {
               background: #ffffff !important;
               border: 1.5px solid #d50000 !important;
-              box-shadow: 0 1px 4px rgba(213,0,0,.15) !important;
+              /* La abierta, más levantada que las demás. */
+              box-shadow: 0 3px 10px rgba(0,0,0,.16) !important;
           }
           .st-key-bf_atajos .stButton > button[kind="primary"] p,
           .st-key-bf_atajos .stButton > button[kind="primary"] div {
