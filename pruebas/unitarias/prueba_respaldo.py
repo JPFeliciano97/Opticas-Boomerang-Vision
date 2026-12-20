@@ -18,7 +18,8 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
 from comun import fuente_app, funciones_de_app, ok, terminar  # noqa: E402
 
-f = funciones_de_app(["TABLAS_RESPALDO", "_celda_para_excel"])
+f = funciones_de_app(["TABLAS_RESPALDO", "TABLAS_FUERA_DEL_RESPALDO", "_celda_para_excel"])
+FUERA = f["TABLAS_FUERA_DEL_RESPALDO"]
 TABLAS_RESPALDO = f["TABLAS_RESPALDO"]
 celda = f["_celda_para_excel"]
 
@@ -33,9 +34,13 @@ usadas = set(re.findall(r'table\("([a-z_0-9]+)"\)', src))
 usadas |= set(re.findall(r'traer_todas_las_filas\(\s*"([a-z_0-9]+)"', src))
 print(f"   la aplicación toca {len(usadas)} tablas: {', '.join(sorted(usadas))}")
 
-faltan = sorted(usadas - set(tablas))
+faltan = sorted(usadas - set(tablas) - set(FUERA))
 ok("todas las tablas que la aplicación toca están en el respaldo",
    not faltan, f"faltan en TABLAS_RESPALDO: {faltan}" if faltan else "")
+# Las que se dejan fuera, solo con su porqué y sin estar a la vez dentro.
+ok("las que se dejan fuera dicen por qué, y no están también dentro",
+   all(str(r).strip() for r in FUERA.values()) and not set(FUERA) & set(tablas), str(FUERA))
+ok("los hashes de las contraseñas no van al Excel", "usuarios_app" not in tablas)
 
 # Las que faltaban antes, nombradas una por una: si alguien vuelve a
 # recortar la lista, se sabe exactamente qué se perdería.

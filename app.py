@@ -2693,6 +2693,14 @@ def convert_df_to_excel(df, sheet_name="Reporte"):
 # La lista va aquí, en un solo sitio, y hay una prueba que comprueba
 # que toda tabla que la aplicación toca está en esta lista. Si algún
 # día se añade una tabla nueva y se olvida aquí, la prueba lo dice.
+# Las que se dejan FUERA del respaldo a propósito, con el porqué. El
+# respaldo es un Excel que se descarga y se guarda en cualquier parte: los
+# hashes de las contraseñas no tienen que viajar en él. Si se pierde la
+# tabla, la app vuelve a entrar con la lista del código.
+TABLAS_FUERA_DEL_RESPALDO = {
+    "usuarios_app": "tiene los hashes de las contraseñas",
+}
+
 TABLAS_RESPALDO = (
     # (tabla, hoja del Excel, grupo para el informe)
     ("pacientes",                 "Pacientes",               "Negocio"),

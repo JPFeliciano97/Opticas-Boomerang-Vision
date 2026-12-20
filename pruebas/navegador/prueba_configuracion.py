@@ -41,9 +41,12 @@ async def main(url):
         print("== Configuración ==")
         await abrir(pg, "Configuración")
         t = await pestanas(pg)
-        ok("tiene sus tres pestañas",
+        ok("tiene sus pestañas",
            any("Laboratorios" in x for x in t) and any("Plantillas" in x for x in t)
            and any("Respaldo" in x for x in t), str(t))
+        ok("tiene también Usuarios", any("Usuarios" in x for x in t), str(t))
+        await pg.get_by_role("tab", name=re.compile("Laboratorios")).click()
+        await quieta(pg)
         ok("la lista de laboratorios sale",
            "Configuración de Laboratorios Externos" in await pg.inner_text("body"))
         await pg.get_by_role("tab", name=re.compile("Plantillas")).click()
