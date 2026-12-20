@@ -5025,6 +5025,14 @@ elif modulo == "🛍️ Óptica y Facturación":
     def _cerrar_accion():
         st.session_state.pop("bf_accion", None)
 
+    def _tocar_atajo(accion):
+        """Un atajo abre su pantalla; tocar el que ya está abierto la
+        cierra y vuelve al buscador."""
+        if st.session_state.get("bf_accion") == accion:
+            _cerrar_accion()
+        else:
+            _abrir_accion(accion)
+
     def _ir_a_factura(accion, numero):
         """on_click de las acciones de «Buscar Factura»: carga la factura
         en la pantalla de esa acción y la abre. Va en callback porque los
@@ -5075,6 +5083,15 @@ elif modulo == "🛍️ Óptica y Facturación":
               /* La abierta, más levantada que las demás. */
               box-shadow: 0 3px 10px rgba(0,0,0,.16) !important;
           }
+          /* «Buscar otra factura»: un enlace, no un botón rosado. */
+          .st-key-bf_cerrar .stButton > button {
+              background: transparent !important; border: none !important;
+              box-shadow: none !important; padding: 2px 0 !important;
+          }
+          .st-key-bf_cerrar .stButton > button p {
+              color: #c00000 !important; font-weight: 500 !important;
+              text-decoration: underline; text-underline-offset: 3px;
+          }
           .st-key-bf_atajos .stButton > button[kind="primary"] p,
           .st-key-bf_atajos .stButton > button[kind="primary"] div {
               color: #c00000 !important; font-weight: 600 !important;
@@ -5094,58 +5111,62 @@ elif modulo == "🛍️ Óptica y Facturación":
             for _col_a, (_acc_a, _etq_a) in zip(st.columns(4), _ACCIONES_FAC.items()):
                 _col_a.button(_etq_a, key=f"bf_ir_{_acc_a}", use_container_width=True,
                               type="primary" if st.session_state.get("bf_accion") == _acc_a else "secondary",
-                              on_click=_abrir_accion, args=(_acc_a,))
-        st.markdown("<h4 style='color: #000000;'>🔍 Buscar una Factura</h4>", unsafe_allow_html=True)
-        st.caption("Por número, cédula o nombre. Al encontrarla, elige qué hacer con ella "
-                   "y se abre aquí debajo con la factura ya cargada.")
-        _q_bf = _sanitizar_para_filtro_postgrest(
-            st.text_input("N° de factura, cédula o nombre", key="bf_q",
-                          placeholder="Ej: 5430, 1020304050 o PEREZ")).upper()
-        if _q_bf:
-            _conds_bf = filtro_busqueda_factura(_q_bf) + [
-                f"paciente_documento.eq.{_q_bf}", f"titular_doc.eq.{_q_bf}"]
-            if len(_q_bf) >= 3 and not _q_bf.isdigit():
-                _conds_bf.append(f"titular_nombre.ilike.*{_q_bf}*")
-            try:
-                _hall_bf = (supabase.table("ventas_facturacion").select("*")
-                            .or_(",".join(_conds_bf))
-                            .order("fecha_venta", desc=True).limit(21).execute().data or [])
-            except Exception as _e_bf:
-                _hall_bf = []
-                reportar_fallo("buscar la factura", _e_bf)
-            if not _hall_bf:
-                st.info("No hay ninguna factura con eso.")
-            for v in _hall_bf[:20]:
-                _num_bf = v["numero_factura"]
-                _anulada = str(v.get("estado") or "").upper() == "ANULADA"
-                _menor = str(_num_bf).startswith("MEN-")
-                _saldo_bf = int(float(v.get("saldo") or 0))
-                with st.container(border=True, key=f"bf_card_{_num_bf}"):
-                    _titulo = ("🧦 Venta menor" if _menor
-                               else f"**Fac N° {formatear_numero_factura_display(_num_bf)}**")
-                    st.markdown(
-                        f"{_titulo} · {v.get('titular_nombre') or v.get('descripcion') or ''} · "
-                        f"{hora_co(v.get('fecha_venta'), '%d/%m/%Y')} · "
-                        f"${format_currency_co(int(float(v.get('total') or 0)))}"
-                        + (" · **ANULADA**" if _anulada
-                           else (f" · saldo **${format_currency_co(_saldo_bf)}**" if _saldo_bf > 0
-                                 else " · pagada")))
-                    if _anulada:
-                        continue
-                    # Solo las acciones que se pueden hacer con ESTA factura.
-                    _acciones = []
-                    if _saldo_bf > 0:
-                        _acciones.append(("cobrar", "💵 Cobrar saldo"))
-                    if str(v.get("origen") or "ACTUAL").upper() == "ACTUAL":
-                        _acciones.append(("editar", "✏️ Editar"))
-                    if not _menor:
-                        _acciones.append(("reimprimir", "🖨️ Reimprimir"))
-                    _acciones.append(("anular", "🚫 Anular"))
-                    for _col, (_acc, _etq) in zip(st.columns(4), _acciones):
-                        _col.button(_etq, key=f"bf_{_acc}_{_num_bf}", use_container_width=True,
-                                    on_click=_ir_a_factura, args=(_acc, _num_bf))
-            if len(_hall_bf) > 20:
-                st.caption("Hay más de 20: escribe algo más concreto.")
+                              on_click=_tocar_atajo, args=(_acc_a,))
+        # El buscador va en su contenedor: con una acción abierta se
+        # esconde (con CSS, sin dejar de dibujarlo, para no perder lo
+        # escrito) y la pantalla elegida sube justo bajo los atajos.
+        with st.container(key="bf_buscador"):
+            st.markdown("<h4 style='color: #000000;'>🔍 Buscar una Factura</h4>", unsafe_allow_html=True)
+            st.caption("Por número, cédula o nombre. Al encontrarla, elige qué hacer con ella "
+                       "y se abre aquí debajo con la factura ya cargada.")
+            _q_bf = _sanitizar_para_filtro_postgrest(
+                st.text_input("N° de factura, cédula o nombre", key="bf_q",
+                              placeholder="Ej: 5430, 1020304050 o PEREZ")).upper()
+            if _q_bf:
+                _conds_bf = filtro_busqueda_factura(_q_bf) + [
+                    f"paciente_documento.eq.{_q_bf}", f"titular_doc.eq.{_q_bf}"]
+                if len(_q_bf) >= 3 and not _q_bf.isdigit():
+                    _conds_bf.append(f"titular_nombre.ilike.*{_q_bf}*")
+                try:
+                    _hall_bf = (supabase.table("ventas_facturacion").select("*")
+                                .or_(",".join(_conds_bf))
+                                .order("fecha_venta", desc=True).limit(21).execute().data or [])
+                except Exception as _e_bf:
+                    _hall_bf = []
+                    reportar_fallo("buscar la factura", _e_bf)
+                if not _hall_bf:
+                    st.info("No hay ninguna factura con eso.")
+                for v in _hall_bf[:20]:
+                    _num_bf = v["numero_factura"]
+                    _anulada = str(v.get("estado") or "").upper() == "ANULADA"
+                    _menor = str(_num_bf).startswith("MEN-")
+                    _saldo_bf = int(float(v.get("saldo") or 0))
+                    with st.container(border=True, key=f"bf_card_{_num_bf}"):
+                        _titulo = ("🧦 Venta menor" if _menor
+                                   else f"**Fac N° {formatear_numero_factura_display(_num_bf)}**")
+                        st.markdown(
+                            f"{_titulo} · {v.get('titular_nombre') or v.get('descripcion') or ''} · "
+                            f"{hora_co(v.get('fecha_venta'), '%d/%m/%Y')} · "
+                            f"${format_currency_co(int(float(v.get('total') or 0)))}"
+                            + (" · **ANULADA**" if _anulada
+                               else (f" · saldo **${format_currency_co(_saldo_bf)}**" if _saldo_bf > 0
+                                     else " · pagada")))
+                        if _anulada:
+                            continue
+                        # Solo las acciones que se pueden hacer con ESTA factura.
+                        _acciones = []
+                        if _saldo_bf > 0:
+                            _acciones.append(("cobrar", "💵 Cobrar saldo"))
+                        if str(v.get("origen") or "ACTUAL").upper() == "ACTUAL":
+                            _acciones.append(("editar", "✏️ Editar"))
+                        if not _menor:
+                            _acciones.append(("reimprimir", "🖨️ Reimprimir"))
+                        _acciones.append(("anular", "🚫 Anular"))
+                        for _col, (_acc, _etq) in zip(st.columns(4), _acciones):
+                            _col.button(_etq, key=f"bf_{_acc}_{_num_bf}", use_container_width=True,
+                                        on_click=_ir_a_factura, args=(_acc, _num_bf))
+                if len(_hall_bf) > 20:
+                    st.caption("Hay más de 20: escribe algo más concreto.")
 
         # Los cuatro paneles van aquí, en contenedores: el código de cada
         # uno sigue más abajo (with tab_recaudo:, ...) y escribe en el suyo.
@@ -5154,11 +5175,16 @@ elif modulo == "🛍️ Óptica y Facturación":
         # en sus campos.
         _accion_bf = st.session_state.get("bf_accion")
         if _accion_bf in _ACCIONES_FAC:
-            st.divider()
-            # Sin título propio: cada pantalla ya trae el suyo justo debajo.
-            _ca1, _ca2 = st.columns([4, 1])
-            _ca2.button("✕ Cerrar", key="bf_cerrar", use_container_width=True,
-                        on_click=_cerrar_accion)
+            # Para volver al buscador: un enlace discreto (o tocar otra vez
+            # el atajo abierto). Sin título propio: cada pantalla ya trae
+            # el suyo justo debajo.
+            st.button("🔍 Buscar otra factura", key="bf_cerrar", type="tertiary",
+                      on_click=_cerrar_accion)
+        st.markdown(
+            "<style>[data-testid=\"stLayoutWrapper\"] > [data-testid=\"stVerticalBlock\"].st-key-bf_buscador"
+            "{border:none !important; padding:0 !important; box-shadow:none !important;"
+            + ("display:none !important;" if _accion_bf in _ACCIONES_FAC else "")
+            + "}</style>", unsafe_allow_html=True)
         st.markdown("<style>" + "".join(
             f"[data-testid=\"stLayoutWrapper\"] > [data-testid=\"stVerticalBlock\"].st-key-bf_panel_{a}"
             f"{{border:none !important; padding:0 !important; box-shadow:none !important;"
