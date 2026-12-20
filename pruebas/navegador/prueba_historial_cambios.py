@@ -13,7 +13,7 @@ Se corrigen un gasto y un cobro desde la app y se ABRE LA BASE:
   · el sello de auditoría (modificado_por/fecha) no se anota: no es un
     dato, cambia siempre.
 
-Y en Analítica -> Respaldo, «Qué se cambió» los enseña.
+Y en Configuración -> Respaldo, «Qué se cambió» los enseña.
 """
 import asyncio
 import datetime
@@ -126,8 +126,8 @@ async def main(url):
            fa and (fa["antes"], fa["despues"]) == ("300000", "210000"), str(fa))
         ok("(saldo)", fs and (fs["antes"], fs["despues"]) == ("200000", "290000"), str(fs))
 
-        print("\n== se ve en Analítica ==")
-        await pg.get_by_role("button", name=re.compile("Analítica")).first.click()
+        print("\n== se ve en Configuración ==")
+        await pg.get_by_role("button", name=re.compile("Configuración")).first.click()
         await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Respaldo")).click()
         await quieta(pg)

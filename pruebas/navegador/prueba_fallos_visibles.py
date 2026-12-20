@@ -55,7 +55,7 @@ async def escribir(pg, etiqueta, valor):
 async def caso_plantillas(url):
     async with async_playwright() as p:
         nav, pg, errores = await entrar_app(p, url)
-        await pg.get_by_role("button", name=re.compile("CRM")).first.click()
+        await pg.get_by_role("button", name=re.compile("Configuración")).first.click()
         await pg.wait_for_timeout(7000)
         await pg.get_by_role("tab", name=re.compile("Plantillas")).click()
         await pg.wait_for_timeout(3000)

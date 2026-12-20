@@ -3889,7 +3889,9 @@ if user_rol == "admin":
     operaciones_mods.append("🧾 Pagos a Laboratorios")
 if user_rol in ["admin", "asesor_limitado"]:
     operaciones_mods.append("📦 Inventario")
-admin_mods = ["📈 Analítica y Estadísticas", "📅 CRM y Fidelización"] if user_rol == "admin" else []
+# ⚙️ Configuración junta lo que se toca poco y estaba repartido en
+# tres módulos: laboratorios, plantillas de WhatsApp y el respaldo.
+admin_mods = ["📈 Analítica y Estadísticas", "📅 CRM y Fidelización", "⚙️ Configuración"] if user_rol == "admin" else []
 
 all_mods = clinica_mods + comercial_mods + operaciones_mods + admin_mods
 if "current_module" not in st.session_state or st.session_state.current_module not in all_mods:
@@ -8678,113 +8680,10 @@ elif modulo == "📦 Inventario":
 elif modulo == "🔬 Control de Trabajos":
     styled_header("Control de Trabajos", "🔬")
     
-    tab_trabajos, tab_labs = st.tabs(["📋 Control de Trabajos", "⚙️ Gestionar Laboratorios"])
+    # «Gestionar Laboratorios» se mudó a ⚙️ Configuración: es algo que se
+    # toca poco, no trabajo del día. Con una sola pestaña, ya no hacen falta.
+    tab_trabajos = st.container()
     
-    with tab_labs:
-        st.markdown("### Configuración de Laboratorios Externos")
-        st.caption("Esta lista es la que sale en TODAS partes: al asignarle "
-                   "laboratorio a un trabajo y al registrar su factura. "
-                   "Corregir un nombre aquí lo corrige en todo el historial.")
-
-        _cat = _catalogo_laboratorios()
-        _nombres_cat = [l["nombre"] for l in _cat]
-
-        # --- añadir ---
-        nuevo_lab = st.text_input(
-            "Agregar Nuevo Laboratorio:", placeholder="Ej: OPTILAB BOGOTÁ",
-            key="nuevo_lab_input").strip().upper()
-        # El parecido se avisa mientras se escribe: después de guardar ya
-        # hay dos laboratorios donde debía haber uno.
-        _parecido_nuevo = laboratorio_parecido(nuevo_lab, _nombres_cat) if nuevo_lab else None
-        if nuevo_lab and nuevo_lab in _nombres_cat:
-            st.info(f"**{nuevo_lab}** ya está en la lista.")
-        elif _parecido_nuevo:
-            st.warning(f"⚠️ «{nuevo_lab}» se parece mucho a **{_parecido_nuevo}**, "
-                       f"que ya existe. Así fue como entró «CERLENS» cuando ya "
-                       f"estaba CERLENTS. Si es el mismo, no lo añadas.")
-        if st.button("➕ Añadir Laboratorio", type="primary",
-                     disabled=not nuevo_lab or nuevo_lab in _nombres_cat):
-            if registrar_laboratorio(nuevo_lab):
-                st.session_state.global_toast = f"{nuevo_lab} añadido."
-                st.session_state.trigger_clear_laboratorio = True
-                st.rerun()
-            else:
-                st.error("⚠️ No se pudo añadir. Puede que ya exista o que falte "
-                         "crear la tabla en Supabase.")
-
-        st.divider()
-        if not _cat:
-            st.info("Aún no has registrado laboratorios externos.")
-        else:
-            st.markdown("**Laboratorios registrados:**")
-            st.caption("Ocultar NO borra nada: el laboratorio desaparece de los "
-                       "desplegables pero su historial de facturas y trabajos "
-                       "sigue intacto. Es para los que ya no se usan.")
-            for _l in _cat:
-                _nom, _act, _lid = _l["nombre"], _l["activo"], _l["id"]
-                # La clave de los widgets no puede depender de que la fila
-                # traiga id: dos filas sin id compartirían widget.
-                _k = _lid if _lid is not None else _nom
-                with st.container(border=True):
-                    lc1, lc2, lc3 = st.columns([4, 2, 2])
-                    lc1.markdown(f"🏭 **{_nom}**" + ("" if _act else "  ·  *oculto*"))
-
-                    with lc2.popover("✏️ Renombrar", use_container_width=True):
-                        _nvo = st.text_input(
-                            "Nombre correcto:", value=_nom,
-                            key=f"ren_lab_{_k}").strip().upper()
-                        _choca = _nvo in [n for n in _nombres_cat if n != _nom]
-                        if _choca:
-                            st.error(f"Ya existe otro laboratorio llamado {_nvo}.")
-                        st.caption("Se cambia aquí y en todas sus facturas y "
-                                   "trabajos, de una vez.")
-                        if st.button("Guardar nombre", key=f"btn_ren_{_k}",
-                                     disabled=not _nvo or _nvo == _nom or _choca):
-                            try:
-                                supabase.table("laboratorios").update(
-                                    {"nombre": _nvo, **sello_auditoria()}
-                                ).eq(*(("id", _lid) if _lid is not None
-                                       else ("nombre", _nom))).execute()
-                                # En cascada: si el nombre solo cambiara en el
-                                # catálogo, el historial quedaría apuntando a un
-                                # laboratorio que ya no existe con ese nombre.
-                                for _tabla, _col in (("facturas_laboratorio", "laboratorio"),
-                                                     ("ventas_facturacion", "laboratorio")):
-                                    try:
-                                        supabase.table(_tabla).update({_col: _nvo}) \
-                                            .eq(_col, _nom).execute()
-                                    except Exception as e:
-                                        # Justo lo que la cascada evita: sin
-                                        # esto, el historial queda apuntando
-                                        # a un laboratorio que ya no existe
-                                        # con ese nombre.
-                                        reportar_fallo(
-                                            f"El laboratorio pasó a llamarse "
-                                            f"{_nvo}, pero en {_tabla} siguen "
-                                            f"{_nom}: ese historial va a "
-                                            "aparecer como de otro laboratorio", e)
-                                st.session_state.global_toast = f"{_nom} ahora es {_nvo}."
-                                limpiar_cache_datos()
-                                st.rerun()
-                            except Exception as _e_ren:
-                                st.error(f"No se pudo renombrar: {_e_ren}")
-
-                    _etq = "🙈 Ocultar" if _act else "👁️ Mostrar"
-                    if lc3.button(_etq, key=f"ocultar_lab_{_k}",
-                                  use_container_width=True):
-                        try:
-                            supabase.table("laboratorios").update(
-                                {"activo": not _act, **sello_auditoria()}
-                            ).eq(*(("id", _lid) if _lid is not None
-                                   else ("nombre", _nom))).execute()
-                            st.session_state.global_toast = (
-                                f"{_nom} " + ("oculto." if _act else "visible otra vez."))
-                            limpiar_cache_datos()
-                            st.rerun()
-                        except Exception:
-                            st.error("Para ocultar hace falta la columna 'activo' "
-                                     "en la tabla laboratorios (migración fase 17).")
-
     with tab_trabajos:
         col_b1, col_b2 = st.columns(2)
         search_fac_lab = col_b1.text_input("🔍 Buscar por N° Factura:").upper()
@@ -10519,7 +10418,8 @@ elif modulo == "📅 CRM y Fidelización":
     if hoy.day == 1:
         st.success(f"🔔 **¡Hoy inicia un nuevo mes!** Es el momento perfecto para revisar la lista de cumpleaños y enviar recordatorios de control anual a tus pacientes.")
     
-    tab_anual, tab_cumple, tab_directorio, tab_nombres, tab_plantillas = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio", "🔍 Nombres por revisar", "⚙️ Plantillas WhatsApp"])
+    # Las plantillas de WhatsApp se editan en ⚙️ Configuración; aquí se usan.
+    tab_anual, tab_cumple, tab_directorio, tab_nombres = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio", "🔍 Nombres por revisar"])
 
     # «Ya le escribí». El botón de WhatsApp abre WhatsApp y la app no se
     # entera de nada: dos personas podían escribirle al mismo paciente, y
@@ -11252,39 +11152,8 @@ elif modulo == "📅 CRM y Fidelización":
                     st.session_state.rev_nom_pagina = pag_rev + 1
                     st.rerun()
 
-    with tab_plantillas:
-        st.markdown("### Personaliza tus Mensajes de WhatsApp")
-        st.caption("Usa la etiqueta [NOMBRE] para insertar automáticamente el nombre del paciente.")
-        st.session_state.tpl_anual = st.text_area(
-            "Plantilla Control Anual", value=st.session_state.tpl_anual, height=100,
-            help="Aquí también puedes usar [TIEMPO]: se cambia por el tiempo real "
-                 "que lleva ese paciente sin venir ('1 año', '3 años y 2 meses'). "
-                 "Sirve para no decirle 'ha pasado un año' a quien lleva seis sin "
-                 "aparecer. Ejemplo: 'Han pasado [TIEMPO] desde tu último examen'.")
-        st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=100)
-        if st.button("💾 Guardar Plantillas", type="primary"):
-            try:
-                supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
-                supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
-                st.success("¡Plantillas guardadas permanentemente en la base de datos!")
-            except Exception as e:
-                # Antes esto mostraba st.success: un mensaje verde para un
-                # guardado que NO ocurrió. La plantilla se perdía al
-                # cerrar la sesión y el usuario creía que estaba guardada.
-                st.warning(
-                    "⚠️ Las plantillas quedaron cambiadas **solo para esta "
-                    "sesión**: no se pudieron guardar en la base, así que al "
-                    "cerrar se pierden.")
-                reportar_fallo(
-                    "No se pudieron guardar las plantillas de WhatsApp en la "
-                    "base de datos (hay que crear la tabla 'configuracion' "
-                    "con columnas clave/valor)", e, aviso=False)
-
-# ------------------------------------------
-# MÓDULO 7: ANALÍTICA Y GRÁFICO AGRUPADO
-# ------------------------------------------
 elif modulo == "📈 Analítica y Estadísticas":
-    styled_header("Dashboard Analítico y Respaldo General", "📈")
+    styled_header("Dashboard Analítico", "📈")
     
     with st.spinner("Cargando datos de ventas..."):
         ventas_db = _ventas_activas_cacheadas()
@@ -11563,10 +11432,11 @@ elif modulo == "📈 Analítica y Estadísticas":
     # De lo general a lo particular. Antes se abría por ventas, que es solo
     # la mitad de la historia: se veía cuánto se facturó sin saber si el
     # mes dio ganancia. Ahora lo primero es el resultado.
+    # «Respaldo» (y «Qué se cambió») se mudó a ⚙️ Configuración.
     (tab_an_resumen, tab_an_ventas, tab_an_gastos, tab_an_mensual,
-     tab_an_nomina, tab_an_respaldo) = st.tabs(
+     tab_an_nomina) = st.tabs(
         ["📊 Resumen", "📈 Ventas", "💸 Gastos", "📆 Las cuentas",
-         "👥 Nómina", "💾 Respaldo"])
+         "👥 Nómina"])
 
     # =================================================================
     # PESTAÑA: RESUMEN
@@ -12683,7 +12553,165 @@ elif modulo == "📈 Analítica y Estadísticas":
     # =================================================================
     # PESTAÑA: RESPALDO
     # =================================================================
+elif modulo == "⚙️ Configuración":
+    styled_header("Configuración", "⚙️")
+    st.caption("Lo que se toca poco: la lista de laboratorios, los mensajes de "
+               "WhatsApp del CRM, el respaldo de la base y el historial de "
+               "correcciones.")
+    tab_labs, tab_plantillas, tab_an_respaldo = st.tabs(
+        ["🔬 Laboratorios", "💬 Plantillas WhatsApp", "💾 Respaldo y cambios"])
+
+    if "tpl_anual" not in st.session_state:
+        try:
+            tpl_db = supabase.table("configuracion").select("clave,valor").in_("clave", ["tpl_anual","tpl_cumple"]).execute().data or []
+            tpl_map = {r["clave"]: r["valor"] for r in tpl_db}
+        except Exception:
+            tpl_map = {}
+        st.session_state.tpl_anual = tpl_map.get("tpl_anual", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Ha pasado un año desde tu último examen visual y queremos invitarte a tu control anual para cuidar de tu salud visual. ¿Te gustaría agendar una cita?")
+        st.session_state.tpl_cumple = tpl_map.get("tpl_cumple", "¡Feliz cumpleaños, [NOMBRE]! 🥳 Te deseamos un día maravilloso de parte de todo el equipo de Boomerang Visión. Queremos regalarte un descuento especial del 20% en tu próximo par de lentes o montura en este mes. ¡Te esperamos!")
+
+    with tab_labs:
+        st.markdown("### Configuración de Laboratorios Externos")
+        st.caption("Esta lista es la que sale en TODAS partes: al asignarle "
+                   "laboratorio a un trabajo y al registrar su factura. "
+                   "Corregir un nombre aquí lo corrige en todo el historial.")
+
+        _cat = _catalogo_laboratorios()
+        _nombres_cat = [l["nombre"] for l in _cat]
+
+        # --- añadir ---
+        nuevo_lab = st.text_input(
+            "Agregar Nuevo Laboratorio:", placeholder="Ej: OPTILAB BOGOTÁ",
+            key="nuevo_lab_input").strip().upper()
+        # El parecido se avisa mientras se escribe: después de guardar ya
+        # hay dos laboratorios donde debía haber uno.
+        _parecido_nuevo = laboratorio_parecido(nuevo_lab, _nombres_cat) if nuevo_lab else None
+        if nuevo_lab and nuevo_lab in _nombres_cat:
+            st.info(f"**{nuevo_lab}** ya está en la lista.")
+        elif _parecido_nuevo:
+            st.warning(f"⚠️ «{nuevo_lab}» se parece mucho a **{_parecido_nuevo}**, "
+                       f"que ya existe. Así fue como entró «CERLENS» cuando ya "
+                       f"estaba CERLENTS. Si es el mismo, no lo añadas.")
+        if st.button("➕ Añadir Laboratorio", type="primary",
+                     disabled=not nuevo_lab or nuevo_lab in _nombres_cat):
+            if registrar_laboratorio(nuevo_lab):
+                st.session_state.global_toast = f"{nuevo_lab} añadido."
+                st.session_state.trigger_clear_laboratorio = True
+                st.rerun()
+            else:
+                st.error("⚠️ No se pudo añadir. Puede que ya exista o que falte "
+                         "crear la tabla en Supabase.")
+
+        st.divider()
+        if not _cat:
+            st.info("Aún no has registrado laboratorios externos.")
+        else:
+            st.markdown("**Laboratorios registrados:**")
+            st.caption("Ocultar NO borra nada: el laboratorio desaparece de los "
+                       "desplegables pero su historial de facturas y trabajos "
+                       "sigue intacto. Es para los que ya no se usan.")
+            for _l in _cat:
+                _nom, _act, _lid = _l["nombre"], _l["activo"], _l["id"]
+                # La clave de los widgets no puede depender de que la fila
+                # traiga id: dos filas sin id compartirían widget.
+                _k = _lid if _lid is not None else _nom
+                with st.container(border=True):
+                    lc1, lc2, lc3 = st.columns([4, 2, 2])
+                    lc1.markdown(f"🏭 **{_nom}**" + ("" if _act else "  ·  *oculto*"))
+
+                    with lc2.popover("✏️ Renombrar", use_container_width=True):
+                        _nvo = st.text_input(
+                            "Nombre correcto:", value=_nom,
+                            key=f"ren_lab_{_k}").strip().upper()
+                        _choca = _nvo in [n for n in _nombres_cat if n != _nom]
+                        if _choca:
+                            st.error(f"Ya existe otro laboratorio llamado {_nvo}.")
+                        st.caption("Se cambia aquí y en todas sus facturas y "
+                                   "trabajos, de una vez.")
+                        if st.button("Guardar nombre", key=f"btn_ren_{_k}",
+                                     disabled=not _nvo or _nvo == _nom or _choca):
+                            try:
+                                supabase.table("laboratorios").update(
+                                    {"nombre": _nvo, **sello_auditoria()}
+                                ).eq(*(("id", _lid) if _lid is not None
+                                       else ("nombre", _nom))).execute()
+                                # En cascada: si el nombre solo cambiara en el
+                                # catálogo, el historial quedaría apuntando a un
+                                # laboratorio que ya no existe con ese nombre.
+                                for _tabla, _col in (("facturas_laboratorio", "laboratorio"),
+                                                     ("ventas_facturacion", "laboratorio")):
+                                    try:
+                                        supabase.table(_tabla).update({_col: _nvo}) \
+                                            .eq(_col, _nom).execute()
+                                    except Exception as e:
+                                        # Justo lo que la cascada evita: sin
+                                        # esto, el historial queda apuntando
+                                        # a un laboratorio que ya no existe
+                                        # con ese nombre.
+                                        reportar_fallo(
+                                            f"El laboratorio pasó a llamarse "
+                                            f"{_nvo}, pero en {_tabla} siguen "
+                                            f"{_nom}: ese historial va a "
+                                            "aparecer como de otro laboratorio", e)
+                                st.session_state.global_toast = f"{_nom} ahora es {_nvo}."
+                                limpiar_cache_datos()
+                                st.rerun()
+                            except Exception as _e_ren:
+                                st.error(f"No se pudo renombrar: {_e_ren}")
+
+                    _etq = "🙈 Ocultar" if _act else "👁️ Mostrar"
+                    if lc3.button(_etq, key=f"ocultar_lab_{_k}",
+                                  use_container_width=True):
+                        try:
+                            supabase.table("laboratorios").update(
+                                {"activo": not _act, **sello_auditoria()}
+                            ).eq(*(("id", _lid) if _lid is not None
+                                   else ("nombre", _nom))).execute()
+                            st.session_state.global_toast = (
+                                f"{_nom} " + ("oculto." if _act else "visible otra vez."))
+                            limpiar_cache_datos()
+                            st.rerun()
+                        except Exception:
+                            st.error("Para ocultar hace falta la columna 'activo' "
+                                     "en la tabla laboratorios (migración fase 17).")
+
+    with tab_plantillas:
+        st.markdown("### Personaliza tus Mensajes de WhatsApp")
+        st.caption("Usa la etiqueta [NOMBRE] para insertar automáticamente el nombre del paciente.")
+        st.session_state.tpl_anual = st.text_area(
+            "Plantilla Control Anual", value=st.session_state.tpl_anual, height=100,
+            help="Aquí también puedes usar [TIEMPO]: se cambia por el tiempo real "
+                 "que lleva ese paciente sin venir ('1 año', '3 años y 2 meses'). "
+                 "Sirve para no decirle 'ha pasado un año' a quien lleva seis sin "
+                 "aparecer. Ejemplo: 'Han pasado [TIEMPO] desde tu último examen'.")
+        st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=100)
+        if st.button("💾 Guardar Plantillas", type="primary"):
+            try:
+                supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
+                supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
+                st.success("¡Plantillas guardadas permanentemente en la base de datos!")
+            except Exception as e:
+                # Antes esto mostraba st.success: un mensaje verde para un
+                # guardado que NO ocurrió. La plantilla se perdía al
+                # cerrar la sesión y el usuario creía que estaba guardada.
+                st.warning(
+                    "⚠️ Las plantillas quedaron cambiadas **solo para esta "
+                    "sesión**: no se pudieron guardar en la base, así que al "
+                    "cerrar se pierden.")
+                reportar_fallo(
+                    "No se pudieron guardar las plantillas de WhatsApp en la "
+                    "base de datos (hay que crear la tabla 'configuracion' "
+                    "con columnas clave/valor)", e, aviso=False)
+
+# ------------------------------------------
+# MÓDULO 7: ANALÍTICA Y GRÁFICO AGRUPADO
+# ------------------------------------------
+
     with tab_an_respaldo:
+        ventas_db = _ventas_activas_cacheadas()
+        gastos_db = [g for g in gastos_vigentes(_gastos_cacheados())
+                     if str(g.get("categoria_gasto") or "")
+                     not in (CATEGORIA_NO_CONTABLE, CATEGORIA_DEVOLUCION)]
         # -------------------------------------------------------------
         # Qué se cambió: el historial de correcciones (fase 28)
         # -------------------------------------------------------------
