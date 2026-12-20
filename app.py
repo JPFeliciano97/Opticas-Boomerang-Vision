@@ -20,6 +20,7 @@ import bcrypt
 import hmac
 import hashlib
 import logging
+import contextlib
 import sys
 
 # Streamlit Cloud, al recibir un merge, vuelve a ejecutar app.py en el
@@ -4214,6 +4215,18 @@ with st.sidebar:
 # nombre entre versiones.
 CSS_PANEL_FLOTANTE = """
 <style>
+  /* El contenedor que ENVUELVE al panel. El panel flota (position:
+     fixed), así que este queda vacío en la página; pero la regla general
+     de tarjetas le pone borde a todo stVerticalBlock que cuelga de un
+     stLayoutWrapper, y se veía como una raya gris al final de todas las
+     pantallas. Se le quita el borde, el relleno y la sombra solo a él:
+     el que tiene como hijo directo el panel. */
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(> [data-testid="stLayoutWrapper"] > .st-key-bv_flotante_cerrado),
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(> [data-testid="stLayoutWrapper"] > .st-key-bv_flotante_abierto) {
+      border: none !important;
+      padding: 0 !important;
+      box-shadow: none !important;
+  }
   /* El estado va en la CLAVE del contenedor, no en una clase que
      ponga JavaScript después.
 
@@ -8847,7 +8860,9 @@ elif modulo == "🔬 Control de Trabajos":
     
     # «Gestionar Laboratorios» se mudó a ⚙️ Configuración: es algo que se
     # toca poco, no trabajo del día. Con una sola pestaña, ya no hacen falta.
-    tab_trabajos = st.container()
+    # Y NO un st.container(): el CSS de la app le pone borde a todos los
+    # contenedores, y la pantalla entera quedaba metida en un recuadro.
+    tab_trabajos = contextlib.nullcontext()
     
     with tab_trabajos:
         col_b1, col_b2 = st.columns(2)
