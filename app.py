@@ -408,6 +408,27 @@ st.markdown("""
             color: #ffffff !important;
         }
 
+        /* --- 5b. Menú lateral: blanco lo que no está abierto ---
+           Todos los botones del menú eran del rosado general de la app, y
+           de un vistazo costaba ver en qué módulo estabas: el activo era
+           solo un rosado más fuerte entre rosados. Ahora los que no están
+           abiertos son blancos con borde gris, y el abierto, rojo, resalta
+           solo. Solo dentro de la barra lateral: el resto de botones de la
+           app no cambia. El selector lleva [kind] y el prefijo del
+           sidebar para pesar más que la regla general de .stButton. */
+        [data-testid="stSidebar"] .stButton > button[kind="secondary"] {
+            background-color: #ffffff !important;
+            border: 1px solid #d9d9d9 !important;
+            box-shadow: none !important;
+        }
+        [data-testid="stSidebar"] .stButton > button[kind="secondary"]:hover {
+            background-color: #fff0f0 !important;
+            border-color: #e57373 !important;
+        }
+        [data-testid="stSidebar"] .stButton > button[kind="secondary"]:active {
+            background-color: #ffe0e0 !important;
+        }
+
         /* --- 6. Tabs --- */
         .stTabs [data-baseweb="tab-list"] {
             background-color: #f0f0f0 !important;
