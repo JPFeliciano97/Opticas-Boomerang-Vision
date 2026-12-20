@@ -4215,6 +4215,18 @@ with st.sidebar:
 # nombre entre versiones.
 CSS_PANEL_FLOTANTE = """
 <style>
+  /* El contenedor que ENVUELVE al panel. El panel flota (position:
+     fixed), así que este queda vacío en la página; pero la regla general
+     de tarjetas le pone borde a todo stVerticalBlock que cuelga de un
+     stLayoutWrapper, y se veía como una raya gris al final de todas las
+     pantallas. Se le quita el borde, el relleno y la sombra solo a él:
+     el que tiene como hijo directo el panel. */
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(> [data-testid="stLayoutWrapper"] > .st-key-bv_flotante_cerrado),
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:has(> [data-testid="stLayoutWrapper"] > .st-key-bv_flotante_abierto) {
+      border: none !important;
+      padding: 0 !important;
+      box-shadow: none !important;
+  }
   /* El estado va en la CLAVE del contenedor, no en una clase que
      ponga JavaScript después.
 

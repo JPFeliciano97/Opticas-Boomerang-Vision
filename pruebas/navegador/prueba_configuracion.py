@@ -84,6 +84,14 @@ async def main(url):
         t = await pestanas(pg)
         ok("Analítica sin «Respaldo»", not any("Respaldo" in x for x in t) and any("Resumen" in x for x in t), str(t))
 
+        # Ni rayas grises: un contenedor vacío con borde (el que envuelve al
+        # panel flotante salía al final de todas las pantallas).
+        vacios = await pg.evaluate("""() => [...document.querySelectorAll('[data-testid="stVerticalBlock"]')]
+          .filter(e => { const s = getComputedStyle(e);
+            return e.offsetParent && parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== 'none'
+                   && e.getBoundingClientRect().height < 30; }).length""")
+        ok("sin recuadros vacíos (rayas grises)", vacios == 0, str(vacios))
+
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
         ok("sin errores de javascript", not errores, str(errores[:2]))
