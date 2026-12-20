@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (DATOS, app_corriendo, carpeta_salida, datos_actuales,  # noqa: E402
+from comun import (abrir_accion_factura, DATOS, app_corriendo, carpeta_salida, datos_actuales,  # noqa: E402
                    entrar, exige_navegador, ok, quieta, terminar)
 
 S = carpeta_salida()
@@ -87,7 +87,7 @@ async def main(url):
         base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await base.count():
             await base.first.fill("200000")
-            await pg.get_by_role("button", name=re.compile("Confirmar y Continuar")).first.click()
+            await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
             await pg.wait_for_timeout(4000)
         await pg.get_by_role("tab", name=re.compile("Registrar Gasto")).click()
         await quieta(pg)
@@ -111,7 +111,7 @@ async def main(url):
         print("\n== corregir un cobro ==")
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
         await quieta(pg)
-        await pg.get_by_role("tab", name=re.compile("Recaudar")).click()
+        await abrir_accion_factura(pg, "cobrar")
         await quieta(pg)
         await pg.locator(f".st-key-cobro_editar_{COBRO} button").click()
         await quieta(pg)

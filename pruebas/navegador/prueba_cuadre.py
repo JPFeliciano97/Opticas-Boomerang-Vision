@@ -47,7 +47,7 @@ async def main():
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
         await pg.wait_for_timeout(6000)
         # El módulo pide confirmar la base en gaveta antes de dejar ver nada.
-        conf = pg.get_by_role("button", name=re.compile("Confirmar y Continuar"))
+        conf = pg.get_by_role("button", name=re.compile("Confirmar base de hoy"))
         if await conf.count():
             await conf.first.click()
             await pg.wait_for_timeout(7000)

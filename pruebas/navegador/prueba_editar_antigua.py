@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (DATOS, app_corriendo, datos_actuales, entrar,  # noqa: E402
+from comun import (abrir_accion_factura, DATOS, app_corriendo, datos_actuales, entrar,  # noqa: E402
                    exige_navegador, ok, quieta, terminar)
 
 BOGOTA = ZoneInfo("America/Bogota")
@@ -82,7 +82,7 @@ async def main(url):
         await entrar(pg, url)
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
         await quieta(pg)
-        await pg.get_by_role("tab", name=re.compile("Editar Reciente")).click()
+        await abrir_accion_factura(pg, "editar")
         await quieta(pg)
 
         print("== factura reciente con un cobro después ==")

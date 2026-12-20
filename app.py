@@ -102,6 +102,8 @@ from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_para_avanzar, siguiente_estado,
                              texto_avanzar)
+# Los dos filtros de Control de Trabajos que no son un estado.
+TRAB_POR_ENTREGAR, TRAB_TODOS = "Por entregar", "Todos"
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -406,6 +408,27 @@ st.markdown("""
             color: #ffffff !important;
         }
 
+        /* --- 5b. Menú lateral: blanco lo que no está abierto ---
+           Todos los botones del menú eran del rosado general de la app, y
+           de un vistazo costaba ver en qué módulo estabas: el activo era
+           solo un rosado más fuerte entre rosados. Ahora los que no están
+           abiertos son blancos con borde gris, y el abierto, rojo, resalta
+           solo. Solo dentro de la barra lateral: el resto de botones de la
+           app no cambia. El selector lleva [kind] y el prefijo del
+           sidebar para pesar más que la regla general de .stButton. */
+        [data-testid="stSidebar"] .stButton > button[kind="secondary"] {
+            background-color: #ffffff !important;
+            border: 1px solid #d9d9d9 !important;
+            box-shadow: none !important;
+        }
+        [data-testid="stSidebar"] .stButton > button[kind="secondary"]:hover {
+            background-color: #fff0f0 !important;
+            border-color: #e57373 !important;
+        }
+        [data-testid="stSidebar"] .stButton > button[kind="secondary"]:active {
+            background-color: #ffe0e0 !important;
+        }
+
         /* --- 6. Tabs --- */
         .stTabs [data-baseweb="tab-list"] {
             background-color: #f0f0f0 !important;
@@ -708,10 +731,17 @@ def _trabajos_cacheados(filtro_estado, numero_factura):
         # Las ventas menores (cordones, líquidos, etc.) no tienen
         # seguimiento de laboratorio -- no pertenecen a esta vista.
         q = q.not_.like("numero_factura", "MEN-%")
-        if filtro_estado != "Todos los Activos":
-            q = q.eq("estado_lab", filtro_estado)
         if numero_factura:
-            q = q.eq("numero_factura", numero_factura)
+            # Buscando un número, se busca en TODOS los estados: con el
+            # filtro de arranque («Por entregar») una factura ya
+            # entregada no saldría, y parecería que no existe.
+            return q.eq("numero_factura", numero_factura)
+        if filtro_estado == TRAB_POR_ENTREGAR:
+            # Sin estado (no debería haber) cuenta como por entregar: es
+            # mejor verlo de más que perderlo.
+            q = q.or_("estado_lab.is.null,estado_lab.neq.Entregado")
+        elif filtro_estado != TRAB_TODOS:
+            q = q.eq("estado_lab", filtro_estado)
         return q
     return traer_todas_las_filas("ventas_facturacion", filtros_fn=_filtros)
 
@@ -4975,35 +5005,99 @@ elif modulo == "🛍️ Óptica y Facturación":
     # (st.session_state.tabs_facturacion = etiqueta), cosa que antes no.
     # Todas las pestañas se siguen dibujando siempre: si se saltara la
     # que no está abierta, Streamlit borraría lo escrito en sus campos.
-    tab_venta, tab_buscar, tab_menor, tab_recaudo, tab_anular, tab_editar, tab_reimprimir = st.tabs(
-        [TAB_NUEVA_VENTA, TAB_BUSCAR, "🧦 Venta Menor", TAB_RECAUDO, TAB_ANULAR, TAB_EDITAR, TAB_REIMPRIMIR],
+    # Tres pestañas, y no siete: Cobrar, Anular, Editar y Reimprimir
+    # empezaban las cuatro buscando una factura, y en el teléfono la barra
+    # de siete no cabía. Ahora viven DENTRO de «Buscar Factura»: arriba,
+    # un atajo a cada una tal como era (con su lista de recientes y su
+    # propio buscador); y al buscar una factura, cada acción abre la suya
+    # debajo con la factura ya cargada.
+    tab_venta, tab_buscar, tab_menor = st.tabs(
+        [TAB_NUEVA_VENTA, TAB_BUSCAR, "🧦 Venta Menor"],
         key="tabs_facturacion", on_change="rerun",
     )
+    _ACCIONES_FAC = {"cobrar": TAB_RECAUDO, "editar": TAB_EDITAR,
+                     "reimprimir": TAB_REIMPRIMIR, "anular": TAB_ANULAR}
+
+    def _abrir_accion(accion):
+        st.session_state.bf_accion = accion
+        st.session_state.tabs_facturacion = TAB_BUSCAR
+
+    def _cerrar_accion():
+        st.session_state.pop("bf_accion", None)
 
     def _ir_a_factura(accion, numero):
         """on_click de las acciones de «Buscar Factura»: carga la factura
-        en la pestaña de destino y la abre. Va en callback porque los
-        campos de esas pestañas se dibujan después en esta misma pasada."""
+        en la pantalla de esa acción y la abre. Va en callback porque los
+        campos de esas pantallas se dibujan después en esta misma pasada."""
         ss = st.session_state
         if accion == "cobrar":
             ss.fac_search_input = numero
-            ss.tabs_facturacion = TAB_RECAUDO
         elif accion == "anular":
             ss.input_anular = numero
-            ss.tabs_facturacion = TAB_ANULAR
         elif accion == "editar":
             ss.categoria_editar_reciente = ("🧦 Ventas Menores" if numero.startswith("MEN-")
                                             else "🧾 Facturas Normales")
             ss.editar_factura_sel = numero
-            ss.tabs_facturacion = TAB_EDITAR
         elif accion == "reimprimir":
             ss.reimp_search = numero
-            ss.tabs_facturacion = TAB_REIMPRIMIR
+        _abrir_accion(accion)
 
     with tab_buscar:
+        # Atajos: cada pantalla tal como era, sin buscar antes. En el
+        # teléfono, de dos en dos: uno debajo de otro ocupaban media
+        # pantalla antes del buscador.
+        st.markdown("""<style>
+          [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"].st-key-bf_atajos {
+              border: none !important; padding: 0 !important; box-shadow: none !important;
+          }
+          /* Cuatro fichas con un relleno suave del rojo de la casa, para
+             que se vea que están ahí sin gritar como los botones rosados.
+             La abierta: blanca, con borde y letra en rojo. */
+          .st-key-bf_atajos [data-testid="stHorizontalBlock"] {
+              gap: 8px !important;
+          }
+          .st-key-bf_atajos .stButton > button {
+              background: #fdf0f0 !important;
+              border: 1px solid #f1cfcf !important;
+              border-radius: 10px !important;
+              /* Una sombra leve en todas: se sienten como algo que se toca. */
+              box-shadow: 0 1px 3px rgba(0,0,0,.10) !important; min-height: 40px;
+              font-weight: 500 !important;
+              transition: background-color .15s ease, border-color .15s ease !important;
+          }
+          .st-key-bf_atajos .stButton > button:hover {
+              background: #fbe2e2 !important; border-color: #e57373 !important;
+              box-shadow: 0 2px 6px rgba(0,0,0,.12) !important;
+          }
+          .st-key-bf_atajos .stButton > button[kind="primary"] {
+              background: #ffffff !important;
+              border: 1.5px solid #d50000 !important;
+              /* La abierta, más levantada que las demás. */
+              box-shadow: 0 3px 10px rgba(0,0,0,.16) !important;
+          }
+          .st-key-bf_atajos .stButton > button[kind="primary"] p,
+          .st-key-bf_atajos .stButton > button[kind="primary"] div {
+              color: #c00000 !important; font-weight: 600 !important;
+          }
+          @media (max-width: 640px) {
+            .st-key-bf_atajos [data-testid="stHorizontalBlock"] {
+                flex-wrap: wrap !important; gap: 0.5rem !important;
+            }
+            .st-key-bf_atajos [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+                flex: 1 1 calc(50% - 0.5rem) !important;
+                min-width: calc(50% - 0.5rem) !important;
+                width: calc(50% - 0.5rem) !important;
+            }
+          }
+        </style>""", unsafe_allow_html=True)
+        with st.container(key="bf_atajos"):
+            for _col_a, (_acc_a, _etq_a) in zip(st.columns(4), _ACCIONES_FAC.items()):
+                _col_a.button(_etq_a, key=f"bf_ir_{_acc_a}", use_container_width=True,
+                              type="primary" if st.session_state.get("bf_accion") == _acc_a else "secondary",
+                              on_click=_abrir_accion, args=(_acc_a,))
         st.markdown("<h4 style='color: #000000;'>🔍 Buscar una Factura</h4>", unsafe_allow_html=True)
         st.caption("Por número, cédula o nombre. Al encontrarla, elige qué hacer con ella "
-                   "y te lleva a esa pestaña con la factura ya cargada.")
+                   "y se abre aquí debajo con la factura ya cargada.")
         _q_bf = _sanitizar_para_filtro_postgrest(
             st.text_input("N° de factura, cédula o nombre", key="bf_q",
                           placeholder="Ej: 5430, 1020304050 o PEREZ")).upper()
@@ -5052,6 +5146,28 @@ elif modulo == "🛍️ Óptica y Facturación":
                                     on_click=_ir_a_factura, args=(_acc, _num_bf))
             if len(_hall_bf) > 20:
                 st.caption("Hay más de 20: escribe algo más concreto.")
+
+        # Los cuatro paneles van aquí, en contenedores: el código de cada
+        # uno sigue más abajo (with tab_recaudo:, ...) y escribe en el suyo.
+        # Se dibujan los cuatro siempre y se esconden con CSS los que no
+        # tocan: si se dejaran de dibujar, Streamlit borraría lo escrito
+        # en sus campos.
+        _accion_bf = st.session_state.get("bf_accion")
+        if _accion_bf in _ACCIONES_FAC:
+            st.divider()
+            # Sin título propio: cada pantalla ya trae el suyo justo debajo.
+            _ca1, _ca2 = st.columns([4, 1])
+            _ca2.button("✕ Cerrar", key="bf_cerrar", use_container_width=True,
+                        on_click=_cerrar_accion)
+        st.markdown("<style>" + "".join(
+            f"[data-testid=\"stLayoutWrapper\"] > [data-testid=\"stVerticalBlock\"].st-key-bf_panel_{a}"
+            f"{{border:none !important; padding:0 !important; box-shadow:none !important;"
+            f"{'' if a == _accion_bf else 'display:none !important;'}}}"
+            for a in _ACCIONES_FAC) + "</style>", unsafe_allow_html=True)
+        tab_recaudo = st.container(key="bf_panel_cobrar")
+        tab_editar = st.container(key="bf_panel_editar")
+        tab_reimprimir = st.container(key="bf_panel_reimprimir")
+        tab_anular = st.container(key="bf_panel_anular")
 
     with tab_venta:
         # Confirmación de la última venta guardada: se muestra ARRIBA del
@@ -7238,34 +7354,41 @@ elif modulo == "💵 Caja":
     if lectura_fallida and st.session_state.get("base_confirmada_sesion") == hoy_str_caja:
         base_confirmada_hoy = True
 
+    # Pedir la base YA NO BLOQUEA el módulo. Antes, para mirar el cuadre de
+    # ayer o corregir un gasto, había que confirmar primero la base de hoy
+    # (y de paso fijarla, quizá sin haber contado la gaveta). Ahora se pide
+    # arriba, sin cerrar el paso; mientras no se confirme, el efectivo de
+    # HOY se calcula con la última base guardada y lo dice.
     if not base_confirmada_hoy:
-        st.warning("🔒 Antes de continuar, confirma la **Base Inicial en Gaveta** de hoy.")
-        st.caption("Se registra una sola vez al día. Queda guardada la hora y el "
-                   "usuario que la ingresó, y no vuelve a pedirse aunque entre otra persona.")
-        base_dia_nueva = st.number_input(
-            "Base Inicial en Gaveta ($)", min_value=0,
-            value=base_guardada, step=10000, key="base_caja_dia_input",
-        )
-        if st.button("✅ Confirmar y Continuar", type="primary", use_container_width=True):
-            momento = now_co()
-            try:
-                supabase.table("configuracion").upsert([
-                    {"clave": "base_caja_inicial",           "valor": str(int(base_dia_nueva))},
-                    {"clave": "base_caja_confirmada_fecha",  "valor": hoy_str_caja},
-                    {"clave": "base_caja_confirmada_hora",   "valor": momento.isoformat()},
-                    {"clave": "base_caja_confirmada_por",    "valor": st.session_state.get("user_info", {}).get("nombre", "Desconocido")},
-                ]).execute()
-                st.session_state.base_confirmada_sesion = hoy_str_caja
-                st.session_state.global_toast = (
-                    f"Base inicial registrada: ${format_currency_co(int(base_dia_nueva))} "
-                    f"a las {momento.strftime('%H:%M')}"
-                )
-                limpiar_cache_datos()
-                st.rerun()
-            except Exception:
-                st.error("No se pudo guardar la base inicial. Revisa la conexión "
-                         "e inténtalo de nuevo; el cuadre no se abre sin este registro.")
-        st.stop()
+        with st.container(border=True, key="caja_base_pendiente"):
+            st.warning("🔒 Falta confirmar la **Base Inicial en Gaveta** de hoy. Puedes "
+                       "consultar y registrar gastos mientras tanto; el efectivo de hoy se "
+                       "calcula con la última base guardada hasta que la confirmes.")
+            st.caption("Se registra una sola vez al día. Queda guardada la hora y el "
+                       "usuario que la ingresó, y no vuelve a pedirse aunque entre otra persona.")
+            base_dia_nueva = st.number_input(
+                "Base Inicial en Gaveta ($)", min_value=0,
+                value=base_guardada, step=10000, key="base_caja_dia_input",
+            )
+            if st.button("✅ Confirmar base de hoy", type="primary", use_container_width=True):
+                momento = now_co()
+                try:
+                    supabase.table("configuracion").upsert([
+                        {"clave": "base_caja_inicial",           "valor": str(int(base_dia_nueva))},
+                        {"clave": "base_caja_confirmada_fecha",  "valor": hoy_str_caja},
+                        {"clave": "base_caja_confirmada_hora",   "valor": momento.isoformat()},
+                        {"clave": "base_caja_confirmada_por",    "valor": st.session_state.get("user_info", {}).get("nombre", "Desconocido")},
+                    ]).execute()
+                    st.session_state.base_confirmada_sesion = hoy_str_caja
+                    st.session_state.global_toast = (
+                        f"Base inicial registrada: ${format_currency_co(int(base_dia_nueva))} "
+                        f"a las {momento.strftime('%H:%M')}"
+                    )
+                    limpiar_cache_datos()
+                    st.rerun()
+                except Exception:
+                    st.error("No se pudo guardar la base inicial. Revisa la conexión "
+                             "e inténtalo de nuevo.")
 
     # Ya confirmada: el valor queda BLOQUEADO hasta mañana. Se muestra como
     # dato de solo lectura -- antes era un number_input que reescribía la
@@ -7279,18 +7402,23 @@ elif modulo == "💵 Caja":
     with col_fc1:
         fecha_consulta = st.date_input("Selecciona la fecha a consultar:", now_co().date(), format="DD/MM/YYYY")
     with col_fc2:
-        st.markdown(
-            '<div style="font-size:0.875rem; font-weight:500; color:#000; margin-bottom:4px;">'
-            'Base Inicial en Gaveta ($)</div>'
-            '<div style="background-color:#f2f2f2; border:1.5px solid #b0b0b0; border-radius:6px;'
-            ' padding:8px 12px; font-size:0.9375rem; display:flex; align-items:center;'
-            ' justify-content:space-between; gap:8px;">'
-            f'<span style="font-weight:700;">${format_currency_co(base_caja_inicial)}</span>'
-            '<span style="font-size:0.78em; color:#555;">🔒 bloqueada</span>'
-            '</div>',
-            unsafe_allow_html=True
-        )
-        st.caption(f"Registrada hoy a las **{hora_base}** por **{quien_base}**.")
+        if not base_confirmada_hoy:
+            st.markdown('<div style="font-size:0.875rem; font-weight:500; color:#000; margin-bottom:4px;">'
+                        'Base Inicial en Gaveta ($)</div>', unsafe_allow_html=True)
+            st.caption(f"Sin confirmar hoy. Se usa la última: **${format_currency_co(base_caja_inicial)}**.")
+        else:
+            st.markdown(
+                '<div style="font-size:0.875rem; font-weight:500; color:#000; margin-bottom:4px;">'
+                'Base Inicial en Gaveta ($)</div>'
+                '<div style="background-color:#f2f2f2; border:1.5px solid #b0b0b0; border-radius:6px;'
+                ' padding:8px 12px; font-size:0.9375rem; display:flex; align-items:center;'
+                ' justify-content:space-between; gap:8px;">'
+                f'<span style="font-weight:700;">${format_currency_co(base_caja_inicial)}</span>'
+                '<span style="font-size:0.78em; color:#555;">🔒 bloqueada</span>'
+                '</div>',
+                unsafe_allow_html=True
+            )
+            st.caption(f"Registrada hoy a las **{hora_base}** por **{quien_base}**.")
 
     fecha_str = fecha_consulta.strftime("%Y-%m-%d")
     
@@ -7363,6 +7491,8 @@ elif modulo == "💵 Caja":
         st.markdown("### 💵 Resumen de Caja")
         col_m1, col_m2, col_m3 = st.columns(3)
         col_m1.metric("💵 Efectivo Físico (En Gaveta)", f"${format_currency_co(efectivo_caja)}")
+        if not base_confirmada_hoy and fecha_consulta == now_co().date():
+            col_m1.caption("⚠️ Con la última base guardada: confirma la de hoy arriba.")
         col_m2.metric("🏦 Total Bancos (Digital)", f"${format_currency_co(total_bancos)}")
         col_m3.metric("✅ Flujo Total Diario", f"${format_currency_co(efectivo_caja + total_bancos + gastos_efectivo - base_caja_inicial)}")
 
@@ -8880,7 +9010,17 @@ elif modulo == "🔬 Control de Trabajos":
     with tab_trabajos:
         col_b1, col_b2 = st.columns(2)
         search_fac_lab = col_b1.text_input("🔍 Buscar por N° Factura:").upper()
-        filtro_estado = col_b2.selectbox("Filtrar trabajos por estado:", ["Todos los Activos", "Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"])
+        # Arranca en «Por entregar»: lo que hay que mover hoy. Antes
+        # arrancaba en «Todos los Activos», que no filtraba nada -- 6.322
+        # trabajos en 422 páginas, de los que solo 22 estaban por entregar
+        # (el resto, entregados; 6.141 del cuaderno viejo).
+        filtro_estado = col_b2.selectbox(
+            "Filtrar trabajos por estado:",
+            [TRAB_POR_ENTREGAR, "Pendiente de enviar", "En Laboratorio",
+             "Recibido en Óptica", "Entregado", TRAB_TODOS],
+            help="«Por entregar» son los pendientes de enviar, los que están en el "
+                 "laboratorio y los que ya llegaron. Si buscas un número de "
+                 "factura, se busca en todos.")
 
         # Ahora que la entrega es una fecha de verdad, se puede ordenar y
         # filtrar por ella.
@@ -9007,7 +9147,7 @@ elif modulo == "🔬 Control de Trabajos":
             anotar_cambios("ventas_facturacion", trab["numero_factura"], trab,
                            {"estado_lab": nuevo})
 
-        _activos_lote = list(_trabajos_cacheados("Todos los Activos", ""))
+        _activos_lote = list(_trabajos_cacheados(TRAB_POR_ENTREGAR, ""))
         _lote = {
             "📥 Llegaron del laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_EN_LAB),
                                             TRAB_RECIBIDO, "recibidos en la óptica"),
@@ -11407,7 +11547,27 @@ elif modulo == "📈 Analítica y Estadísticas":
                          if str(g.get("categoria_gasto") or "") not in CATS_NO_OPERATIVAS)
     resultado_mes = total_mes - gasto_oper_mes
 
-    km1, km2, km3, km4 = st.columns(4)
+    # En el teléfono Streamlit apila las columnas: las cuatro cifras, una
+    # debajo de otra, llenaban la primera pantalla antes de llegar a nada
+    # útil. Aquí, en pantalla chica, van de dos en dos. El contenedor va
+    # sin el borde que la regla general le pone a todo contenedor.
+    st.markdown("""<style>
+      [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"].st-key-analitica_cifras {
+          border: none !important; padding: 0 !important; box-shadow: none !important;
+      }
+      @media (max-width: 640px) {
+        .st-key-analitica_cifras [data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap !important; gap: 0.75rem !important;
+        }
+        .st-key-analitica_cifras [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            flex: 1 1 calc(50% - 0.75rem) !important;
+            min-width: calc(50% - 0.75rem) !important;
+            width: calc(50% - 0.75rem) !important;
+        }
+      }
+    </style>""", unsafe_allow_html=True)
+    with st.container(key="analitica_cifras"):
+        km1, km2, km3, km4 = st.columns(4)
     km1.metric("💰 Facturado del mes", f"${format_currency_co(total_mes)}")
     km2.metric("💸 Gasto de operar",   f"${format_currency_co(gasto_oper_mes)}",
                help="Todo lo que costó tener la óptica abierta este mes. No "

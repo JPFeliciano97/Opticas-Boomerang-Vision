@@ -13,7 +13,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (abrir_accion_factura, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -110,7 +110,7 @@ async def main():
            f"movimientos: {[(m.get('codigo'), m.get('delta')) for m in movs(num)]}")
 
         # --- anular ---
-        await pg.get_by_role("tab", name=re.compile("Anular")).click()
+        await abrir_accion_factura(pg, "anular")
         await pg.wait_for_timeout(3000)
         # Por el nombre parcial: la etiqueta de verdad es "Ingrese el N°
         # de Factura a Anular:". Buscandola completa y mal escrita, la

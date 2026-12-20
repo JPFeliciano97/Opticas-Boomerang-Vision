@@ -92,6 +92,14 @@ async def main(url):
                    && e.getBoundingClientRect().height < 30; }).length""")
         ok("sin recuadros vacíos (rayas grises)", vacios == 0, str(vacios))
 
+        # El menú lateral: blancos los módulos cerrados, rojo el abierto.
+        menu = await pg.evaluate("""() => [...document.querySelectorAll(
+            '[data-testid="stSidebar"] .stButton > button')].map(b =>
+            [b.getAttribute('kind'), getComputedStyle(b).backgroundColor])""")
+        ok("menú: los módulos cerrados, en blanco",
+           all(c == "rgb(255, 255, 255)" for k, c in menu if k == "secondary"), str(menu))
+        ok("y el abierto, en rojo", any(k == "primary" and c != "rgb(255, 255, 255)" for k, c in menu), str(menu))
+
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
         ok("sin errores de javascript", not errores, str(errores[:2]))

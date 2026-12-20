@@ -43,7 +43,7 @@ async def main():
         err=[]; pg.on("pageerror", lambda x: err.append(str(x)))
         await pg.goto(URL, wait_until="networkidle"); await pg.wait_for_timeout(11000)
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click(); await pg.wait_for_timeout(6000)
-        c = pg.get_by_role("button", name=re.compile("Confirmar y Continuar"))
+        c = pg.get_by_role("button", name=re.compile("Confirmar base de hoy"))
         if await c.count(): await c.first.click(); await pg.wait_for_timeout(8000)
         await pg.get_by_role("tab", name=re.compile("Registrar Gasto")).click(); await pg.wait_for_timeout(5000)
 

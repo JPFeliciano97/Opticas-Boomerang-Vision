@@ -53,7 +53,7 @@ async def main():
         _base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await _base.count():
             await _base.first.fill("200000")
-            await pg.get_by_role("button", name=re.compile("Confirmar y Continuar")).first.click()
+            await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
             await pg.wait_for_timeout(7000)
         # El registro de gastos vive en una pestaña dentro del módulo.
         _tg = pg.get_by_role("tab", name=re.compile("Registrar Gasto"))
