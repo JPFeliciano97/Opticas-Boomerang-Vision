@@ -3819,6 +3819,13 @@ if "trigger_clear_venta_menor" in st.session_state and st.session_state.trigger_
     # El form se vacía solo con clear_on_submit; el selector vive fuera de
     # él, así que se quedaría con el producto de la venta anterior.
     st.session_state.venta_menor_prod_sel = None
+    # El form ya no se vacía solo (clear_on_submit): antes de guardar hay
+    # un paso de confirmación, y «Corregir» tiene que volver con lo escrito.
+    # Se vacía aquí, después de guardar de verdad.
+    st.session_state.desc_menor_input = ""
+    st.session_state.cantidad_menor_input = 1
+    st.session_state.valor_menor_input = 0
+    st.session_state.pop("venta_menor_pendiente", None)
     st.session_state.trigger_clear_venta_menor = False
 
 if "global_toast" in st.session_state:
@@ -5641,7 +5648,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                "inventario. La venta se registra igual, pero "
                                "el stock no bajará de cero.")
 
-        with st.form("form_venta_menor", clear_on_submit=True):
+        with st.form("form_venta_menor"):
             fm1, fm2, fm3 = st.columns([3, 1, 1])
             with fm1:
                 desc_menor = st.text_input("Descripción del artículo", placeholder="Ej: Cordón, Líquido limpiador", key="desc_menor_input").upper()
@@ -5662,10 +5669,54 @@ elif modulo == "🛍️ Óptica y Facturación":
                 step=0.5, format="%.2f", key="recargo_pct_menor_input"
             )
 
+        # Antes de guardar, un resumen para confirmar. La venta menor se
+        # corregía mucho y enseguida: 10 de 11 correcciones, en menos de 2
+        # horas. Dentro de un st.form nada reacciona hasta guardar, así que
+        # no había forma de ver «se guardará $X» antes. Ahora el botón del
+        # form solo prepara la venta; registrarla es el «Sí» del resumen.
         if guardar_menor:
             if not desc_menor or valor_unit_menor <= 0:
                 st.warning("⚠️ Ingresa una descripción y un valor válidos.")
+                st.session_state.pop("venta_menor_pendiente", None)
             else:
+                # El producto se guarda por su código, no por su posición
+                # en la lista: entre un clic y otro la lista puede cambiar.
+                st.session_state.venta_menor_pendiente = {
+                    "desc": desc_menor, "cantidad": int(cantidad_menor),
+                    "valor": int(valor_unit_menor),
+                    "codigo": (str(_inv_menor[_idx_pm].get("codigo") or "")
+                               if _idx_pm is not None else None),
+                }
+
+        _pend_m = st.session_state.get("venta_menor_pendiente")
+        if _pend_m:
+            _tot_pm = _pend_m["valor"] * _pend_m["cantidad"]
+            _rec_pm = int(round(_tot_pm * (recargo_pct_menor / 100.0)))
+            with st.container(border=True, key="confirmar_venta_menor"):
+                st.markdown("**¿Registro esta venta?**")
+                st.markdown(
+                    f"**{_pend_m['desc']}**"
+                    + (f" × {_pend_m['cantidad']}" if _pend_m["cantidad"] > 1 else "")
+                    + f" · **${format_currency_co(_tot_pm)}**"
+                    + (f" ({_pend_m['cantidad']} × ${format_currency_co(_pend_m['valor'])})"
+                       if _pend_m["cantidad"] > 1 else "")
+                    + f" · {metodo_menor}"
+                    + (f" · comisión ${format_currency_co(_rec_pm)}" if _rec_pm else ""))
+                if _pend_m.get("codigo"):
+                    st.caption(f"📦 Baja {_pend_m['cantidad']} del stock de {_pend_m['codigo']}.")
+                _cm1, _cm2 = st.columns(2)
+                _si_menor = _cm1.button("✅ Sí, registrar", type="primary",
+                                        use_container_width=True, key="venta_menor_si")
+                if _cm2.button("✏️ Corregir", use_container_width=True, key="venta_menor_corregir"):
+                    st.session_state.pop("venta_menor_pendiente", None)
+                    st.rerun()
+            if _si_menor:
+                desc_menor = _pend_m["desc"]
+                cantidad_menor = _pend_m["cantidad"]
+                valor_unit_menor = _pend_m["valor"]
+                _idx_pm = next((i for i, q in enumerate(_inv_menor)
+                                if _pend_m.get("codigo")
+                                and str(q.get("codigo") or "") == _pend_m["codigo"]), None)
                 total_menor = int(valor_unit_menor) * int(cantidad_menor)
                 recargo_valor_menor = int(round(total_menor * (recargo_pct_menor / 100.0)))
                 # Prefijo "MEN-" + timestamp con microsegundos: identificador
@@ -9337,17 +9388,70 @@ elif modulo == "🧾 Pagos a Laboratorios":
                     st.error(f"⚠️ Ya hay una factura `{_num_lab}` de {_lab_final} "
                              f"registrada. Búscala en Pendientes o en el Historial.")
                 else:
+                    # No se registra todavía: primero un resumen para
+                    # confirmar. Es lo que más se corrige de la app (11 %), y
+                    # 6 de cada 10 correcciones llegan en menos de media hora:
+                    # errores al teclearla desde el papel, que dentro de un
+                    # st.form no se ven hasta después de guardar.
+                    st.session_state.factura_lab_pendiente = {
+                        "laboratorio": _lab_final, "numero": _num_lab,
+                        "fecha": str(_fecha_f),
+                        "vence": str(_fecha_v) if _fecha_v else None,
+                        "total": _total_f, "obs": _obs_lab,
+                    }
+
+            _pend_fl = st.session_state.get("factura_lab_pendiente")
+            if _pend_fl:
+                def _ddmm(iso):
+                    try:
+                        return datetime.strptime(iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+                    except (TypeError, ValueError):
+                        return "—"
+                with st.container(border=True, key="confirmar_factura_lab"):
+                    st.markdown("**¿Registro esta factura?**")
+                    st.markdown(
+                        f"**{_pend_fl['laboratorio']}** · Factura N° "
+                        f"`{_pend_fl['numero'] or 'sin número'}` · "
+                        f"**${format_currency_co(_pend_fl['total'])}**  \n"
+                        f"Del {_ddmm(_pend_fl['fecha'])} · vence {_ddmm(_pend_fl['vence'])}"
+                        + (f" · {_pend_fl['obs']}" if _pend_fl.get("obs") else ""))
+                    if not _pend_fl["numero"]:
+                        st.caption("⚠️ Sin número de factura: después cuesta encontrarla "
+                                   "y no se puede comprobar si ya estaba registrada.")
+                    _cf1, _cf2 = st.columns(2)
+                    _si_fl = _cf1.button("✅ Sí, registrar", type="primary",
+                                         use_container_width=True, key="factura_lab_si")
+                    if _cf2.button("✏️ Corregir", use_container_width=True,
+                                   key="factura_lab_corregir"):
+                        st.session_state.pop("factura_lab_pendiente", None)
+                        st.rerun()
+                if _si_fl:
+                    # Se vuelve a mirar el duplicado: entre el primer clic y
+                    # este, otra persona pudo registrar la misma factura.
+                    _dup2 = [f for f in _activas
+                             if str(f.get("laboratorio") or "").strip().upper() == _pend_fl["laboratorio"]
+                             and str(f.get("numero_factura_lab") or "").strip().upper() == _pend_fl["numero"]
+                             and _pend_fl["numero"]]
+                    if _dup2:
+                        st.session_state.pop("factura_lab_pendiente", None)
+                        st.session_state.global_toast_icon = "⚠️"
+                        st.session_state.global_toast = (
+                            f"No se registró: ya hay una factura {_pend_fl['numero']} de "
+                            f"{_pend_fl['laboratorio']}. Búscala en Pendientes.")
+                        st.rerun()
+                    _lab_final, _total_f = _pend_fl["laboratorio"], _pend_fl["total"]
                     supabase.table("facturas_laboratorio").insert({
                         "laboratorio": _lab_final,
-                        "numero_factura_lab": _num_lab or None,
-                        "fecha_factura": str(_fecha_f),
-                        "fecha_vencimiento": str(_fecha_v) if _fecha_v else None,
+                        "numero_factura_lab": _pend_fl["numero"] or None,
+                        "fecha_factura": _pend_fl["fecha"],
+                        "fecha_vencimiento": _pend_fl["vence"],
                         "total": _total_f,
                         "estado": "ACTIVA",
-                        "observaciones": _obs_lab or None,
+                        "observaciones": _pend_fl["obs"] or None,
                         "creado_por": st.session_state.get(
                             "user_info", {}).get("nombre", "Desconocido"),
                     }).execute()
+                    st.session_state.pop("factura_lab_pendiente", None)
                     # Lo que se escribió una vez queda en el catálogo para
                     # poder ELEGIRLO después, aquí y en Control de Trabajos.
                     _era_nuevo = registrar_laboratorio(_lab_final)
