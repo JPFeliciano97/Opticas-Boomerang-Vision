@@ -1,9 +1,8 @@
 """
 Usuarios en la base (fase 30), de principio a fin.
 
-  · La primera vez, la tabla vacía se llena con los usuarios del código,
-    con sus mismas contraseñas (el hash) y quién entra a Consultorio.
-  · Configuración → Usuarios los enseña.
+  · Configuración → Usuarios enseña los de la base (en el código ya no
+    queda ninguno: el repositorio es público).
   · Crear uno guarda un hash bcrypt, nunca la contraseña.
   · Cambiarle el rol a otro se guarda y queda en el historial.
   · Quitarse el acceso a uno mismo no se deja.
@@ -52,17 +51,12 @@ async def main(url):
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await entrar(pg, url)
 
-        print("== la primera vez ==")
+        print("== los de la base ==")
         u = usuarios()
-        ok("la tabla se llena con los usuarios del código", len(u) == 6, str(sorted(u)))
-        yo = next((k for k, v in u.items() if v.get("consultorio")), None)
-        ok("con su hash, no la contraseña",
-           all(str(v.get("hash", "")).startswith("$2b$") for v in u.values()))
-        ok("y quién entra a Consultorio", sum(1 for v in u.values() if v.get("consultorio")) == 3)
-
+        yo = "1000000000"   # con el que entran las pruebas (arnes/servidor.py)
         await abrir_usuarios(pg)
-        ok("Configuración → Usuarios los enseña",
-           await pg.locator('[class*="st-key-usr_editar_"]').count() == 6)
+        ok("Configuración → Usuarios enseña los de la base",
+           await pg.locator('[class*="st-key-usr_editar_"]').count() == len(u) == 5, str(sorted(u)))
 
         print("\n== crear ==")
         await pg.get_by_text("➕ Nuevo usuario").click()

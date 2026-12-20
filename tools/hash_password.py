@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Genera el hash bcrypt de una contraseña, para pegarlo en USUARIOS_PERMITIDOS.
+"""Genera el hash bcrypt de una contraseña.
 
-Desde la fase 30 los usuarios y sus contraseñas se manejan en la app:
-⚙️ Configuración → Usuarios. Este script solo hace falta si la tabla
-usuarios_app no está, porque entonces se entra con la lista del código.
+Lo normal es NO necesitarlo: los usuarios y sus contraseñas se manejan en
+la app, en ⚙️ Configuración → Usuarios. Sirve para una emergencia -- por
+ejemplo, si nadie puede entrar --: el hash que imprime se pone a mano en
+la columna `hash` de la tabla usuarios_app, desde Supabase.
 
-El comentario de app.py mandaba a este script desde hace tiempo, pero el
-script no existía -- así que cambiar una contraseña obligaba a improvisar,
-que es justo como terminan las contraseñas escritas en texto plano.
+NUNCA lo pegues en app.py ni en ningún archivo del repositorio: es público.
 
     python3 tools/hash_password.py
 
@@ -36,7 +35,7 @@ def main():
     # así que aquí se aplica el mismo .strip(): si no, una contraseña con
     # un espacio al final generaría un hash que la app nunca validaría.
     hash_bcrypt = bcrypt.hashpw(clave.strip().encode(), bcrypt.gensalt(12)).decode()
-    print("\nPega esto en el campo \"hash\" del usuario, en USUARIOS_PERMITIDOS:\n")
+    print("\nPon esto en la columna hash del usuario, en la tabla usuarios_app:\n")
     print(f'    "hash": "{hash_bcrypt}",\n')
 
 

@@ -68,19 +68,6 @@ def problema_al_cambiar(objetivo, cambios, yo, usuarios):
     return None
 
 
-def filas_semilla(usuarios_codigo, consultorio):
-    """Los usuarios del código, como filas de usuarios_app."""
-    return [{
-        "usuario": normalizar_usuario(u),
-        "nombre": d.get("nombre") or u,
-        "rol": d.get("rol") or "asesor_limitado",
-        "hash": d["hash"],
-        "consultorio": u in consultorio,
-        "activo": True,
-        "creado_por": "migración desde el código",
-    } for u, d in usuarios_codigo.items()]
-
-
 def como_sesion(fila):
     """La fila de la base, en la forma que usa la sesión (user_info)."""
     return {"hash": fila["hash"], "nombre": fila.get("nombre") or fila["usuario"],
