@@ -3879,6 +3879,10 @@ user_id = st.session_state.user_info["id"]
 # del dueño (diciembre de 2026), Rosa.
 USUARIOS_CONSULTORIO = {"1022396649", "1024585129", "39667008"}
 clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and user_id in USUARIOS_CONSULTORIO) or user_rol == "doctor_limitado" else []
+# Las pestañas de Facturación a las que «Buscar Factura» lleva por código.
+TAB_NUEVA_VENTA, TAB_BUSCAR = "🛒 Nueva Venta", "🔍 Buscar Factura"
+TAB_RECAUDO, TAB_ANULAR = "💵 Recaudar Saldo", "🚫 Anular"
+TAB_EDITAR, TAB_REIMPRIMIR = "✏️ Editar Reciente", "🖨️ Reimprimir"
 comercial_mods = ["🛍️ Óptica y Facturación", "💵 Caja"] if user_rol in ["admin", "asesor_limitado"] else []
 # El orden sigue el trabajo: primero lo que está en el laboratorio, luego
 # lo que hay que pagarle por ello, y al final el inventario.
@@ -4863,9 +4867,91 @@ elif modulo == "🛍️ Óptica y Facturación":
     styled_header("Facturación y Ventas", "🛍️")
     # Sin pestaña de Historial: está en el panel flotante, que hace lo
     # mismo y se puede abrir con una venta a medio facturar.
-    tab_venta, tab_menor, tab_recaudo, tab_anular, tab_editar, tab_reimprimir = st.tabs(
-        ["🛒 Nueva Venta", "🧦 Venta Menor", "💵 Recaudar Saldo", "🚫 Anular", "✏️ Editar Reciente", "🖨️ Reimprimir"]
+    # «Buscar Factura» encuentra la factura una sola vez y, al elegir qué
+    # hacer con ella, lleva a la pestaña que toca con la factura ya
+    # cargada. Antes Cobrar, Anular, Editar y Reimprimir empezaban las
+    # cuatro buscándola cada una por su lado. Desde Streamlit 1.5x las
+    # pestañas con key y on_change se pueden cambiar desde el código
+    # (st.session_state.tabs_facturacion = etiqueta), cosa que antes no.
+    # Todas las pestañas se siguen dibujando siempre: si se saltara la
+    # que no está abierta, Streamlit borraría lo escrito en sus campos.
+    tab_venta, tab_buscar, tab_menor, tab_recaudo, tab_anular, tab_editar, tab_reimprimir = st.tabs(
+        [TAB_NUEVA_VENTA, TAB_BUSCAR, "🧦 Venta Menor", TAB_RECAUDO, TAB_ANULAR, TAB_EDITAR, TAB_REIMPRIMIR],
+        key="tabs_facturacion", on_change="rerun",
     )
+
+    def _ir_a_factura(accion, numero):
+        """on_click de las acciones de «Buscar Factura»: carga la factura
+        en la pestaña de destino y la abre. Va en callback porque los
+        campos de esas pestañas se dibujan después en esta misma pasada."""
+        ss = st.session_state
+        if accion == "cobrar":
+            ss.fac_search_input = numero
+            ss.tabs_facturacion = TAB_RECAUDO
+        elif accion == "anular":
+            ss.input_anular = numero
+            ss.tabs_facturacion = TAB_ANULAR
+        elif accion == "editar":
+            ss.categoria_editar_reciente = ("🧦 Ventas Menores" if numero.startswith("MEN-")
+                                            else "🧾 Facturas Normales")
+            ss.editar_factura_sel = numero
+            ss.tabs_facturacion = TAB_EDITAR
+        elif accion == "reimprimir":
+            ss.reimp_search = numero
+            ss.tabs_facturacion = TAB_REIMPRIMIR
+
+    with tab_buscar:
+        st.markdown("<h4 style='color: #000000;'>🔍 Buscar una Factura</h4>", unsafe_allow_html=True)
+        st.caption("Por número, cédula o nombre. Al encontrarla, elige qué hacer con ella "
+                   "y te lleva a esa pestaña con la factura ya cargada.")
+        _q_bf = _sanitizar_para_filtro_postgrest(
+            st.text_input("N° de factura, cédula o nombre", key="bf_q",
+                          placeholder="Ej: 5430, 1020304050 o PEREZ")).upper()
+        if _q_bf:
+            _conds_bf = filtro_busqueda_factura(_q_bf) + [
+                f"paciente_documento.eq.{_q_bf}", f"titular_doc.eq.{_q_bf}"]
+            if len(_q_bf) >= 3 and not _q_bf.isdigit():
+                _conds_bf.append(f"titular_nombre.ilike.*{_q_bf}*")
+            try:
+                _hall_bf = (supabase.table("ventas_facturacion").select("*")
+                            .or_(",".join(_conds_bf))
+                            .order("fecha_venta", desc=True).limit(21).execute().data or [])
+            except Exception as _e_bf:
+                _hall_bf = []
+                reportar_fallo("buscar la factura", _e_bf)
+            if not _hall_bf:
+                st.info("No hay ninguna factura con eso.")
+            for v in _hall_bf[:20]:
+                _num_bf = v["numero_factura"]
+                _anulada = str(v.get("estado") or "").upper() == "ANULADA"
+                _menor = str(_num_bf).startswith("MEN-")
+                _saldo_bf = int(float(v.get("saldo") or 0))
+                with st.container(border=True, key=f"bf_card_{_num_bf}"):
+                    _titulo = ("🧦 Venta menor" if _menor
+                               else f"**Fac N° {formatear_numero_factura_display(_num_bf)}**")
+                    st.markdown(
+                        f"{_titulo} · {v.get('titular_nombre') or v.get('descripcion') or ''} · "
+                        f"{hora_co(v.get('fecha_venta'), '%d/%m/%Y')} · "
+                        f"${format_currency_co(int(float(v.get('total') or 0)))}"
+                        + (" · **ANULADA**" if _anulada
+                           else (f" · saldo **${format_currency_co(_saldo_bf)}**" if _saldo_bf > 0
+                                 else " · pagada")))
+                    if _anulada:
+                        continue
+                    # Solo las acciones que se pueden hacer con ESTA factura.
+                    _acciones = []
+                    if _saldo_bf > 0:
+                        _acciones.append(("cobrar", "💵 Cobrar saldo"))
+                    if str(v.get("origen") or "ACTUAL").upper() == "ACTUAL":
+                        _acciones.append(("editar", "✏️ Editar"))
+                    if not _menor:
+                        _acciones.append(("reimprimir", "🖨️ Reimprimir"))
+                    _acciones.append(("anular", "🚫 Anular"))
+                    for _col, (_acc, _etq) in zip(st.columns(4), _acciones):
+                        _col.button(_etq, key=f"bf_{_acc}_{_num_bf}", use_container_width=True,
+                                    on_click=_ir_a_factura, args=(_acc, _num_bf))
+            if len(_hall_bf) > 20:
+                st.caption("Hay más de 20: escribe algo más concreto.")
 
     with tab_venta:
         # Confirmación de la última venta guardada: se muestra ARRIBA del
@@ -6371,12 +6457,17 @@ elif modulo == "🛍️ Óptica y Facturación":
                 # Formulario simplificado: una venta menor no tiene fórmula
                 # ni paciente vinculado, mostrar todo eso sería ruido inútil.
                 st.info(f"✏️ Editando venta menor: **{venta_e.get('descripcion','')}**")
+                if not _dinero_e:
+                    st.caption("🔒 Es anterior a las 10 últimas: el valor y la forma de pago "
+                               "no se cambian aquí, porque moverían cuadres ya cerrados.")
                 with st.form("form_editar_venta_menor"):
                     fm1, fm2 = st.columns(2)
                     em_desc = fm1.text_input("Descripción", value=(venta_e.get("descripcion") or "")).upper()
                     em_metodo = fm2.selectbox("Método de Pago", METODOS_PAGO_VENTA,
-                                               index=METODOS_PAGO_VENTA.index(venta_e.get("metodo_pago", "EFECTIVO")) if venta_e.get("metodo_pago") in METODOS_PAGO_VENTA else 0)
-                    em_total = st.number_input("Valor total ($)", min_value=0, step=1000, value=int(venta_e.get("total") or 0))
+                                               index=METODOS_PAGO_VENTA.index(venta_e.get("metodo_pago", "EFECTIVO")) if venta_e.get("metodo_pago") in METODOS_PAGO_VENTA else 0,
+                                               disabled=not _dinero_e)
+                    em_total = st.number_input("Valor total ($)", min_value=0, step=1000, value=int(venta_e.get("total") or 0),
+                                               disabled=not _dinero_e)
                     guardar_menor_edit = st.form_submit_button("💾 Guardar Cambios", type="primary", use_container_width=True)
 
                 if guardar_menor_edit:
@@ -6384,7 +6475,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                         "descripcion": em_desc, "metodo_pago": em_metodo,
                         "total": int(em_total), "subtotal": int(em_total),
                         "abono": int(em_total), "saldo": 0,
-                    }
+                    } if _dinero_e else {"descripcion": em_desc}
                     supabase.table("ventas_facturacion").update({
                         **_upd_menor, **sello_auditoria(),
                     }).eq("numero_factura", venta_e["numero_factura"]).execute()
