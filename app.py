@@ -4481,7 +4481,23 @@ if modulo == "👨‍⚕️ Consultorio":
     # El historial ya no es una pestaña: vive en el panel flotante,
     # que hace exactamente lo mismo (la misma función) pero sin
     # obligar a salir de la consulta a medio llenar.
-    tab_adm, tab_ref, tab_cierre, tab_editar_hist = st.tabs(["📋 1. Admisión Paciente", "👁️ 2. Refracción (Rx)", "📝 3. Diagnóstico y Cierre", "✏️ Editar Historia"])
+    # Los tres pasos de la consulta van seguidos, y desde Streamlit 1.5x
+    # se puede abrir una pestaña desde el código (key + on_change): un
+    # botón al final de cada paso lleva al siguiente, y al guardar la
+    # historia se vuelve a Admisión para el próximo paciente. Todas las
+    # pestañas se siguen dibujando siempre: lo escrito en cada paso no
+    # se pierde al pasar al otro.
+    TAB_ADM, TAB_REF = "📋 1. Admisión Paciente", "👁️ 2. Refracción (Rx)"
+    TAB_CIERRE = "📝 3. Diagnóstico y Cierre"
+    if st.session_state.pop("consultorio_a_admision", False):
+        st.session_state.tabs_consultorio = TAB_ADM
+
+    def _ir_al_paso(etiqueta):
+        st.session_state.tabs_consultorio = etiqueta
+
+    tab_adm, tab_ref, tab_cierre, tab_editar_hist = st.tabs(
+        [TAB_ADM, TAB_REF, TAB_CIERRE, "✏️ Editar Historia"],
+        key="tabs_consultorio", on_change="rerun")
     
     with tab_adm:
         col_doc_search, col_doc_btn = st.columns([3, 1])
@@ -4596,6 +4612,9 @@ if modulo == "👨‍⚕️ Consultorio":
         motivo = col_mot.text_input("Motivo de Consulta", key="mot_input")
         ultimo_control = col_ctrl.text_input("Último Control", key="ctrl_input")
 
+        st.button("Siguiente: 👁️ Refracción →", key="consultorio_ir_ref",
+                  use_container_width=True, on_click=_ir_al_paso, args=(TAB_REF,))
+
     with tab_ref:
         # Lo que hay en los campos puede ser la graduación de la vez
         # pasada, no una medida de hoy. Sin decirlo se puede guardar tal
@@ -4639,6 +4658,9 @@ if modulo == "👨‍⚕️ Consultorio":
                 adicion = st.number_input("Adición", min_value=0.00, step=0.25, format="%.2f", key="add_input")
             with col_add2:
                 st.write("")  # espacio vacío
+
+        st.button("Siguiente: 📝 Diagnóstico y Cierre →", key="consultorio_ir_cierre",
+                  use_container_width=True, on_click=_ir_al_paso, args=(TAB_CIERRE,))
 
     with tab_cierre:
         obs = st.text_area("Observaciones Clínicas", height=100, key="obs_input")
@@ -4816,6 +4838,10 @@ if modulo == "👨‍⚕️ Consultorio":
 
                 st.session_state.global_toast = f"Historia de {nom_up} guardada."
                 st.session_state.trigger_clear_doc = True
+                # Y de vuelta a Admisión para el siguiente paciente. Por
+                # señal y no asignando la pestaña aquí: ya está dibujada
+                # en esta pasada y Streamlit no deja tocar su valor.
+                st.session_state.consultorio_a_admision = True
                 limpiar_cache_datos()
                 st.rerun()
 
