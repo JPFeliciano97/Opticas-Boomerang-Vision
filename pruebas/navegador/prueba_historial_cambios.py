@@ -82,7 +82,7 @@ async def main(url):
         await entrar(pg, url)
 
         print("== corregir un gasto ==")
-        await pg.get_by_role("button", name=re.compile("Cuadre de Caja")).first.click()
+        await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
         await pg.wait_for_timeout(4000)
         base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await base.count():

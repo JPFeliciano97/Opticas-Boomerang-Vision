@@ -270,7 +270,7 @@ async def caso_gasto_del_abono(url):
            "no tenía gasto enlazado que ajustar" not in cuerpo,
            "ese era el mensaje que tapaba el fallo")
         ok("dice qué hacer para cuadrar la caja",
-           "Cuadre de Caja" in cuerpo)
+           "a mano en Caja" in cuerpo)
         ok("y el fallo queda en el panel de avisos",
            "no se pudieron guardar" in cuerpo or "no se pudo guardar" in cuerpo)
 

@@ -89,7 +89,7 @@ async def main(url):
         errores = []
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await entrar(pg, url)
-        await pg.get_by_role("button", name=re.compile("Cuadre de Caja")).first.click()
+        await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
         await pg.wait_for_timeout(5000)
         base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await base.count():

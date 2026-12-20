@@ -46,7 +46,7 @@ async def main():
             await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await pg.wait_for_timeout(8000)
 
         print("\n== la categoria existe al registrar un gasto ==")
-        await pg.get_by_role("button", name=re.compile("Cuadre de Caja")).first.click()
+        await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
         await pg.wait_for_timeout(7000)
         # Cuadre de Caja no enseña nada hasta confirmar la base en
         # gaveta del día: es una puerta del módulo, no un fallo.

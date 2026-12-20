@@ -44,7 +44,7 @@ async def main():
         pg.on("pageerror", lambda e: err.append(str(e)))
         await pg.goto(URL, wait_until="networkidle")
         await pg.wait_for_timeout(9000)
-        await pg.get_by_role("button", name=re.compile("Cuadre de Caja")).first.click()
+        await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
         await pg.wait_for_timeout(6000)
         # El módulo pide confirmar la base en gaveta antes de dejar ver nada.
         conf = pg.get_by_role("button", name=re.compile("Confirmar y Continuar"))

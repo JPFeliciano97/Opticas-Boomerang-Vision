@@ -3875,7 +3875,7 @@ user_id = st.session_state.user_info["id"]
 # del dueño (diciembre de 2026), Rosa.
 USUARIOS_CONSULTORIO = {"1022396649", "1024585129", "39667008"}
 clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and user_id in USUARIOS_CONSULTORIO) or user_rol == "doctor_limitado" else []
-comercial_mods = ["🛍️ Óptica y Facturación", "📊 Cuadre de Caja Físico"] if user_rol in ["admin", "asesor_limitado"] else []
+comercial_mods = ["🛍️ Óptica y Facturación", "💵 Caja"] if user_rol in ["admin", "asesor_limitado"] else []
 # El orden sigue el trabajo: primero lo que está en el laboratorio, luego
 # lo que hay que pagarle por ello, y al final el inventario.
 operaciones_mods = ["🔬 Control de Trabajos"] if user_rol in ["admin", "asesor_limitado"] else []
@@ -6248,7 +6248,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                         f"anotar en la caja la devolución de "
                                         f"${format_currency_co(devolver)} de la factura "
                                         f"{_num_vis}. La factura SÍ quedó anulada. Anota la "
-                                        f"devolución a mano en Cuadre de Caja → Registrar "
+                                        f"devolución a mano en Caja → Registrar "
                                         f"Gasto, con la categoría «{CATEGORIA_DEVOLUCION}»",
                                         _e_dev)
                             if _devueltos:
@@ -6911,8 +6911,8 @@ elif modulo == "🛍️ Óptica y Facturación":
 # ------------------------------------------
 # MÓDULO 3: CUADRE DE CAJA (DD/MM/YYYY)
 # ------------------------------------------
-elif modulo == "📊 Cuadre de Caja Físico":
-    styled_header("Cuadre de Caja Físico e Historial Diario", "📊")
+elif modulo == "💵 Caja":
+    styled_header("Caja: cuadre del día e historial", "💵")
 
     # ---------------------------------------------------------------
     # BASE INICIAL EN GAVETA — se registra UNA SOLA VEZ al día
@@ -9998,7 +9998,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                         f"abono (gasto {_gid}). El abono SÍ quedó "
                                         f"guardado y el gasto NO se pudo ajustar, "
                                         f"así que la caja no cuadra hasta que lo "
-                                        f"corrijas a mano en Cuadre de Caja", e)
+                                        f"corrijas a mano en Caja", e)
                                     return "fallo"
 
                             if st.button("💾 Guardar la corrección", type="primary",
@@ -10029,7 +10029,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                            "sin_gasto": " Ojo: no tenía gasto enlazado que ajustar.",
                                            "fallo": " ⚠️ PERO el gasto enlazado NO se pudo ajustar: "
                                                     "sigue con el importe viejo y la caja no cuadra. "
-                                                    "Corrígelo a mano en Cuadre de Caja."}[_con_gasto])
+                                                    "Corrígelo a mano en Caja."}[_con_gasto])
                                     limpiar_cache_datos()
                                     st.rerun()
 
@@ -10062,7 +10062,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                                "sin_gasto": " Ojo: no tenía gasto enlazado que anular.",
                                                "fallo": " ⚠️ PERO el gasto enlazado NO se pudo anular: "
                                                         "sigue contando en la caja. Anúlalo a mano en "
-                                                        "Cuadre de Caja."}[_con_gasto])
+                                                        "Caja."}[_con_gasto])
                                         limpiar_cache_datos()
                                         st.rerun()
                             elif _pg_anulado and _hay_estado_pago:
@@ -11780,7 +11780,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                     if not _sin_clas.empty:
                         st.caption(f"⚠️ {_money_md(_sin_clas.iloc[0]['Monto'])} de ese mes "
                                    f"están sin clasificar. Puedes corregirlos en "
-                                   f"Cuadre de Caja → Reclasificar Gastos Recientes.")
+                                   f"Caja → Corregir Gastos Recientes.")
 
 
 
