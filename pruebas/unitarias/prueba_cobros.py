@@ -14,7 +14,8 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.cobros import ajuste_de_venta, cobros_vigentes, recargo_de  # noqa: E402
+from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,  # noqa: E402
+                           cobros_vigentes, recargo_de)
 
 # Factura de 500.000: abonó 200.000 al comprar y después cobró 100.000.
 VENTA = {"numero_factura": "5423", "total": 500000, "abono": 300000,
@@ -58,5 +59,15 @@ print("\n== la comisión ==")
 CON = {"BOLD", "ADDI", "CODENSA"}
 ok("se recalcula con el valor nuevo", recargo_de(200000, "BOLD", 3.5, CON) == 7000)
 ok("en efectivo no hay comisión", recargo_de(200000, "EFECTIVO", 3.5, CON) == 0)
+
+print("\n== corregir el abono INICIAL de una factura ==")
+c, p = abono_desde_inicial(500000, 100000, 150000)
+ok("los cobros de después se suman tal cual", c == {"abono": 250000, "saldo": 250000}, str(c))
+c, p = abono_desde_inicial(500000, 400000, 150000)
+ok("no deja que inicial + cobros pase del total", c is None and "cobrado después" in p, str(p))
+c, p = abono_desde_inicial(500000, 500000, 0)
+ok("sin cobros, puede llegar justo al total", c == {"abono": 500000, "saldo": 0}, str(c))
+c, p = abono_desde_inicial(500000, -1000, 0)
+ok("ni negativo", c is None, str(p))
 
 terminar()

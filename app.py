@@ -89,7 +89,8 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            problema_devolucion)
 from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha, lo_que_falta,
                             problema_en_ficha)
-from nucleo.cobros import ajuste_de_venta, cobros_vigentes, recargo_de
+from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,
+                           cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.frecuentes import pagos_frecuentes
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
@@ -6268,10 +6269,10 @@ elif modulo == "🛍️ Óptica y Facturación":
 
     with tab_editar:
         st.markdown("<h4 style='color: #000000;'>✏️ Editar Factura Reciente</h4>", unsafe_allow_html=True)
-        st.caption("Se pueden editar las **últimas 10 facturas normales** y las **últimas 10 ventas "
-                   "menores** (no legado, no anuladas), por separado. Para facturas más antiguas, usa "
-                   "Anular y crea una nueva si hace falta corregir algo, para no alterar el historial "
-                   "financiero ya cerrado.")
+        st.caption("De las **últimas 10 facturas** y **últimas 10 ventas menores** se puede "
+                   "corregir todo. De una factura más antigua (búscala abajo) se corrige lo que no "
+                   "es dinero -- entrega, fórmula, descripción, datos del titular --; el total, el "
+                   "abono y la forma de pago quedan como están, para no mover cuadres ya cerrados.")
 
         # Categorías separadas: las ventas menores usan un identificador tipo
         # timestamp (p.ej. "MEN-20260805175510638939") que, como número, es
@@ -6298,7 +6299,12 @@ elif modulo == "🛍️ Óptica y Facturación":
         ultimas_10 = candidatas[:10]
 
         sel_key = st.session_state.get("editar_factura_sel")
-        venta_e = next((v for v in ultimas_10 if v["numero_factura"] == sel_key), None) if sel_key else None
+        # Se busca entre TODAS, no solo entre las 10 últimas: con unas 40
+        # ventas al mes, 10 facturas eran poco más de una semana, y pasado
+        # eso no se podía cambiar ni la fecha de entrega. El tope sigue,
+        # pero solo para el dinero (_dinero_e, más abajo).
+        venta_e = next((v for v in candidatas if v["numero_factura"] == sel_key), None) if sel_key else None
+        _dinero_e = bool(venta_e) and any(v["numero_factura"] == sel_key for v in ultimas_10)
 
         if not venta_e:
             if not ultimas_10:
@@ -6320,6 +6326,37 @@ elif modulo == "🛍️ Óptica y Facturación":
                         if vc2.button("✏️ Editar", key=f"sel_editar_{v['numero_factura']}", use_container_width=True):
                             st.session_state.editar_factura_sel = v["numero_factura"]
                             st.rerun()
+
+            if not es_categoria_menor:
+                st.markdown("##### ¿Es una más antigua?")
+                _q_ed = st.text_input(
+                    "Buscar por N° de factura, cédula o nombre",
+                    key="editar_buscar_antigua",
+                    placeholder="Ej: 5430, 1020304050 o PEREZ").strip().upper()
+                if _q_ed:
+                    _recientes_ed = {v["numero_factura"] for v in ultimas_10}
+                    _hall_ed = [
+                        v for v in candidatas
+                        if v["numero_factura"] not in _recientes_ed
+                        and (_q_ed == str(formatear_numero_factura_display(v["numero_factura"])).upper()
+                             or _q_ed in (str(v.get("titular_doc") or ""),
+                                          str(v.get("paciente_documento") or ""))
+                             or (len(_q_ed) >= 3 and _q_ed in str(v.get("titular_nombre") or "").upper()))]
+                    if not _hall_ed:
+                        st.caption("No hay ninguna factura más antigua con eso. (Las anuladas "
+                                   "y las del cuaderno viejo no se editan aquí.)")
+                    for v in _hall_ed[:10]:
+                        with st.container(border=True):
+                            vc1, vc2 = st.columns([4, 1])
+                            vc1.markdown(f"**Fac N° {formatear_numero_factura_display(v['numero_factura'])}** -- "
+                                         f"{v.get('titular_nombre','')} -- ${format_currency_co(v.get('total', 0))}"
+                                         f" · {hora_co(v.get('fecha_venta'), '%d/%m/%Y')}")
+                            if vc2.button("✏️ Editar", key=f"sel_editar_ant_{v['numero_factura']}",
+                                          use_container_width=True):
+                                st.session_state.editar_factura_sel = v["numero_factura"]
+                                st.rerun()
+                    if len(_hall_ed) > 10:
+                        st.caption(f"Y {len(_hall_ed) - 10} más: escribe algo más concreto.")
         else:
             if st.button("🔙 Ver la lista"):
                 st.session_state.editar_factura_sel = None
@@ -6356,19 +6393,50 @@ elif modulo == "🛍️ Óptica y Facturación":
 
             else:
                 st.info(f"✏️ Editando Factura N° **{formatear_numero_factura_display(venta_e['numero_factura'])}**")
+                if not _dinero_e:
+                    st.caption("🔒 Es anterior a las 10 últimas: el total, el abono y la forma "
+                               "de pago no se cambian aquí, porque moverían cuadres ya "
+                               "cerrados. Si el dinero está mal, anúlala y haz una nueva.")
+
+                # El abono guardado es el ACUMULADO: lo del día de la venta
+                # más cada cobro de saldo posterior. Se edita solo el
+                # inicial; los cobros se corrigen en Recaudar, donde mueven
+                # también su día en el cuadre.
+                _num_e = venta_e["numero_factura"]
+                try:
+                    _cobrado_e = (recaudos_por_factura([_num_e]) or {}).get(_num_e, 0)
+                except Exception as _e_rec:
+                    _cobrado_e = None
+                    reportar_fallo(f"leer los cobros de la factura {_num_e}", _e_rec, aviso=False)
+                _abono_ed = _dinero_e and _cobrado_e is not None
+                _inicial_e = max(0, int(venta_e.get("abono") or 0) - (_cobrado_e or 0))
 
                 with st.form("form_editar_factura"):
                     st.markdown("##### Datos generales")
                     fe1, fe2 = st.columns(2)
                     e_desc = fe1.text_input("Descripción", value=(venta_e.get("descripcion") or "")).upper()
                     e_metodo = fe2.selectbox("Método de Pago", METODOS_PAGO_VENTA,
-                                              index=METODOS_PAGO_VENTA.index(venta_e.get("metodo_pago", "EFECTIVO")) if venta_e.get("metodo_pago") in METODOS_PAGO_VENTA else 0)
+                                              index=METODOS_PAGO_VENTA.index(venta_e.get("metodo_pago", "EFECTIVO")) if venta_e.get("metodo_pago") in METODOS_PAGO_VENTA else 0,
+                                              disabled=not _dinero_e)
 
                     fe3, fe4, fe5 = st.columns(3)
-                    e_total = fe3.number_input("Total ($)", min_value=0, step=1000, value=int(venta_e.get("total") or 0))
-                    e_abono = fe4.number_input("Abono ($)", min_value=0, step=1000, value=int(venta_e.get("abono") or 0))
-                    e_saldo_calc = max(0, e_total - e_abono)
-                    fe5.metric("Saldo (calculado)", f"${format_currency_co(e_saldo_calc)}")
+                    e_total = fe3.number_input("Total ($)", min_value=0, step=1000, value=int(venta_e.get("total") or 0),
+                                               disabled=not _dinero_e)
+                    e_inicial = fe4.number_input("Abono inicial ($)", min_value=0, step=1000,
+                                                 value=_inicial_e, disabled=not _abono_ed,
+                                                 help="Lo que dejó el día de la venta. Los cobros "
+                                                      "de saldo de después van aparte.")
+                    # Dentro de un st.form esto no se actualiza mientras se
+                    # escribe: enseña el saldo guardado, y el nuevo sale en
+                    # el aviso al guardar.
+                    fe5.metric("Saldo", f"${format_currency_co(int(venta_e.get('saldo') or 0))}")
+                    if _cobrado_e:
+                        st.caption(f"Después de la venta se cobraron **${format_currency_co(_cobrado_e)}** "
+                                   f"más; se suman solos al abono. Si un cobro está mal, se corrige "
+                                   f"en Recaudar Saldo → Corregir cobros recientes.")
+                    elif _cobrado_e is None and _dinero_e:
+                        st.caption("⚠️ No se pudieron leer los cobros de esta factura, así que el "
+                                   "abono no se puede cambiar ahora.")
 
                     # El valor que ya tiene puede ser una fecha nueva, un
                     # PENDIENTE, o el texto libre de antes. Lo que no se
@@ -6503,9 +6571,27 @@ elif modulo == "🛍️ Óptica y Facturación":
                     else:
                         e_entrega = f"{_dia_e:%Y-%m-%d} {_hora_e:%H:%M}"
 
-                    if e_abono > e_total:
-                        st.error(f"⚠️ El abono (\\${format_currency_co(int(e_abono))}) no puede ser mayor que el "
-                                 f"total (\\${format_currency_co(int(e_total))}). Corrige los valores y guarda de nuevo.")
+                    # Lo que es dinero, solo si se puede tocar. De una
+                    # factura antigua no se escribe nada de esto, aunque el
+                    # formulario lo enseñe.
+                    _dinero_upd, _problema_dinero = {}, None
+                    if _dinero_e:
+                        _dinero_upd = {"metodo_pago": e_metodo,
+                                       "total": int(e_total), "subtotal": int(e_total)}
+                        if _abono_ed:
+                            _ab_cambios, _problema_dinero = abono_desde_inicial(
+                                e_total, e_inicial, _cobrado_e)
+                        else:
+                            # Sin poder leer los cobros, el abono se queda;
+                            # solo se recalcula el saldo contra el total.
+                            _ab_cambios, _problema_dinero = abono_desde_inicial(
+                                e_total, int(venta_e.get("abono") or 0), 0)
+                        if _ab_cambios:
+                            _dinero_upd.update(_ab_cambios)
+
+                    if _problema_dinero:
+                        st.error(f"⚠️ {_problema_dinero.replace('$', chr(92) + '$')} "
+                                 f"Corrige los valores y guarda de nuevo.")
                     elif e_pac_doc and not es_documento_numerico(e_pac_doc):
                         st.error(f"⚠️ El documento solo debe contener números. '{e_pac_doc}' no es válido.")
                     else:
@@ -6522,9 +6608,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                             _upd_fac = {
                                 **({"observaciones": e_obs_fac}
                                    if columna_existe("ventas_facturacion", "observaciones") else {}),
-                                "descripcion": e_desc, "metodo_pago": e_metodo,
-                                "total": int(e_total), "subtotal": int(e_total),
-                                "abono": int(e_abono), "saldo": int(e_saldo_calc),
+                                "descripcion": e_desc, **_dinero_upd,
                                 "fecha_entrega": e_entrega,
                                 "rx_final_od": build_rx_string(e_esf_od, e_cil_od, e_eje_od),
                                 "rx_final_oi": build_rx_string(e_esf_oi, e_cil_oi, e_eje_oi),
