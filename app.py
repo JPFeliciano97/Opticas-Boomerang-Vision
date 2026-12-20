@@ -11461,7 +11461,27 @@ elif modulo == "📈 Analítica y Estadísticas":
                          if str(g.get("categoria_gasto") or "") not in CATS_NO_OPERATIVAS)
     resultado_mes = total_mes - gasto_oper_mes
 
-    km1, km2, km3, km4 = st.columns(4)
+    # En el teléfono Streamlit apila las columnas: las cuatro cifras, una
+    # debajo de otra, llenaban la primera pantalla antes de llegar a nada
+    # útil. Aquí, en pantalla chica, van de dos en dos. El contenedor va
+    # sin el borde que la regla general le pone a todo contenedor.
+    st.markdown("""<style>
+      [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"].st-key-analitica_cifras {
+          border: none !important; padding: 0 !important; box-shadow: none !important;
+      }
+      @media (max-width: 640px) {
+        .st-key-analitica_cifras [data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap !important; gap: 0.75rem !important;
+        }
+        .st-key-analitica_cifras [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            flex: 1 1 calc(50% - 0.75rem) !important;
+            min-width: calc(50% - 0.75rem) !important;
+            width: calc(50% - 0.75rem) !important;
+        }
+      }
+    </style>""", unsafe_allow_html=True)
+    with st.container(key="analitica_cifras"):
+        km1, km2, km3, km4 = st.columns(4)
     km1.metric("💰 Facturado del mes", f"${format_currency_co(total_mes)}")
     km2.metric("💸 Gasto de operar",   f"${format_currency_co(gasto_oper_mes)}",
                help="Todo lo que costó tener la óptica abierta este mes. No "
