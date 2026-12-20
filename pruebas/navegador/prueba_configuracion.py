@@ -64,6 +64,19 @@ async def main(url):
         ok("Control de Trabajos sin «Gestionar Laboratorios»",
            not any("Gestionar" in x for x in await pestanas(pg)), str(await pestanas(pg)))
         ok("pero con sus trabajos", "Configuración de Laboratorios Externos" not in await pg.inner_text("body"))
+        # Sin pestañas, la pantalla no puede quedar metida en un recuadro:
+        # el CSS de la app le pone borde a todo st.container().
+        con_borde = await pg.evaluate("""() => {
+          const i = [...document.querySelectorAll('input')]
+            .find(x => (x.getAttribute('aria-label') || '').includes('Buscar por N'));
+          let e = i ? i.parentElement : null, n = 0;
+          while (e && e !== document.body) {
+            const s = getComputedStyle(e);
+            if (parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== 'none'
+                && !e.closest('[data-baseweb="input"]')) n++;
+            e = e.parentElement; }
+          return n; }""")
+        ok("y sin un recuadro alrededor de toda la pantalla", con_borde == 0, str(con_borde))
         await abrir(pg, "CRM")
         t = await pestanas(pg)
         ok("CRM sin «Plantillas»", not any("Plantillas" in x for x in t) and any("Control Anual" in x for x in t), str(t))

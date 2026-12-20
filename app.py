@@ -20,6 +20,7 @@ import bcrypt
 import hmac
 import hashlib
 import logging
+import contextlib
 import sys
 
 # Streamlit Cloud, al recibir un merge, vuelve a ejecutar app.py en el
@@ -8847,7 +8848,9 @@ elif modulo == "🔬 Control de Trabajos":
     
     # «Gestionar Laboratorios» se mudó a ⚙️ Configuración: es algo que se
     # toca poco, no trabajo del día. Con una sola pestaña, ya no hacen falta.
-    tab_trabajos = st.container()
+    # Y NO un st.container(): el CSS de la app le pone borde a todos los
+    # contenedores, y la pantalla entera quedaba metida en un recuadro.
+    tab_trabajos = contextlib.nullcontext()
     
     with tab_trabajos:
         col_b1, col_b2 = st.columns(2)
