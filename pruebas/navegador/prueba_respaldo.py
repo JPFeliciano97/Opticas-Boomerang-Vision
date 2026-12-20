@@ -43,7 +43,7 @@ async def main(url):
         await pg.wait_for_timeout(9000)
 
         await pg.get_by_role(
-            "button", name=re.compile("Analítica")).first.click()
+            "button", name=re.compile("Configuración")).first.click()
         await pg.wait_for_timeout(8000)
         await pg.get_by_role("tab", name=re.compile("Respaldo")).click()
         await pg.wait_for_timeout(3000)

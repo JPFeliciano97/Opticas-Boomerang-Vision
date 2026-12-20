@@ -64,3 +64,30 @@ def recargo_de(monto, metodo, pct, metodos_con_recargo):
     if metodo not in metodos_con_recargo or not pct:
         return 0
     return int(round(_entero(monto) * (float(pct) / 100.0)))
+
+
+def abono_desde_inicial(total, inicial, cobrado):
+    """
+    El abono y el saldo de una factura cuando se corrige su abono INICIAL.
+
+    La columna 'abono' es el acumulado: lo que se dejó el día de la venta
+    más cada cobro posterior. El editor de facturas enseñaba ese acumulado
+    con el rótulo «Abono», y quien lo «corregía» pensando en el abono
+    inicial descuadraba el día de la venta y borraba los cobros. Ahora se
+    edita solo el inicial; los cobros se suman aparte, tal cual están.
+
+    Devuelve (cambios, problema): cambios es {"abono", "saldo"}, o None
+    si no se puede, y problema dice por qué.
+    """
+    total, inicial, cobrado = _entero(total), _entero(inicial), _entero(cobrado)
+    if inicial < 0:
+        return None, "El abono inicial no puede ser negativo."
+    abono = inicial + cobrado
+    if abono > total:
+        if cobrado:
+            return None, (f"El abono inicial más lo cobrado después "
+                          f"(${cobrado:,.0f}) pasa del total de la factura "
+                          f"(${total:,.0f}).".replace(",", "."))
+        return None, (f"El abono no puede ser mayor que el total de la factura "
+                      f"(${total:,.0f}).".replace(",", "."))
+    return {"abono": abono, "saldo": total - abono}, None

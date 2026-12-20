@@ -20,6 +20,17 @@ import bcrypt
 import hmac
 import hashlib
 import logging
+import sys
+
+# Streamlit Cloud, al recibir un merge, vuelve a ejecutar app.py en el
+# mismo proceso; pero los módulos de nucleo/ ya importados se quedan en
+# memoria con su versión VIEJA. Si el app.py nuevo importa algo que solo
+# existe en la versión nueva, la app entera cae con un ImportError hasta
+# que alguien la reinicia a mano (pasó al hacer merge del PR #65). Se
+# sueltan antes de importarlos: son unos pocos archivos pequeños de
+# Python puro y volver a cargarlos cuesta milisegundos.
+for _mod_nucleo in [m for m in sys.modules if m == "nucleo" or m.startswith("nucleo.")]:
+    del sys.modules[_mod_nucleo]
 
 # Lo que app.py sabe hacer sin interfaz ni base de datos vive en
 # nucleo/. Se movio tal cual, sin cambiar una linea, y lo cubren las
@@ -76,9 +87,16 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            gastos_vigentes, metodo_de_devolucion,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
-from nucleo.fichas import cambios_de_ficha, problema_en_ficha
-from nucleo.cobros import ajuste_de_venta, cobros_vigentes, recargo_de
+from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha, lo_que_falta,
+                            problema_en_ficha)
+from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,
+                           cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
+from nucleo.frecuentes import pagos_frecuentes
+from nucleo.usuarios import (ROLES, como_sesion, filas_semilla, normalizar_usuario,
+                             problema_al_cambiar, problema_clave, problema_usuario_nuevo)
+from nucleo.crm import (MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co, resultado_control,
+                        ultimo_contacto, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_para_avanzar, siguiente_estado,
@@ -817,6 +835,55 @@ USUARIOS_PERMITIDOS = {
     "doctor":     {"hash": "$2b$12$v0DR0MvszR5DM2FCMotUqeHqCyc9bPqnZzs6v4.V06ibN9g2/oAvK", "nombre": "Doctor Invitado", "rol": "doctor_limitado", "id": "doctor"}
 }
 
+# Quién entra en Consultorio, que tiene las historias clínicas. Ser admin
+# no basta. Los dos doctores y, por decisión del dueño (diciembre de
+# 2026), Rosa. Desde la fase 30 esto vive en la tabla usuarios_app
+# (columna consultorio); esta lista solo se usa para llenarla la primera
+# vez y si la tabla no se puede leer.
+USUARIOS_CONSULTORIO = {"1022396649", "1024585129", "39667008"}
+
+
+# ── Usuarios en la base (fase 30) ────────────────────────────────────
+# Dar de alta a alguien o cambiarle la contraseña obligaba a cambiar este
+# archivo y volver a desplegar. Ahora viven en la tabla usuarios_app y se
+# manejan desde ⚙️ Configuración → Usuarios. USUARIOS_PERMITIDOS queda
+# como semilla: la primera vez que la tabla está vacía, se copian ahí con
+# sus mismas contraseñas. Si la tabla no existe o la base no contesta, se
+# entra con esta lista, para no dejar a nadie fuera.
+@st.cache_data(ttl=60, show_spinner=False)
+def _filas_usuarios():
+    """Las filas de usuarios_app; None si no hay tabla o no se pudo leer."""
+    try:
+        return supabase.table("usuarios_app").select("*").execute().data or []
+    except Exception:
+        return None
+
+
+def _usuarios_del_codigo():
+    return {u: {**d, "consultorio": u in USUARIOS_CONSULTORIO, "activo": True}
+            for u, d in USUARIOS_PERMITIDOS.items()}
+
+
+def usuarios_de_la_app(con_inactivos=False):
+    """{usuario: datos de sesión}. Sin los inactivos, salvo que se pidan."""
+    filas = _filas_usuarios()
+    if filas is None:
+        return _usuarios_del_codigo()
+    if not filas:
+        try:
+            supabase.table("usuarios_app").insert(
+                filas_semilla(USUARIOS_PERMITIDOS, USUARIOS_CONSULTORIO)).execute()
+        except Exception:
+            # Otra sesión pudo llenarla a la vez (clave repetida): se relee.
+            logging.getLogger("boomerang").exception("llenar usuarios_app")
+        _filas_usuarios.clear()
+        filas = _filas_usuarios()
+        if not filas:
+            return _usuarios_del_codigo()
+    todos = {f["usuario"]: como_sesion(f) for f in filas}
+    return todos if con_inactivos else {u: d for u, d in todos.items() if d["activo"]}
+
+
 def get_image_base64(path):
     if os.path.exists(path):
         with open(path, "rb") as img_file:
@@ -864,7 +931,8 @@ def _verificar_token(token):
         user_id, fecha, firma = crudo.split("||")
     except Exception:
         return None
-    if fecha != now_co().strftime("%Y-%m-%d") or user_id not in USUARIOS_PERMITIDOS:
+    _usuarios = usuarios_de_la_app()
+    if fecha != now_co().strftime("%Y-%m-%d") or user_id not in _usuarios:
         return None
     esperada = hmac.new(clave.encode(), f"{user_id}||{fecha}".encode(),
                         hashlib.sha256).hexdigest()
@@ -873,7 +941,7 @@ def _verificar_token(token):
     # a carácter.
     if not hmac.compare_digest(firma, esperada):
         return None
-    return USUARIOS_PERMITIDOS[user_id]
+    return _usuarios[user_id]
 
 
 if "user_info" not in st.session_state: st.session_state.user_info = None
@@ -886,6 +954,18 @@ if st.session_state.user_info is None and "auth_token" in st.query_params:
         # Token inválido, caducado o firmado con otra clave: se descarta
         # para que no quede pegado en la URL intentándolo en cada recarga.
         del st.query_params["auth_token"]
+
+# Cada pasada se mira que el usuario siga activo, y se toman de la base su
+# rol y si entra a Consultorio: quitarle el acceso o cambiarle el rol a
+# alguien vale desde su siguiente clic, no desde que vuelva a entrar.
+if st.session_state.user_info:
+    _yo_ahora = usuarios_de_la_app().get(st.session_state.user_info.get("id"))
+    if _yo_ahora is None:
+        st.session_state.user_info = None
+        if "auth_token" in st.query_params:
+            del st.query_params["auth_token"]
+    else:
+        st.session_state.user_info = _yo_ahora
 
 if not st.session_state.user_info:
     st.markdown("<br><br><br>", unsafe_allow_html=True)
@@ -905,8 +985,9 @@ if not st.session_state.user_info:
             
             if st.button("🔐 Iniciar Sesión", type="primary", use_container_width=True):
                 user_clean = user_input.strip().lower()
-                if user_clean in USUARIOS_PERMITIDOS and bcrypt.checkpw(pass_input.strip().encode(), USUARIOS_PERMITIDOS[user_clean]["hash"].encode()):
-                    st.session_state.user_info = USUARIOS_PERMITIDOS[user_clean]
+                _usuarios_login = usuarios_de_la_app()
+                if user_clean in _usuarios_login and bcrypt.checkpw(pass_input.strip().encode(), _usuarios_login[user_clean]["hash"].encode()):
+                    st.session_state.user_info = _usuarios_login[user_clean]
                     nuevo_token = _firmar_token(user_clean)
                     if nuevo_token:
                         st.query_params["auth_token"] = nuevo_token
@@ -2612,6 +2693,14 @@ def convert_df_to_excel(df, sheet_name="Reporte"):
 # La lista va aquí, en un solo sitio, y hay una prueba que comprueba
 # que toda tabla que la aplicación toca está en esta lista. Si algún
 # día se añade una tabla nueva y se olvida aquí, la prueba lo dice.
+# Las que se dejan FUERA del respaldo a propósito, con el porqué. El
+# respaldo es un Excel que se descarga y se guarda en cualquier parte: los
+# hashes de las contraseñas no tienen que viajar en él. Si se pierde la
+# tabla, la app vuelve a entrar con la lista del código.
+TABLAS_FUERA_DEL_RESPALDO = {
+    "usuarios_app": "tiene los hashes de las contraseñas",
+}
+
 TABLAS_RESPALDO = (
     # (tabla, hoja del Excel, grupo para el informe)
     ("pacientes",                 "Pacientes",               "Negocio"),
@@ -2619,6 +2708,7 @@ TABLAS_RESPALDO = (
     ("ventas_facturacion",        "VentasFacturacion",       "Negocio"),
     ("pagos_saldos",              "PagosSaldos",             "Negocio"),
     ("historial_cambios",         "HistorialCambios",        "Auditoría"),
+    ("contactos_crm",             "ContactosCRM",            "Negocio"),
     ("gastos_caja",               "GastosCaja",              "Negocio"),
     ("inventario",                "Inventario",              "Negocio"),
     ("movimientos_inventario",    "MovimientosInventario",   "Negocio"),
@@ -3818,6 +3908,13 @@ if "trigger_clear_venta_menor" in st.session_state and st.session_state.trigger_
     # El form se vacía solo con clear_on_submit; el selector vive fuera de
     # él, así que se quedaría con el producto de la venta anterior.
     st.session_state.venta_menor_prod_sel = None
+    # El form ya no se vacía solo (clear_on_submit): antes de guardar hay
+    # un paso de confirmación, y «Corregir» tiene que volver con lo escrito.
+    # Se vacía aquí, después de guardar de verdad.
+    st.session_state.desc_menor_input = ""
+    st.session_state.cantidad_menor_input = 1
+    st.session_state.valor_menor_input = 0
+    st.session_state.pop("venta_menor_pendiente", None)
     st.session_state.trigger_clear_venta_menor = False
 
 if "global_toast" in st.session_state:
@@ -3850,12 +3947,17 @@ if st.session_state.get("fallos_recientes"):
 user_rol = st.session_state.user_info["rol"]
 user_id = st.session_state.user_info["id"]
 
-# Quién entra en Consultorio, que tiene las historias clínicas. Ser admin
-# no basta: hay que estar en esta lista. Los dos doctores y, por decisión
-# del dueño (diciembre de 2026), Rosa.
-USUARIOS_CONSULTORIO = {"1022396649", "1024585129", "39667008"}
-clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and user_id in USUARIOS_CONSULTORIO) or user_rol == "doctor_limitado" else []
-comercial_mods = ["🛍️ Óptica y Facturación", "📊 Cuadre de Caja Físico"] if user_rol in ["admin", "asesor_limitado"] else []
+# Quién entra en Consultorio: ser admin no basta, la ficha del usuario
+# tiene que decirlo (⚙️ Configuración → Usuarios). Sin tabla de usuarios,
+# manda la lista USUARIOS_CONSULTORIO de arriba.
+_entra_consultorio = st.session_state.user_info.get(
+    "consultorio", user_id in USUARIOS_CONSULTORIO)
+clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and _entra_consultorio) or user_rol == "doctor_limitado" else []
+# Las pestañas de Facturación a las que «Buscar Factura» lleva por código.
+TAB_NUEVA_VENTA, TAB_BUSCAR = "🛒 Nueva Venta", "🔍 Buscar Factura"
+TAB_RECAUDO, TAB_ANULAR = "💵 Recaudar Saldo", "🚫 Anular"
+TAB_EDITAR, TAB_REIMPRIMIR = "✏️ Editar Reciente", "🖨️ Reimprimir"
+comercial_mods = ["🛍️ Óptica y Facturación", "💵 Caja"] if user_rol in ["admin", "asesor_limitado"] else []
 # El orden sigue el trabajo: primero lo que está en el laboratorio, luego
 # lo que hay que pagarle por ello, y al final el inventario.
 operaciones_mods = ["🔬 Control de Trabajos"] if user_rol in ["admin", "asesor_limitado"] else []
@@ -3865,7 +3967,9 @@ if user_rol == "admin":
     operaciones_mods.append("🧾 Pagos a Laboratorios")
 if user_rol in ["admin", "asesor_limitado"]:
     operaciones_mods.append("📦 Inventario")
-admin_mods = ["📈 Analítica y Estadísticas", "📅 CRM y Fidelización"] if user_rol == "admin" else []
+# ⚙️ Configuración junta lo que se toca poco y estaba repartido en
+# tres módulos: laboratorios, plantillas de WhatsApp y el respaldo.
+admin_mods = ["📈 Analítica y Estadísticas", "📅 CRM y Fidelización", "⚙️ Configuración"] if user_rol == "admin" else []
 
 all_mods = clinica_mods + comercial_mods + operaciones_mods + admin_mods
 if "current_module" not in st.session_state or st.session_state.current_module not in all_mods:
@@ -4837,9 +4941,91 @@ elif modulo == "🛍️ Óptica y Facturación":
     styled_header("Facturación y Ventas", "🛍️")
     # Sin pestaña de Historial: está en el panel flotante, que hace lo
     # mismo y se puede abrir con una venta a medio facturar.
-    tab_venta, tab_menor, tab_recaudo, tab_anular, tab_editar, tab_reimprimir = st.tabs(
-        ["🛒 Nueva Venta", "🧦 Venta Menor", "💵 Recaudar Saldo", "🚫 Anular", "✏️ Editar Reciente", "🖨️ Reimprimir"]
+    # «Buscar Factura» encuentra la factura una sola vez y, al elegir qué
+    # hacer con ella, lleva a la pestaña que toca con la factura ya
+    # cargada. Antes Cobrar, Anular, Editar y Reimprimir empezaban las
+    # cuatro buscándola cada una por su lado. Desde Streamlit 1.5x las
+    # pestañas con key y on_change se pueden cambiar desde el código
+    # (st.session_state.tabs_facturacion = etiqueta), cosa que antes no.
+    # Todas las pestañas se siguen dibujando siempre: si se saltara la
+    # que no está abierta, Streamlit borraría lo escrito en sus campos.
+    tab_venta, tab_buscar, tab_menor, tab_recaudo, tab_anular, tab_editar, tab_reimprimir = st.tabs(
+        [TAB_NUEVA_VENTA, TAB_BUSCAR, "🧦 Venta Menor", TAB_RECAUDO, TAB_ANULAR, TAB_EDITAR, TAB_REIMPRIMIR],
+        key="tabs_facturacion", on_change="rerun",
     )
+
+    def _ir_a_factura(accion, numero):
+        """on_click de las acciones de «Buscar Factura»: carga la factura
+        en la pestaña de destino y la abre. Va en callback porque los
+        campos de esas pestañas se dibujan después en esta misma pasada."""
+        ss = st.session_state
+        if accion == "cobrar":
+            ss.fac_search_input = numero
+            ss.tabs_facturacion = TAB_RECAUDO
+        elif accion == "anular":
+            ss.input_anular = numero
+            ss.tabs_facturacion = TAB_ANULAR
+        elif accion == "editar":
+            ss.categoria_editar_reciente = ("🧦 Ventas Menores" if numero.startswith("MEN-")
+                                            else "🧾 Facturas Normales")
+            ss.editar_factura_sel = numero
+            ss.tabs_facturacion = TAB_EDITAR
+        elif accion == "reimprimir":
+            ss.reimp_search = numero
+            ss.tabs_facturacion = TAB_REIMPRIMIR
+
+    with tab_buscar:
+        st.markdown("<h4 style='color: #000000;'>🔍 Buscar una Factura</h4>", unsafe_allow_html=True)
+        st.caption("Por número, cédula o nombre. Al encontrarla, elige qué hacer con ella "
+                   "y te lleva a esa pestaña con la factura ya cargada.")
+        _q_bf = _sanitizar_para_filtro_postgrest(
+            st.text_input("N° de factura, cédula o nombre", key="bf_q",
+                          placeholder="Ej: 5430, 1020304050 o PEREZ")).upper()
+        if _q_bf:
+            _conds_bf = filtro_busqueda_factura(_q_bf) + [
+                f"paciente_documento.eq.{_q_bf}", f"titular_doc.eq.{_q_bf}"]
+            if len(_q_bf) >= 3 and not _q_bf.isdigit():
+                _conds_bf.append(f"titular_nombre.ilike.*{_q_bf}*")
+            try:
+                _hall_bf = (supabase.table("ventas_facturacion").select("*")
+                            .or_(",".join(_conds_bf))
+                            .order("fecha_venta", desc=True).limit(21).execute().data or [])
+            except Exception as _e_bf:
+                _hall_bf = []
+                reportar_fallo("buscar la factura", _e_bf)
+            if not _hall_bf:
+                st.info("No hay ninguna factura con eso.")
+            for v in _hall_bf[:20]:
+                _num_bf = v["numero_factura"]
+                _anulada = str(v.get("estado") or "").upper() == "ANULADA"
+                _menor = str(_num_bf).startswith("MEN-")
+                _saldo_bf = int(float(v.get("saldo") or 0))
+                with st.container(border=True, key=f"bf_card_{_num_bf}"):
+                    _titulo = ("🧦 Venta menor" if _menor
+                               else f"**Fac N° {formatear_numero_factura_display(_num_bf)}**")
+                    st.markdown(
+                        f"{_titulo} · {v.get('titular_nombre') or v.get('descripcion') or ''} · "
+                        f"{hora_co(v.get('fecha_venta'), '%d/%m/%Y')} · "
+                        f"${format_currency_co(int(float(v.get('total') or 0)))}"
+                        + (" · **ANULADA**" if _anulada
+                           else (f" · saldo **${format_currency_co(_saldo_bf)}**" if _saldo_bf > 0
+                                 else " · pagada")))
+                    if _anulada:
+                        continue
+                    # Solo las acciones que se pueden hacer con ESTA factura.
+                    _acciones = []
+                    if _saldo_bf > 0:
+                        _acciones.append(("cobrar", "💵 Cobrar saldo"))
+                    if str(v.get("origen") or "ACTUAL").upper() == "ACTUAL":
+                        _acciones.append(("editar", "✏️ Editar"))
+                    if not _menor:
+                        _acciones.append(("reimprimir", "🖨️ Reimprimir"))
+                    _acciones.append(("anular", "🚫 Anular"))
+                    for _col, (_acc, _etq) in zip(st.columns(4), _acciones):
+                        _col.button(_etq, key=f"bf_{_acc}_{_num_bf}", use_container_width=True,
+                                    on_click=_ir_a_factura, args=(_acc, _num_bf))
+            if len(_hall_bf) > 20:
+                st.caption("Hay más de 20: escribe algo más concreto.")
 
     with tab_venta:
         # Confirmación de la última venta guardada: se muestra ARRIBA del
@@ -4938,6 +5124,69 @@ elif modulo == "🛍️ Óptica y Facturación":
                 paciente = res_paciente.data[0]
                 
                 st.success(f"✅ Paciente Encontrado: **{paciente['nombre_completo']}** | Cédula: `{paciente['documento']}` | Tel: `{paciente.get('celular', 'N/A')}`")
+
+                # Completar la ficha mientras el paciente está delante. De
+                # 2.909 fichas, 208 no tienen celular y casi ninguna tiene
+                # fecha de nacimiento -- que es de donde sale la lista de
+                # cumpleaños del CRM. Después, nadie vuelve a buscarlas; al
+                # facturar, basta con preguntar.
+                _falta_f = lo_que_falta(paciente)
+                _doc_cf = paciente["documento"]
+                if _falta_f and _doc_cf not in st.session_state.get("ficha_ahora_no", set()):
+                    _nombres_f = dict(CAMPOS_PARA_COMPLETAR)
+                    with st.container(border=True, key="completar_ficha_venta"):
+                        st.markdown(
+                            "📋 **A esta ficha le falta "
+                            + " y ".join(_nombres_f[c] for c in _falta_f)
+                            + ".** Pregúntaselo ahora que está aquí: sirve para "
+                              "avisarle de su control anual y de su cumpleaños.")
+                        _prop_cf = {}
+                        _cols_cf = st.columns(len(_falta_f))
+                        for _col, _campo in zip(_cols_cf, _falta_f):
+                            if _campo == "celular":
+                                _prop_cf["celular"] = _col.text_input(
+                                    "Celular", key=f"cf_cel_{_doc_cf}",
+                                    placeholder="10 dígitos")
+                            else:
+                                _prop_cf["fecha_nacimiento"] = _col.date_input(
+                                    "Fecha de nacimiento", value=None,
+                                    key=f"cf_nac_{_doc_cf}",
+                                    min_value=datetime(1900, 1, 1).date(),
+                                    max_value=now_co().date(), format="DD/MM/YYYY")
+                        _cambios_cf = cambios_de_ficha(
+                            paciente, {c: v for c, v in _prop_cf.items() if v})
+                        _cb1, _cb2 = st.columns(2)
+                        if _cb1.button("💾 Guardar en la ficha", type="primary",
+                                       use_container_width=True,
+                                       key=f"cf_guardar_{_doc_cf}",
+                                       disabled=not _cambios_cf):
+                            _problema_cf = problema_en_ficha(
+                                {**paciente, **_prop_cf}, now_co().date())
+                            if _problema_cf:
+                                st.error(f"⚠️ {_problema_cf}")
+                            else:
+                                try:
+                                    supabase.table("pacientes").update(
+                                        {**_cambios_cf, **sello_auditoria()}
+                                    ).eq("documento", _doc_cf).execute()
+                                    anotar_cambios("pacientes", _doc_cf, paciente, _cambios_cf)
+                                except Exception as _e_cf:
+                                    reportar_fallo(
+                                        f"completar la ficha del paciente {_doc_cf}. "
+                                        f"La ficha sigue como estaba", _e_cf)
+                                else:
+                                    limpiar_cache_datos()
+                                    st.session_state.global_toast = (
+                                        "Ficha completada: " + " y ".join(
+                                            _nombres_f[c] for c in _cambios_cf) + ".")
+                                    st.rerun()
+                        # Si no lo sabe o no quiere darlo, no se insiste
+                        # mientras dure la sesión: el aviso es para ayudar,
+                        # no para frenar la venta.
+                        if _cb2.button("Ahora no", use_container_width=True,
+                                       key=f"cf_ahora_no_{_doc_cf}"):
+                            st.session_state.setdefault("ficha_ahora_no", set()).add(_doc_cf)
+                            st.rerun()
                 
                 res_historias = supabase.table("historias_clinicas").select("*").eq("paciente_documento", search_doc).order("id_consulta", desc=True).execute()
                 historias_data = res_historias.data or []
@@ -5640,7 +5889,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                "inventario. La venta se registra igual, pero "
                                "el stock no bajará de cero.")
 
-        with st.form("form_venta_menor", clear_on_submit=True):
+        with st.form("form_venta_menor"):
             fm1, fm2, fm3 = st.columns([3, 1, 1])
             with fm1:
                 desc_menor = st.text_input("Descripción del artículo", placeholder="Ej: Cordón, Líquido limpiador", key="desc_menor_input").upper()
@@ -5661,10 +5910,54 @@ elif modulo == "🛍️ Óptica y Facturación":
                 step=0.5, format="%.2f", key="recargo_pct_menor_input"
             )
 
+        # Antes de guardar, un resumen para confirmar. La venta menor se
+        # corregía mucho y enseguida: 10 de 11 correcciones, en menos de 2
+        # horas. Dentro de un st.form nada reacciona hasta guardar, así que
+        # no había forma de ver «se guardará $X» antes. Ahora el botón del
+        # form solo prepara la venta; registrarla es el «Sí» del resumen.
         if guardar_menor:
             if not desc_menor or valor_unit_menor <= 0:
                 st.warning("⚠️ Ingresa una descripción y un valor válidos.")
+                st.session_state.pop("venta_menor_pendiente", None)
             else:
+                # El producto se guarda por su código, no por su posición
+                # en la lista: entre un clic y otro la lista puede cambiar.
+                st.session_state.venta_menor_pendiente = {
+                    "desc": desc_menor, "cantidad": int(cantidad_menor),
+                    "valor": int(valor_unit_menor),
+                    "codigo": (str(_inv_menor[_idx_pm].get("codigo") or "")
+                               if _idx_pm is not None else None),
+                }
+
+        _pend_m = st.session_state.get("venta_menor_pendiente")
+        if _pend_m:
+            _tot_pm = _pend_m["valor"] * _pend_m["cantidad"]
+            _rec_pm = int(round(_tot_pm * (recargo_pct_menor / 100.0)))
+            with st.container(border=True, key="confirmar_venta_menor"):
+                st.markdown("**¿Registro esta venta?**")
+                st.markdown(
+                    f"**{_pend_m['desc']}**"
+                    + (f" × {_pend_m['cantidad']}" if _pend_m["cantidad"] > 1 else "")
+                    + f" · **${format_currency_co(_tot_pm)}**"
+                    + (f" ({_pend_m['cantidad']} × ${format_currency_co(_pend_m['valor'])})"
+                       if _pend_m["cantidad"] > 1 else "")
+                    + f" · {metodo_menor}"
+                    + (f" · comisión ${format_currency_co(_rec_pm)}" if _rec_pm else ""))
+                if _pend_m.get("codigo"):
+                    st.caption(f"📦 Baja {_pend_m['cantidad']} del stock de {_pend_m['codigo']}.")
+                _cm1, _cm2 = st.columns(2)
+                _si_menor = _cm1.button("✅ Sí, registrar", type="primary",
+                                        use_container_width=True, key="venta_menor_si")
+                if _cm2.button("✏️ Corregir", use_container_width=True, key="venta_menor_corregir"):
+                    st.session_state.pop("venta_menor_pendiente", None)
+                    st.rerun()
+            if _si_menor:
+                desc_menor = _pend_m["desc"]
+                cantidad_menor = _pend_m["cantidad"]
+                valor_unit_menor = _pend_m["valor"]
+                _idx_pm = next((i for i, q in enumerate(_inv_menor)
+                                if _pend_m.get("codigo")
+                                and str(q.get("codigo") or "") == _pend_m["codigo"]), None)
                 total_menor = int(valor_unit_menor) * int(cantidad_menor)
                 recargo_valor_menor = int(round(total_menor * (recargo_pct_menor / 100.0)))
                 # Prefijo "MEN-" + timestamp con microsegundos: identificador
@@ -6121,7 +6414,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                         f"anotar en la caja la devolución de "
                                         f"${format_currency_co(devolver)} de la factura "
                                         f"{_num_vis}. La factura SÍ quedó anulada. Anota la "
-                                        f"devolución a mano en Cuadre de Caja → Registrar "
+                                        f"devolución a mano en Caja → Registrar "
                                         f"Gasto, con la categoría «{CATEGORIA_DEVOLUCION}»",
                                         _e_dev)
                             if _devueltos:
@@ -6141,10 +6434,10 @@ elif modulo == "🛍️ Óptica y Facturación":
 
     with tab_editar:
         st.markdown("<h4 style='color: #000000;'>✏️ Editar Factura Reciente</h4>", unsafe_allow_html=True)
-        st.caption("Se pueden editar las **últimas 10 facturas normales** y las **últimas 10 ventas "
-                   "menores** (no legado, no anuladas), por separado. Para facturas más antiguas, usa "
-                   "Anular y crea una nueva si hace falta corregir algo, para no alterar el historial "
-                   "financiero ya cerrado.")
+        st.caption("De las **últimas 10 facturas** y **últimas 10 ventas menores** se puede "
+                   "corregir todo. De una factura más antigua (búscala abajo) se corrige lo que no "
+                   "es dinero -- entrega, fórmula, descripción, datos del titular --; el total, el "
+                   "abono y la forma de pago quedan como están, para no mover cuadres ya cerrados.")
 
         # Categorías separadas: las ventas menores usan un identificador tipo
         # timestamp (p.ej. "MEN-20260805175510638939") que, como número, es
@@ -6171,7 +6464,12 @@ elif modulo == "🛍️ Óptica y Facturación":
         ultimas_10 = candidatas[:10]
 
         sel_key = st.session_state.get("editar_factura_sel")
-        venta_e = next((v for v in ultimas_10 if v["numero_factura"] == sel_key), None) if sel_key else None
+        # Se busca entre TODAS, no solo entre las 10 últimas: con unas 40
+        # ventas al mes, 10 facturas eran poco más de una semana, y pasado
+        # eso no se podía cambiar ni la fecha de entrega. El tope sigue,
+        # pero solo para el dinero (_dinero_e, más abajo).
+        venta_e = next((v for v in candidatas if v["numero_factura"] == sel_key), None) if sel_key else None
+        _dinero_e = bool(venta_e) and any(v["numero_factura"] == sel_key for v in ultimas_10)
 
         if not venta_e:
             if not ultimas_10:
@@ -6193,6 +6491,37 @@ elif modulo == "🛍️ Óptica y Facturación":
                         if vc2.button("✏️ Editar", key=f"sel_editar_{v['numero_factura']}", use_container_width=True):
                             st.session_state.editar_factura_sel = v["numero_factura"]
                             st.rerun()
+
+            if not es_categoria_menor:
+                st.markdown("##### ¿Es una más antigua?")
+                _q_ed = st.text_input(
+                    "Buscar por N° de factura, cédula o nombre",
+                    key="editar_buscar_antigua",
+                    placeholder="Ej: 5430, 1020304050 o PEREZ").strip().upper()
+                if _q_ed:
+                    _recientes_ed = {v["numero_factura"] for v in ultimas_10}
+                    _hall_ed = [
+                        v for v in candidatas
+                        if v["numero_factura"] not in _recientes_ed
+                        and (_q_ed == str(formatear_numero_factura_display(v["numero_factura"])).upper()
+                             or _q_ed in (str(v.get("titular_doc") or ""),
+                                          str(v.get("paciente_documento") or ""))
+                             or (len(_q_ed) >= 3 and _q_ed in str(v.get("titular_nombre") or "").upper()))]
+                    if not _hall_ed:
+                        st.caption("No hay ninguna factura más antigua con eso. (Las anuladas "
+                                   "y las del cuaderno viejo no se editan aquí.)")
+                    for v in _hall_ed[:10]:
+                        with st.container(border=True):
+                            vc1, vc2 = st.columns([4, 1])
+                            vc1.markdown(f"**Fac N° {formatear_numero_factura_display(v['numero_factura'])}** -- "
+                                         f"{v.get('titular_nombre','')} -- ${format_currency_co(v.get('total', 0))}"
+                                         f" · {hora_co(v.get('fecha_venta'), '%d/%m/%Y')}")
+                            if vc2.button("✏️ Editar", key=f"sel_editar_ant_{v['numero_factura']}",
+                                          use_container_width=True):
+                                st.session_state.editar_factura_sel = v["numero_factura"]
+                                st.rerun()
+                    if len(_hall_ed) > 10:
+                        st.caption(f"Y {len(_hall_ed) - 10} más: escribe algo más concreto.")
         else:
             if st.button("🔙 Ver la lista"):
                 st.session_state.editar_factura_sel = None
@@ -6202,12 +6531,17 @@ elif modulo == "🛍️ Óptica y Facturación":
                 # Formulario simplificado: una venta menor no tiene fórmula
                 # ni paciente vinculado, mostrar todo eso sería ruido inútil.
                 st.info(f"✏️ Editando venta menor: **{venta_e.get('descripcion','')}**")
+                if not _dinero_e:
+                    st.caption("🔒 Es anterior a las 10 últimas: el valor y la forma de pago "
+                               "no se cambian aquí, porque moverían cuadres ya cerrados.")
                 with st.form("form_editar_venta_menor"):
                     fm1, fm2 = st.columns(2)
                     em_desc = fm1.text_input("Descripción", value=(venta_e.get("descripcion") or "")).upper()
                     em_metodo = fm2.selectbox("Método de Pago", METODOS_PAGO_VENTA,
-                                               index=METODOS_PAGO_VENTA.index(venta_e.get("metodo_pago", "EFECTIVO")) if venta_e.get("metodo_pago") in METODOS_PAGO_VENTA else 0)
-                    em_total = st.number_input("Valor total ($)", min_value=0, step=1000, value=int(venta_e.get("total") or 0))
+                                               index=METODOS_PAGO_VENTA.index(venta_e.get("metodo_pago", "EFECTIVO")) if venta_e.get("metodo_pago") in METODOS_PAGO_VENTA else 0,
+                                               disabled=not _dinero_e)
+                    em_total = st.number_input("Valor total ($)", min_value=0, step=1000, value=int(venta_e.get("total") or 0),
+                                               disabled=not _dinero_e)
                     guardar_menor_edit = st.form_submit_button("💾 Guardar Cambios", type="primary", use_container_width=True)
 
                 if guardar_menor_edit:
@@ -6215,7 +6549,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                         "descripcion": em_desc, "metodo_pago": em_metodo,
                         "total": int(em_total), "subtotal": int(em_total),
                         "abono": int(em_total), "saldo": 0,
-                    }
+                    } if _dinero_e else {"descripcion": em_desc}
                     supabase.table("ventas_facturacion").update({
                         **_upd_menor, **sello_auditoria(),
                     }).eq("numero_factura", venta_e["numero_factura"]).execute()
@@ -6229,19 +6563,50 @@ elif modulo == "🛍️ Óptica y Facturación":
 
             else:
                 st.info(f"✏️ Editando Factura N° **{formatear_numero_factura_display(venta_e['numero_factura'])}**")
+                if not _dinero_e:
+                    st.caption("🔒 Es anterior a las 10 últimas: el total, el abono y la forma "
+                               "de pago no se cambian aquí, porque moverían cuadres ya "
+                               "cerrados. Si el dinero está mal, anúlala y haz una nueva.")
+
+                # El abono guardado es el ACUMULADO: lo del día de la venta
+                # más cada cobro de saldo posterior. Se edita solo el
+                # inicial; los cobros se corrigen en Recaudar, donde mueven
+                # también su día en el cuadre.
+                _num_e = venta_e["numero_factura"]
+                try:
+                    _cobrado_e = (recaudos_por_factura([_num_e]) or {}).get(_num_e, 0)
+                except Exception as _e_rec:
+                    _cobrado_e = None
+                    reportar_fallo(f"leer los cobros de la factura {_num_e}", _e_rec, aviso=False)
+                _abono_ed = _dinero_e and _cobrado_e is not None
+                _inicial_e = max(0, int(venta_e.get("abono") or 0) - (_cobrado_e or 0))
 
                 with st.form("form_editar_factura"):
                     st.markdown("##### Datos generales")
                     fe1, fe2 = st.columns(2)
                     e_desc = fe1.text_input("Descripción", value=(venta_e.get("descripcion") or "")).upper()
                     e_metodo = fe2.selectbox("Método de Pago", METODOS_PAGO_VENTA,
-                                              index=METODOS_PAGO_VENTA.index(venta_e.get("metodo_pago", "EFECTIVO")) if venta_e.get("metodo_pago") in METODOS_PAGO_VENTA else 0)
+                                              index=METODOS_PAGO_VENTA.index(venta_e.get("metodo_pago", "EFECTIVO")) if venta_e.get("metodo_pago") in METODOS_PAGO_VENTA else 0,
+                                              disabled=not _dinero_e)
 
                     fe3, fe4, fe5 = st.columns(3)
-                    e_total = fe3.number_input("Total ($)", min_value=0, step=1000, value=int(venta_e.get("total") or 0))
-                    e_abono = fe4.number_input("Abono ($)", min_value=0, step=1000, value=int(venta_e.get("abono") or 0))
-                    e_saldo_calc = max(0, e_total - e_abono)
-                    fe5.metric("Saldo (calculado)", f"${format_currency_co(e_saldo_calc)}")
+                    e_total = fe3.number_input("Total ($)", min_value=0, step=1000, value=int(venta_e.get("total") or 0),
+                                               disabled=not _dinero_e)
+                    e_inicial = fe4.number_input("Abono inicial ($)", min_value=0, step=1000,
+                                                 value=_inicial_e, disabled=not _abono_ed,
+                                                 help="Lo que dejó el día de la venta. Los cobros "
+                                                      "de saldo de después van aparte.")
+                    # Dentro de un st.form esto no se actualiza mientras se
+                    # escribe: enseña el saldo guardado, y el nuevo sale en
+                    # el aviso al guardar.
+                    fe5.metric("Saldo", f"${format_currency_co(int(venta_e.get('saldo') or 0))}")
+                    if _cobrado_e:
+                        st.caption(f"Después de la venta se cobraron **${format_currency_co(_cobrado_e)}** "
+                                   f"más; se suman solos al abono. Si un cobro está mal, se corrige "
+                                   f"en Recaudar Saldo → Corregir cobros recientes.")
+                    elif _cobrado_e is None and _dinero_e:
+                        st.caption("⚠️ No se pudieron leer los cobros de esta factura, así que el "
+                                   "abono no se puede cambiar ahora.")
 
                     # El valor que ya tiene puede ser una fecha nueva, un
                     # PENDIENTE, o el texto libre de antes. Lo que no se
@@ -6376,9 +6741,27 @@ elif modulo == "🛍️ Óptica y Facturación":
                     else:
                         e_entrega = f"{_dia_e:%Y-%m-%d} {_hora_e:%H:%M}"
 
-                    if e_abono > e_total:
-                        st.error(f"⚠️ El abono (\\${format_currency_co(int(e_abono))}) no puede ser mayor que el "
-                                 f"total (\\${format_currency_co(int(e_total))}). Corrige los valores y guarda de nuevo.")
+                    # Lo que es dinero, solo si se puede tocar. De una
+                    # factura antigua no se escribe nada de esto, aunque el
+                    # formulario lo enseñe.
+                    _dinero_upd, _problema_dinero = {}, None
+                    if _dinero_e:
+                        _dinero_upd = {"metodo_pago": e_metodo,
+                                       "total": int(e_total), "subtotal": int(e_total)}
+                        if _abono_ed:
+                            _ab_cambios, _problema_dinero = abono_desde_inicial(
+                                e_total, e_inicial, _cobrado_e)
+                        else:
+                            # Sin poder leer los cobros, el abono se queda;
+                            # solo se recalcula el saldo contra el total.
+                            _ab_cambios, _problema_dinero = abono_desde_inicial(
+                                e_total, int(venta_e.get("abono") or 0), 0)
+                        if _ab_cambios:
+                            _dinero_upd.update(_ab_cambios)
+
+                    if _problema_dinero:
+                        st.error(f"⚠️ {_problema_dinero.replace('$', chr(92) + '$')} "
+                                 f"Corrige los valores y guarda de nuevo.")
                     elif e_pac_doc and not es_documento_numerico(e_pac_doc):
                         st.error(f"⚠️ El documento solo debe contener números. '{e_pac_doc}' no es válido.")
                     else:
@@ -6395,9 +6778,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                             _upd_fac = {
                                 **({"observaciones": e_obs_fac}
                                    if columna_existe("ventas_facturacion", "observaciones") else {}),
-                                "descripcion": e_desc, "metodo_pago": e_metodo,
-                                "total": int(e_total), "subtotal": int(e_total),
-                                "abono": int(e_abono), "saldo": int(e_saldo_calc),
+                                "descripcion": e_desc, **_dinero_upd,
                                 "fecha_entrega": e_entrega,
                                 "rx_final_od": build_rx_string(e_esf_od, e_cil_od, e_eje_od),
                                 "rx_final_oi": build_rx_string(e_esf_oi, e_cil_oi, e_eje_oi),
@@ -6784,8 +7165,8 @@ elif modulo == "🛍️ Óptica y Facturación":
 # ------------------------------------------
 # MÓDULO 3: CUADRE DE CAJA (DD/MM/YYYY)
 # ------------------------------------------
-elif modulo == "📊 Cuadre de Caja Físico":
-    styled_header("Cuadre de Caja Físico e Historial Diario", "📊")
+elif modulo == "💵 Caja":
+    styled_header("Caja: cuadre del día e historial", "💵")
 
     # ---------------------------------------------------------------
     # BASE INICIAL EN GAVETA — se registra UNA SOLA VEZ al día
@@ -7000,9 +7381,60 @@ elif modulo == "📊 Cuadre de Caja Físico":
 
     with tab_gastos:
         st.markdown("### 💸 Registrar Salida de Dinero (Gasto)")
+        _OPC_TIPO_GASTO = ["🗓️ Diario (operativo)",
+                           "📅 Mensual (nómina, arriendo, facturas de proveedores...)"]
+
+        # -------------------------------------------------------------
+        # Pagos frecuentes: un toque rellena el formulario
+        # -------------------------------------------------------------
+        # La nómina es el 40 % de los gastos y casi siempre del mismo
+        # valor; los buses, la consulta de la doctora, igual. Se escribían
+        # a mano cada vez, y el mismo concepto acababa escrito de tres
+        # maneras. Las fichas salen de los gastos de los últimos 90 días
+        # (ver nucleo/frecuentes.py) y proponen un solo nombre.
+        # Solo RELLENAN: guardar sigue siendo un toque aparte, con el
+        # freno al doble clic y la confirmación de los valores altos.
+        # Fichas y no una rejilla de botones: un bloque de atajos aparte
+        # ya se probó y se quitó porque ocupaba media pantalla.
+        try:
+            _frec = pagos_frecuentes(_gastos_cacheados(), now_co(),
+                                     conocidos=CAT_POR_CONCEPTO,
+                                     metodos=METODOS_PAGO_GASTO)
+        except Exception as _e_frec:
+            _frec = []
+            reportar_fallo("calcular los pagos frecuentes", _e_frec, aviso=False)
+        _frec_por_etiqueta = {f"{f['concepto']} · ${format_currency_co(f['monto'] or 0)}": f
+                              for f in _frec}
+
+        def _rellenar_frecuente():
+            _sel = st.session_state.get("pago_frecuente")
+            # Se desmarca enseguida: así cada toque es un botón, y volver
+            # a tocar la misma ficha la aplica otra vez en vez de apagarla.
+            st.session_state.pago_frecuente = None
+            f = _frec_por_etiqueta.get(_sel)
+            if not f:
+                return
+            ss = st.session_state
+            ss.tipo_gasto_radio = _OPC_TIPO_GASTO[1] if f["tipo"] == "MENSUAL" else _OPC_TIPO_GASTO[0]
+            ss.desc_gasto_input = f["concepto"]
+            ss.monto_gasto_input = format_currency_co(f["monto"] or 0)
+            if f.get("metodo") in METODOS_PAGO_GASTO:
+                ss.metodo_gasto_input = f["metodo"]
+            if f.get("categoria") in CATEGORIAS_GASTO:
+                ss.categoria_gasto_input = f["categoria"]
+            ss.pop("gasto_repetido", None)
+            ss.pop("confirmar_gasto_alto", None)
+
+        if _frec_por_etiqueta:
+            st.pills("⚡ Pagos frecuentes", list(_frec_por_etiqueta), key="pago_frecuente",
+                     on_change=_rellenar_frecuente,
+                     help="Los gastos que más se repiten en los últimos 90 días, con su "
+                          "valor habitual. Un toque rellena el formulario de abajo; revisa "
+                          "y pulsa Guardar.")
+
         tipo_gasto_sel = st.radio(
             "Tipo de gasto:",
-            ["🗓️ Diario (operativo)", "📅 Mensual (nómina, arriendo, facturas de proveedores...)"],
+            _OPC_TIPO_GASTO,
             key="tipo_gasto_radio", horizontal=True,
         )
         es_mensual = tipo_gasto_sel.startswith("📅")
@@ -7019,7 +7451,10 @@ elif modulo == "📊 Cuadre de Caja Físico":
             # algo opcional y obligaba a decidir por dónde empezar.
             _concepto = st.selectbox(
                 "Concepto / Descripción del Gasto",
-                [c for c, _ in CONCEPTOS_FRECUENTES],
+                # Con los de las fichas: si no estuvieran en la lista, la
+                # ficha no podría dejar el concepto puesto.
+                list(dict.fromkeys([c for c, _ in CONCEPTOS_FRECUENTES]
+                                   + [f["concepto"] for f in _frec])),
                 index=None, accept_new_options=True,
                 key="desc_gasto_input", on_change=on_concepto_gasto,
                 placeholder="Escribe o elige el concepto",
@@ -7142,12 +7577,15 @@ elif modulo == "📊 Cuadre de Caja Físico":
         st.markdown("#### ✏️ Corregir Gastos Recientes")
         st.caption("¿Te equivocaste en un gasto? Con **✏️ Corregir** cambias el concepto, "
                    "el valor, la forma de salida, el día, el tipo o la categoría, sin "
-                   "borrarlo y volver a crearlo. El tipo y la categoría también se "
-                   "cambian directamente en cada fila.")
+                   "borrarlo y volver a crearlo, o lo anulas si se anotó por error. El tipo "
+                   "y la categoría también se cambian directamente en cada fila.")
         dias_reclasificar = st.slider("Ver gastos de los últimos N días:", 1, 30, 7, key="dias_reclasificar")
         limite_reclasificar = (now_co() - timedelta(days=dias_reclasificar)).isoformat()
-        gastos_recientes = gastos_vigentes(supabase.table("gastos_caja").select("*") \
-            .gte("fecha_gasto", limite_reclasificar).order("fecha_gasto", desc=True).execute().data or [])
+        _gastos_periodo = (supabase.table("gastos_caja").select("*")
+                           .gte("fecha_gasto", limite_reclasificar)
+                           .order("fecha_gasto", desc=True).execute().data or [])
+        gastos_recientes = gastos_vigentes(_gastos_periodo)
+        _gastos_anulados = [g for g in _gastos_periodo if g not in gastos_recientes]
 
         # La actualización se hace por id_gasto, la clave real de la fila.
         # Antes se identificaba por la terna fecha+descripción+monto: dos
@@ -7186,7 +7624,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
         # y como texto en la otra.
         _ids_pago_lab = set()
         _enlace_desconocido = False
-        if gastos_recientes:
+        if _gastos_periodo:
             try:
                 _ids_pago_lab = {
                     str(p.get("id_gasto")) for p in (
@@ -7342,6 +7780,37 @@ elif modulo == "📊 Cuadre de Caja Físico":
             b2.button("Cancelar", use_container_width=True, key=f"eg_cancelar_{gid}",
                       on_click=_cerrar_edicion_gasto)
 
+            # Anular. Hasta ahora, para quitar un gasto anotado por error
+            # había que ponerle la categoría «NO ES UN GASTO», un truco que
+            # había que saber. El estado ANULADO ya existía (lo usan los
+            # pagos a laboratorio) y todas las sumas lo respetan: la fila se
+            # queda, para saber que existió y quién la quitó, y deja de
+            # contar. Se puede recuperar justo debajo de la lista.
+            if enlazado:
+                st.caption("🗑️ Para quitarlo, anula el abono en 🧾 Pagos a Laboratorios: "
+                           "se lleva el gasto con él.")
+            else:
+                _a1, _a2 = st.columns([3, 1])
+                _seguro = _a1.checkbox(
+                    f"Anular este gasto: se anotó por error y no salió dinero "
+                    f"(${format_currency_co(int(float(g.get('monto') or 0)))})",
+                    key=f"eg_anular_ok_{gid}")
+                if _a2.button("🗑️ Anular", use_container_width=True,
+                              key=f"eg_anular_{gid}", disabled=not _seguro):
+                    try:
+                        _actualizar_gasto(g, {"estado": "ANULADO"})
+                    except Exception as _e_anu:
+                        reportar_fallo(
+                            f"anular el gasto «{g.get('descripcion', '')}». "
+                            f"Sigue contando en la caja", _e_anu)
+                    else:
+                        _cerrar_edicion_gasto()
+                        st.session_state.global_toast = (
+                            f"Gasto anulado: {g.get('descripcion', '')} -- "
+                            f"${format_currency_co(int(float(g.get('monto') or 0)))}. "
+                            f"Si fue un error, se recupera debajo de la lista.")
+                        st.rerun()
+
         if gastos_recientes:
             for idx, g in enumerate(gastos_recientes):
                 tipo_actual = str(g.get("tipo_gasto") or "DIARIO").upper()
@@ -7394,6 +7863,34 @@ elif modulo == "📊 Cuadre de Caja Físico":
                                 st.rerun()
         else:
             st.info(f"No hay gastos registrados en los últimos {dias_reclasificar} día(s).")
+
+        if _gastos_anulados:
+            with st.expander(f"🗑️ Gastos anulados en estos días ({len(_gastos_anulados)})"):
+                st.caption("No cuentan en la caja ni en la analítica. Si alguno se anuló "
+                           "por error, recupéralo.")
+                for g in _gastos_anulados:
+                    _gid = g.get("id_gasto")
+                    ga1, ga2 = st.columns([4, 1])
+                    ga1.markdown(
+                        f"~~{g.get('descripcion', '')}~~ -- ${format_currency_co(g.get('monto', 0))} "
+                        f"· {hora_co(g.get('fecha_gasto'), '%d/%m/%Y %H:%M')}"
+                        + (f" · anulado por {g['modificado_por']}" if g.get("modificado_por") else ""))
+                    # Los de un pago a laboratorio vuelven desde allí, con
+                    # su abono; aquí quedaría un gasto sin su pago.
+                    if str(_gid) in _ids_pago_lab or _enlace_desconocido or _gid is None:
+                        continue
+                    if ga2.button("↩️ Recuperar", key=f"recuperar_gasto_{_gid}",
+                                  use_container_width=True):
+                        try:
+                            _actualizar_gasto(g, {"estado": "ACTIVO"})
+                        except Exception as _e_rec_g:
+                            reportar_fallo(f"recuperar el gasto «{g.get('descripcion', '')}»",
+                                           _e_rec_g)
+                        else:
+                            st.session_state.global_toast = (
+                                f"Gasto recuperado: {g.get('descripcion', '')}. "
+                                f"Vuelve a contar en la caja.")
+                            st.rerun()
 
     with tab_gastos_mensuales:
         st.markdown("### 📅 Balance de Gastos Mensuales")
@@ -8348,113 +8845,10 @@ elif modulo == "📦 Inventario":
 elif modulo == "🔬 Control de Trabajos":
     styled_header("Control de Trabajos", "🔬")
     
-    tab_trabajos, tab_labs = st.tabs(["📋 Control de Trabajos", "⚙️ Gestionar Laboratorios"])
+    # «Gestionar Laboratorios» se mudó a ⚙️ Configuración: es algo que se
+    # toca poco, no trabajo del día. Con una sola pestaña, ya no hacen falta.
+    tab_trabajos = st.container()
     
-    with tab_labs:
-        st.markdown("### Configuración de Laboratorios Externos")
-        st.caption("Esta lista es la que sale en TODAS partes: al asignarle "
-                   "laboratorio a un trabajo y al registrar su factura. "
-                   "Corregir un nombre aquí lo corrige en todo el historial.")
-
-        _cat = _catalogo_laboratorios()
-        _nombres_cat = [l["nombre"] for l in _cat]
-
-        # --- añadir ---
-        nuevo_lab = st.text_input(
-            "Agregar Nuevo Laboratorio:", placeholder="Ej: OPTILAB BOGOTÁ",
-            key="nuevo_lab_input").strip().upper()
-        # El parecido se avisa mientras se escribe: después de guardar ya
-        # hay dos laboratorios donde debía haber uno.
-        _parecido_nuevo = laboratorio_parecido(nuevo_lab, _nombres_cat) if nuevo_lab else None
-        if nuevo_lab and nuevo_lab in _nombres_cat:
-            st.info(f"**{nuevo_lab}** ya está en la lista.")
-        elif _parecido_nuevo:
-            st.warning(f"⚠️ «{nuevo_lab}» se parece mucho a **{_parecido_nuevo}**, "
-                       f"que ya existe. Así fue como entró «CERLENS» cuando ya "
-                       f"estaba CERLENTS. Si es el mismo, no lo añadas.")
-        if st.button("➕ Añadir Laboratorio", type="primary",
-                     disabled=not nuevo_lab or nuevo_lab in _nombres_cat):
-            if registrar_laboratorio(nuevo_lab):
-                st.session_state.global_toast = f"{nuevo_lab} añadido."
-                st.session_state.trigger_clear_laboratorio = True
-                st.rerun()
-            else:
-                st.error("⚠️ No se pudo añadir. Puede que ya exista o que falte "
-                         "crear la tabla en Supabase.")
-
-        st.divider()
-        if not _cat:
-            st.info("Aún no has registrado laboratorios externos.")
-        else:
-            st.markdown("**Laboratorios registrados:**")
-            st.caption("Ocultar NO borra nada: el laboratorio desaparece de los "
-                       "desplegables pero su historial de facturas y trabajos "
-                       "sigue intacto. Es para los que ya no se usan.")
-            for _l in _cat:
-                _nom, _act, _lid = _l["nombre"], _l["activo"], _l["id"]
-                # La clave de los widgets no puede depender de que la fila
-                # traiga id: dos filas sin id compartirían widget.
-                _k = _lid if _lid is not None else _nom
-                with st.container(border=True):
-                    lc1, lc2, lc3 = st.columns([4, 2, 2])
-                    lc1.markdown(f"🏭 **{_nom}**" + ("" if _act else "  ·  *oculto*"))
-
-                    with lc2.popover("✏️ Renombrar", use_container_width=True):
-                        _nvo = st.text_input(
-                            "Nombre correcto:", value=_nom,
-                            key=f"ren_lab_{_k}").strip().upper()
-                        _choca = _nvo in [n for n in _nombres_cat if n != _nom]
-                        if _choca:
-                            st.error(f"Ya existe otro laboratorio llamado {_nvo}.")
-                        st.caption("Se cambia aquí y en todas sus facturas y "
-                                   "trabajos, de una vez.")
-                        if st.button("Guardar nombre", key=f"btn_ren_{_k}",
-                                     disabled=not _nvo or _nvo == _nom or _choca):
-                            try:
-                                supabase.table("laboratorios").update(
-                                    {"nombre": _nvo, **sello_auditoria()}
-                                ).eq(*(("id", _lid) if _lid is not None
-                                       else ("nombre", _nom))).execute()
-                                # En cascada: si el nombre solo cambiara en el
-                                # catálogo, el historial quedaría apuntando a un
-                                # laboratorio que ya no existe con ese nombre.
-                                for _tabla, _col in (("facturas_laboratorio", "laboratorio"),
-                                                     ("ventas_facturacion", "laboratorio")):
-                                    try:
-                                        supabase.table(_tabla).update({_col: _nvo}) \
-                                            .eq(_col, _nom).execute()
-                                    except Exception as e:
-                                        # Justo lo que la cascada evita: sin
-                                        # esto, el historial queda apuntando
-                                        # a un laboratorio que ya no existe
-                                        # con ese nombre.
-                                        reportar_fallo(
-                                            f"El laboratorio pasó a llamarse "
-                                            f"{_nvo}, pero en {_tabla} siguen "
-                                            f"{_nom}: ese historial va a "
-                                            "aparecer como de otro laboratorio", e)
-                                st.session_state.global_toast = f"{_nom} ahora es {_nvo}."
-                                limpiar_cache_datos()
-                                st.rerun()
-                            except Exception as _e_ren:
-                                st.error(f"No se pudo renombrar: {_e_ren}")
-
-                    _etq = "🙈 Ocultar" if _act else "👁️ Mostrar"
-                    if lc3.button(_etq, key=f"ocultar_lab_{_k}",
-                                  use_container_width=True):
-                        try:
-                            supabase.table("laboratorios").update(
-                                {"activo": not _act, **sello_auditoria()}
-                            ).eq(*(("id", _lid) if _lid is not None
-                                   else ("nombre", _nom))).execute()
-                            st.session_state.global_toast = (
-                                f"{_nom} " + ("oculto." if _act else "visible otra vez."))
-                            limpiar_cache_datos()
-                            st.rerun()
-                        except Exception:
-                            st.error("Para ocultar hace falta la columna 'activo' "
-                                     "en la tabla laboratorios (migración fase 17).")
-
     with tab_trabajos:
         col_b1, col_b2 = st.columns(2)
         search_fac_lab = col_b1.text_input("🔍 Buscar por N° Factura:").upper()
@@ -9282,17 +9676,70 @@ elif modulo == "🧾 Pagos a Laboratorios":
                     st.error(f"⚠️ Ya hay una factura `{_num_lab}` de {_lab_final} "
                              f"registrada. Búscala en Pendientes o en el Historial.")
                 else:
+                    # No se registra todavía: primero un resumen para
+                    # confirmar. Es lo que más se corrige de la app (11 %), y
+                    # 6 de cada 10 correcciones llegan en menos de media hora:
+                    # errores al teclearla desde el papel, que dentro de un
+                    # st.form no se ven hasta después de guardar.
+                    st.session_state.factura_lab_pendiente = {
+                        "laboratorio": _lab_final, "numero": _num_lab,
+                        "fecha": str(_fecha_f),
+                        "vence": str(_fecha_v) if _fecha_v else None,
+                        "total": _total_f, "obs": _obs_lab,
+                    }
+
+            _pend_fl = st.session_state.get("factura_lab_pendiente")
+            if _pend_fl:
+                def _ddmm(iso):
+                    try:
+                        return datetime.strptime(iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+                    except (TypeError, ValueError):
+                        return "—"
+                with st.container(border=True, key="confirmar_factura_lab"):
+                    st.markdown("**¿Registro esta factura?**")
+                    st.markdown(
+                        f"**{_pend_fl['laboratorio']}** · Factura N° "
+                        f"`{_pend_fl['numero'] or 'sin número'}` · "
+                        f"**${format_currency_co(_pend_fl['total'])}**  \n"
+                        f"Del {_ddmm(_pend_fl['fecha'])} · vence {_ddmm(_pend_fl['vence'])}"
+                        + (f" · {_pend_fl['obs']}" if _pend_fl.get("obs") else ""))
+                    if not _pend_fl["numero"]:
+                        st.caption("⚠️ Sin número de factura: después cuesta encontrarla "
+                                   "y no se puede comprobar si ya estaba registrada.")
+                    _cf1, _cf2 = st.columns(2)
+                    _si_fl = _cf1.button("✅ Sí, registrar", type="primary",
+                                         use_container_width=True, key="factura_lab_si")
+                    if _cf2.button("✏️ Corregir", use_container_width=True,
+                                   key="factura_lab_corregir"):
+                        st.session_state.pop("factura_lab_pendiente", None)
+                        st.rerun()
+                if _si_fl:
+                    # Se vuelve a mirar el duplicado: entre el primer clic y
+                    # este, otra persona pudo registrar la misma factura.
+                    _dup2 = [f for f in _activas
+                             if str(f.get("laboratorio") or "").strip().upper() == _pend_fl["laboratorio"]
+                             and str(f.get("numero_factura_lab") or "").strip().upper() == _pend_fl["numero"]
+                             and _pend_fl["numero"]]
+                    if _dup2:
+                        st.session_state.pop("factura_lab_pendiente", None)
+                        st.session_state.global_toast_icon = "⚠️"
+                        st.session_state.global_toast = (
+                            f"No se registró: ya hay una factura {_pend_fl['numero']} de "
+                            f"{_pend_fl['laboratorio']}. Búscala en Pendientes.")
+                        st.rerun()
+                    _lab_final, _total_f = _pend_fl["laboratorio"], _pend_fl["total"]
                     supabase.table("facturas_laboratorio").insert({
                         "laboratorio": _lab_final,
-                        "numero_factura_lab": _num_lab or None,
-                        "fecha_factura": str(_fecha_f),
-                        "fecha_vencimiento": str(_fecha_v) if _fecha_v else None,
+                        "numero_factura_lab": _pend_fl["numero"] or None,
+                        "fecha_factura": _pend_fl["fecha"],
+                        "fecha_vencimiento": _pend_fl["vence"],
                         "total": _total_f,
                         "estado": "ACTIVA",
-                        "observaciones": _obs_lab or None,
+                        "observaciones": _pend_fl["obs"] or None,
                         "creado_por": st.session_state.get(
                             "user_info", {}).get("nombre", "Desconocido"),
                     }).execute()
+                    st.session_state.pop("factura_lab_pendiente", None)
                     # Lo que se escribió una vez queda en el catálogo para
                     # poder ELEGIRLO después, aquí y en Control de Trabajos.
                     _era_nuevo = registrar_laboratorio(_lab_final)
@@ -9764,7 +10211,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                         f"abono (gasto {_gid}). El abono SÍ quedó "
                                         f"guardado y el gasto NO se pudo ajustar, "
                                         f"así que la caja no cuadra hasta que lo "
-                                        f"corrijas a mano en Cuadre de Caja", e)
+                                        f"corrijas a mano en Caja", e)
                                     return "fallo"
 
                             if st.button("💾 Guardar la corrección", type="primary",
@@ -9795,7 +10242,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                            "sin_gasto": " Ojo: no tenía gasto enlazado que ajustar.",
                                            "fallo": " ⚠️ PERO el gasto enlazado NO se pudo ajustar: "
                                                     "sigue con el importe viejo y la caja no cuadra. "
-                                                    "Corrígelo a mano en Cuadre de Caja."}[_con_gasto])
+                                                    "Corrígelo a mano en Caja."}[_con_gasto])
                                     limpiar_cache_datos()
                                     st.rerun()
 
@@ -9828,7 +10275,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                                "sin_gasto": " Ojo: no tenía gasto enlazado que anular.",
                                                "fallo": " ⚠️ PERO el gasto enlazado NO se pudo anular: "
                                                         "sigue contando en la caja. Anúlalo a mano en "
-                                                        "Cuadre de Caja."}[_con_gasto])
+                                                        "Caja."}[_con_gasto])
                                         limpiar_cache_datos()
                                         st.rerun()
                             elif _pg_anulado and _hay_estado_pago:
@@ -10136,7 +10583,58 @@ elif modulo == "📅 CRM y Fidelización":
     if hoy.day == 1:
         st.success(f"🔔 **¡Hoy inicia un nuevo mes!** Es el momento perfecto para revisar la lista de cumpleaños y enviar recordatorios de control anual a tus pacientes.")
     
-    tab_anual, tab_cumple, tab_directorio, tab_nombres, tab_plantillas = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio", "🔍 Nombres por revisar", "⚙️ Plantillas WhatsApp"])
+    # Las plantillas de WhatsApp se editan en ⚙️ Configuración; aquí se usan.
+    try:
+        _hay_nombres_rev = bool(
+            supabase.table("revision_nombres_duplicados").select("documento")
+            .eq("decision", "por_decidir").limit(1).execute().data)
+    except Exception:
+        # Si no se puede saber, se enseña: dentro dirá qué falló.
+        _hay_nombres_rev = True
+    # Quien está resolviendo el último caso tiene que ver el «no queda
+    # ninguno»: si ya salió en esta sesión, sigue saliendo hasta recargar.
+    if _hay_nombres_rev:
+        st.session_state.crm_nombres_visto = True
+    _hay_nombres_rev = _hay_nombres_rev or st.session_state.get("crm_nombres_visto", False)
+    _tabs_crm = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio"]
+                        + (["🔍 Nombres por revisar"] if _hay_nombres_rev else []))
+    tab_anual, tab_cumple, tab_directorio = _tabs_crm[:3]
+    tab_nombres = _tabs_crm[3] if _hay_nombres_rev else None
+
+    # «Ya le escribí». El botón de WhatsApp abre WhatsApp y la app no se
+    # entera de nada: dos personas podían escribirle al mismo paciente, y
+    # no había forma de saber si el control anual traía a alguien. Cada
+    # marca deja una fila en contactos_crm (fase 29). Sin la tabla, el
+    # botón no sale y el CRM funciona como antes.
+    _hay_contactos = tabla_existe("contactos_crm")
+    _contactos = []
+    if _hay_contactos:
+        try:
+            _contactos = (supabase.table("contactos_crm").select("*")
+                          .gte("cuando", (hoy - timedelta(days=400)).isoformat())
+                          .order("cuando", desc=True).limit(5000).execute().data or [])
+        except Exception as _e_ct:
+            reportar_fallo("leer a quién se le escribió desde el CRM", _e_ct, aviso=False)
+    _ult_control = ultimo_contacto(_contactos, MOTIVO_CONTROL)
+    _ult_cumple = ultimo_contacto(_contactos, MOTIVO_CUMPLE)
+
+    def _marcar_escrito(doc, motivo, nombre):
+        """on_click: anota el mensaje. Va en callback para que el rerun ya
+        pinte la tarjeta marcada."""
+        try:
+            supabase.table("contactos_crm").insert({
+                "paciente_documento": str(doc), "motivo": motivo,
+                "cuando": now_co().isoformat(),
+                "quien": st.session_state.get("user_info", {}).get("nombre", "Desconocido"),
+            }).execute()
+        except Exception as _e_m:
+            reportar_fallo(f"anotar que se le escribió a {nombre}", _e_m)
+        else:
+            st.session_state.global_toast = f"Anotado: ya se le escribió a {nombre}."
+
+    def _quien_escribio(fila):
+        return (f"✅ Le escribió {str(fila.get('quien') or 'alguien').split()[0]} "
+                f"el {dia_co(fila.get('cuando')):%d/%m}")
     
     if "tpl_anual" not in st.session_state:
         try:
@@ -10224,6 +10722,21 @@ elif modulo == "📅 CRM y Fidelización":
         _etq, desde_sel, hasta_sel = TRAMOS_CONTROL[etiquetas_tramo.index(tramo_elegido)]
         pacientes_para_llamar = [c for c in candidatos_control
                                  if tramo_contiene(c["Dias"], desde_sel, hasta_sel)]
+        if _hay_contactos:
+            _desde_res = hoy.date() - timedelta(days=90)
+            _escritos, _volvieron = resultado_control(
+                _contactos, {d: i["fecha"] for d, i in ultima_visita.items()}, _desde_res)
+            if _escritos:
+                st.caption(f"📊 En los últimos 3 meses se le escribió a **{_escritos}** "
+                           f"paciente(s) por su control; **{_volvieron}** ya volvieron a consulta.")
+            _esconder = st.checkbox(
+                "Esconder a los que ya se les escribió este mes", value=True,
+                key="crm_esconder_escritos",
+                help="Un mes después, si no han vuelto, aparecen otra vez.")
+            if _esconder:
+                pacientes_para_llamar = [
+                    c for c in pacientes_para_llamar
+                    if not ya_escrito(_ult_control.get(str(c["Documento"])), MOTIVO_CONTROL, hoy.date())]
 
         # Historial de compras por documento -- se trae UNA sola vez para
         # todos los pacientes de la lista (evita una consulta por tarjeta).
@@ -10285,6 +10798,17 @@ elif modulo == "📅 CRM y Fidelización":
                     c2.markdown(f"📱 Cel: `{item['Celular'] or '—'}`")
                     if normalizar_texto_busqueda(item['Celular']) and item['Celular']:
                         c3.link_button("💬 Enviar WhatsApp", get_whatsapp_link(item['Celular'], msg_final), use_container_width=True)
+                        _fila_ct = _ult_control.get(str(item["Documento"]))
+                        if _hay_contactos:
+                            if ya_escrito(_fila_ct, MOTIVO_CONTROL, hoy.date()):
+                                c3.caption(_quien_escribio(_fila_ct))
+                            else:
+                                if _fila_ct:
+                                    c3.caption(f"Se le escribió el {dia_co(_fila_ct.get('cuando')):%d/%m/%Y}")
+                                c3.button("✅ Ya le escribí", use_container_width=True,
+                                          key=f"escrito_anual_{item['Documento']}",
+                                          on_click=_marcar_escrito,
+                                          args=(item["Documento"], MOTIVO_CONTROL, nombre_corto))
                     else:
                         c3.button("💬 Enviar WhatsApp", disabled=True, use_container_width=True,
                                   key=f"wa_off_anual_{item['Documento']}", help="Sin celular registrado")
@@ -10328,6 +10852,15 @@ elif modulo == "📅 CRM y Fidelización":
                     c1.markdown(f"🎂 **{c['Nombre']}** (Cumple {c['Edad']} años)\n\nCédula: {c['Documento']}")
                     c2.markdown(f"📱 Cel: `{c['Celular']}`")
                     c3.link_button("🎁 Enviar Felicitación", get_whatsapp_link(c['Celular'], msg_cumple), use_container_width=True)
+                    if _hay_contactos:
+                        _fila_cu = _ult_cumple.get(str(c["Documento"]))
+                        if ya_escrito(_fila_cu, MOTIVO_CUMPLE, hoy.date()):
+                            c3.caption(_quien_escribio(_fila_cu))
+                        else:
+                            c3.button("✅ Ya le escribí", use_container_width=True,
+                                      key=f"escrito_cumple_{c['Documento']}",
+                                      on_click=_marcar_escrito,
+                                      args=(c["Documento"], MOTIVO_CUMPLE, nombre_corto))
         else: st.info("No hay pacientes registrados con fecha de nacimiento en el mes actual.")
 
     with tab_directorio:
@@ -10571,267 +11104,240 @@ elif modulo == "📅 CRM y Fidelización":
             st.download_button("📊 Descargar Directorio completo (.xlsx)", convert_df_to_excel(df_full, "Pacientes"), "Directorio.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         else:
             st.info("No hay registros que coincidan.")
-    with tab_nombres:
-        # Hay cédulas bajo las que las historias traen DOS O MÁS nombres
-        # distintos. Pueden ser dos cosas: el mismo nombre escrito de dos
-        # maneras, o dos personas con la cédula arrastrada al importar el
-        # cuaderno viejo (ya se vio un documento con tres personas).
-        #
-        # Mientras no se sepa cuál es, esos documentos se quedan SIN ficha
-        # a propósito: el nombre de la ficha manda sobre el de la historia,
-        # así que una ficha con el nombre equivocado empieza a tapar el
-        # correcto en todas las pantallas. Sin ficha, cada historia se
-        # muestra con el nombre que trae, que es lo correcto.
-        #
-        # Los casos que la aplicación pudo decidir sola (mismo nombre con
-        # una letra de más, un apellido que falta) ya tienen su ficha. Aquí
-        # quedan los que necesitan ojo humano.
-        st.caption("Cédulas con varios nombres en sus historias. Decide si es "
-                   "la misma persona escrita de dos maneras, o si son dos "
-                   "personas distintas con la misma cédula.")
+    # Se esconde cuando no queda nada por decidir (hoy 0 de 76): una
+    # pestaña que solo dice «no hay nada» es un clic que no sirve. Si
+    # mañana aparece algún caso, vuelve a salir sola.
+    if tab_nombres is not None:
+        with tab_nombres:
+            # Hay cédulas bajo las que las historias traen DOS O MÁS nombres
+            # distintos. Pueden ser dos cosas: el mismo nombre escrito de dos
+            # maneras, o dos personas con la cédula arrastrada al importar el
+            # cuaderno viejo (ya se vio un documento con tres personas).
+            #
+            # Mientras no se sepa cuál es, esos documentos se quedan SIN ficha
+            # a propósito: el nombre de la ficha manda sobre el de la historia,
+            # así que una ficha con el nombre equivocado empieza a tapar el
+            # correcto en todas las pantallas. Sin ficha, cada historia se
+            # muestra con el nombre que trae, que es lo correcto.
+            #
+            # Los casos que la aplicación pudo decidir sola (mismo nombre con
+            # una letra de más, un apellido que falta) ya tienen su ficha. Aquí
+            # quedan los que necesitan ojo humano.
+            st.caption("Cédulas con varios nombres en sus historias. Decide si es "
+                       "la misma persona escrita de dos maneras, o si son dos "
+                       "personas distintas con la misma cédula.")
 
-        try:
-            pendientes_rev = supabase.table("revision_nombres_duplicados") \
-                .select("documento,nombres,cuantos") \
-                .eq("decision", "por_decidir") \
-                .order("documento").execute().data or []
-        except Exception as e:
-            pendientes_rev = None
-            reportar_fallo("cargar la lista de nombres por revisar", e, aviso=False)
-            st.error("⚠️ No se pudo cargar la lista de nombres por revisar. "
-                     "Revisa el aviso de arriba y vuelve a intentarlo.")
-
-        if pendientes_rev is not None and not pendientes_rev:
-            st.success("✅ No queda ningún nombre por revisar.")
-        elif pendientes_rev:
-            st.info(f"Quedan **{len(pendientes_rev)}** por revisar.")
-
-            # Las historias ya vienen en caché (el Control Anual las usa),
-            # así que mostrar fechas y celulares de cada nombre no cuesta
-            # un viaje más a la base.
-            historias_rev = _indice_historias_cacheado()
-            por_documento = {}
-            for h in historias_rev:
-                doc_h = str(h.get("paciente_documento") or "").strip()
-                if doc_h:
-                    por_documento.setdefault(doc_h, []).append(h)
-
-            POR_PAGINA_REV = 10
-            total_rev = len(pendientes_rev)
-            pags_rev = max(1, (total_rev + POR_PAGINA_REV - 1) // POR_PAGINA_REV)
-            if "rev_nom_pagina" not in st.session_state:
-                st.session_state.rev_nom_pagina = 1
-            pag_rev = min(st.session_state.rev_nom_pagina, pags_rev)
-            desde_rev = (pag_rev - 1) * POR_PAGINA_REV
-
-            for caso in pendientes_rev[desde_rev:desde_rev + POR_PAGINA_REV]:
-                doc_rev = str(caso.get("documento") or "")
-                with st.container(border=True):
-                    st.markdown(f"**Documento:** `{doc_rev}`")
-
-                    # Cada nombre con sus visitas, sus fechas y su celular:
-                    # es lo que permite decidir. Dos nombres que comparten
-                    # celular suelen ser la misma persona; fechas el mismo
-                    # día con nombres muy distintos suelen ser dos.
-                    resumen_nombres = {}
-                    for h in por_documento.get(doc_rev, []):
-                        nom_h = str(h.get("nombre_legado") or "").strip().upper()
-                        if not nom_h:
-                            continue
-                        datos_n = resumen_nombres.setdefault(
-                            nom_h, {"visitas": 0, "fechas": [], "celulares": set()})
-                        datos_n["visitas"] += 1
-                        if h.get("fecha"):
-                            datos_n["fechas"].append(str(h["fecha"])[:10])
-                        cel_h = str(h.get("celular_legado") or "").strip()
-                        if cel_h:
-                            datos_n["celulares"].add(cel_h)
-
-                    if not resumen_nombres:
-                        # La historia pudo cambiar desde que se llenó la
-                        # tabla de revisión. Se muestra lo que quedó
-                        # apuntado y se deja descartar el caso.
-                        st.caption("Ya no hay historias con nombre bajo este "
-                                   "documento. Quedó apuntado: "
-                                   f"{caso.get('nombres', '')}")
-
-                    # Se propone primero el nombre con MÁS APELLIDOS: un
-                    # apellido de más es información, una abreviatura es
-                    # información perdida. A igualdad, el de la historia más
-                    # reciente, que es la última vez que alguien lo escribió
-                    # mirando al paciente. Es la misma regla con la que se
-                    # crearon las 85 fichas de la migración, para que la
-                    # pantalla no contradiga a lo ya hecho.
-                    # Tres ordenaciones estables encadenadas: la última
-                    # manda y las anteriores deshacen los empates.
-                    opciones_nom = sorted(resumen_nombres)          # alfabético
-                    opciones_nom.sort(                              # más reciente
-                        key=lambda n: max(resumen_nombres[n]["fechas"] or [""]),
-                        reverse=True)
-                    opciones_nom.sort(                              # más apellidos
-                        key=lambda n: len(n.split()), reverse=True)
-                    for nom_r in opciones_nom:
-                        d_n = resumen_nombres[nom_r]
-                        fechas_n = sorted(d_n["fechas"])
-                        rango = ""
-                        if fechas_n:
-                            rango = (fechas_n[0] if fechas_n[0] == fechas_n[-1]
-                                     else f"{fechas_n[0]} → {fechas_n[-1]}")
-                        cels = ", ".join(sorted(d_n["celulares"])) or "sin celular"
-                        st.markdown(
-                            f"- **{nom_r}** — {d_n['visitas']} visita(s)"
-                            + (f" · {rango}" if rango else "")
-                            + f" · {cels}")
-
-                    c_r1, c_r2 = st.columns([3, 2])
-                    nombre_elegido = c_r1.selectbox(
-                        "Si es la misma persona, ¿cuál es el nombre correcto?",
-                        options=opciones_nom or ["(sin nombres)"],
-                        key=f"rev_nom_sel_{doc_rev}",
-                        disabled=not opciones_nom)
-
-                    b_r1, b_r2 = c_r2.columns(2)
-                    es_misma = b_r1.button(
-                        "✅ Misma persona", key=f"rev_nom_misma_{doc_rev}",
-                        use_container_width=True, disabled=not opciones_nom,
-                        help="Crea la ficha con el nombre elegido.")
-                    son_dos = b_r2.button(
-                        "👥 Son distintas", key=f"rev_nom_dos_{doc_rev}",
-                        use_container_width=True,
-                        help="No crea ninguna ficha: cada historia sigue "
-                             "mostrándose con su propio nombre.")
-
-                    if es_misma and opciones_nom:
-                        # El celular solo si tiene forma de celular
-                        # colombiano: un número equivocado es peor que
-                        # ninguno, porque el CRM manda WhatsApp a ese
-                        # número.
-                        cel_bueno = None
-                        for h in sorted(por_documento.get(doc_rev, []),
-                                        key=lambda x: str(x.get("fecha") or ""),
-                                        reverse=True):
-                            cand_cel = str(h.get("celular_legado") or "").strip()
-                            if re.fullmatch(r"3\d{9}", cand_cel):
-                                cel_bueno = cand_cel
-                                break
-                        # La ocupación y la dirección de esta persona ya
-                        # están sacadas del Excel viejo (fase 26), esperando
-                        # a que su ficha exista. Si se crea sin ellas, la
-                        # ficha nace vacía y el dato se queda ahí sin que
-                        # nadie vuelva a buscarlo: 66 de los 76 casos tienen
-                        # algo guardado.
-                        del_excel = {}
-                        try:
-                            guardado = (supabase.table("importado_excel_historias")
-                                        .select("ocupacion_limpia,direccion")
-                                        .eq("documento", doc_rev).execute().data or [])
-                            if guardado:
-                                if guardado[0].get("ocupacion_limpia"):
-                                    del_excel["ocupacion"] = guardado[0]["ocupacion_limpia"]
-                                if guardado[0].get("direccion"):
-                                    del_excel["direccion"] = guardado[0]["direccion"]
-                        except Exception as e:
-                            # Que no haya datos del Excel no impide crear la
-                            # ficha, pero sí hay que decirlo: si no, el dato
-                            # se pierde en silencio.
-                            reportar_fallo(
-                                f"buscar la ocupación y la dirección guardadas "
-                                f"del documento {doc_rev}", e, aviso=False)
-
-                        try:
-                            supabase.table("pacientes").insert({
-                                "documento": doc_rev,
-                                "nombre_completo": nombre_elegido,
-                                "celular": cel_bueno,
-                                "habeas_data": False,
-                                **del_excel,
-                                **sello_auditoria(),
-                            }).execute()
-                            supabase.table("respaldo_fichas_creadas").upsert({
-                                "documento": doc_rev,
-                                "nombre": nombre_elegido,
-                                "celular": cel_bueno,
-                            }).execute()
-                            supabase.table("revision_nombres_duplicados").update({
-                                "decision": "misma_persona",
-                                "resuelto_por": st.session_state.get(
-                                    "user_info", {}).get("nombre", "Desconocido"),
-                                "resuelto_el": now_co().isoformat(),
-                            }).eq("documento", doc_rev).execute()
-                            limpiar_cache_datos()
-                            st.session_state.global_toast = (
-                                f"✅ Ficha creada: {nombre_elegido}"
-                                + (" (con la ocupación y la dirección del "
-                                   "registro viejo)" if del_excel else ""))
-                            st.rerun()
-                        except Exception as e:
-                            reportar_fallo(
-                                f"crear la ficha del documento {doc_rev}", e)
-
-                    if son_dos:
-                        try:
-                            supabase.table("revision_nombres_duplicados").update({
-                                "decision": "personas_distintas",
-                                "resuelto_por": st.session_state.get(
-                                    "user_info", {}).get("nombre", "Desconocido"),
-                                "resuelto_el": now_co().isoformat(),
-                            }).eq("documento", doc_rev).execute()
-                            limpiar_cache_datos()
-                            st.session_state.global_toast = (
-                                "👥 Marcado como personas distintas: no se creó "
-                                "ninguna ficha.")
-                            st.rerun()
-                        except Exception as e:
-                            reportar_fallo(
-                                f"marcar el documento {doc_rev} como dos personas", e)
-
-            if pags_rev > 1:
-                rv1, rv2, rv3 = st.columns([1, 2, 1])
-                if rv1.button("◀ Anterior", key="rev_nom_prev",
-                              disabled=(pag_rev == 1)):
-                    st.session_state.rev_nom_pagina = pag_rev - 1
-                    st.rerun()
-                rv2.markdown(
-                    f"<div style='text-align:center; padding-top:8px;'>"
-                    f"{pag_rev} / {pags_rev}</div>", unsafe_allow_html=True)
-                if rv3.button("Siguiente ▶", key="rev_nom_next",
-                              disabled=(pag_rev == pags_rev)):
-                    st.session_state.rev_nom_pagina = pag_rev + 1
-                    st.rerun()
-
-    with tab_plantillas:
-        st.markdown("### Personaliza tus Mensajes de WhatsApp")
-        st.caption("Usa la etiqueta [NOMBRE] para insertar automáticamente el nombre del paciente.")
-        st.session_state.tpl_anual = st.text_area(
-            "Plantilla Control Anual", value=st.session_state.tpl_anual, height=100,
-            help="Aquí también puedes usar [TIEMPO]: se cambia por el tiempo real "
-                 "que lleva ese paciente sin venir ('1 año', '3 años y 2 meses'). "
-                 "Sirve para no decirle 'ha pasado un año' a quien lleva seis sin "
-                 "aparecer. Ejemplo: 'Han pasado [TIEMPO] desde tu último examen'.")
-        st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=100)
-        if st.button("💾 Guardar Plantillas", type="primary"):
             try:
-                supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
-                supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
-                st.success("¡Plantillas guardadas permanentemente en la base de datos!")
+                pendientes_rev = supabase.table("revision_nombres_duplicados") \
+                    .select("documento,nombres,cuantos") \
+                    .eq("decision", "por_decidir") \
+                    .order("documento").execute().data or []
             except Exception as e:
-                # Antes esto mostraba st.success: un mensaje verde para un
-                # guardado que NO ocurrió. La plantilla se perdía al
-                # cerrar la sesión y el usuario creía que estaba guardada.
-                st.warning(
-                    "⚠️ Las plantillas quedaron cambiadas **solo para esta "
-                    "sesión**: no se pudieron guardar en la base, así que al "
-                    "cerrar se pierden.")
-                reportar_fallo(
-                    "No se pudieron guardar las plantillas de WhatsApp en la "
-                    "base de datos (hay que crear la tabla 'configuracion' "
-                    "con columnas clave/valor)", e, aviso=False)
+                pendientes_rev = None
+                reportar_fallo("cargar la lista de nombres por revisar", e, aviso=False)
+                st.error("⚠️ No se pudo cargar la lista de nombres por revisar. "
+                         "Revisa el aviso de arriba y vuelve a intentarlo.")
 
-# ------------------------------------------
-# MÓDULO 7: ANALÍTICA Y GRÁFICO AGRUPADO
-# ------------------------------------------
+            if pendientes_rev is not None and not pendientes_rev:
+                st.success("✅ No queda ningún nombre por revisar.")
+            elif pendientes_rev:
+                st.info(f"Quedan **{len(pendientes_rev)}** por revisar.")
+
+                # Las historias ya vienen en caché (el Control Anual las usa),
+                # así que mostrar fechas y celulares de cada nombre no cuesta
+                # un viaje más a la base.
+                historias_rev = _indice_historias_cacheado()
+                por_documento = {}
+                for h in historias_rev:
+                    doc_h = str(h.get("paciente_documento") or "").strip()
+                    if doc_h:
+                        por_documento.setdefault(doc_h, []).append(h)
+
+                POR_PAGINA_REV = 10
+                total_rev = len(pendientes_rev)
+                pags_rev = max(1, (total_rev + POR_PAGINA_REV - 1) // POR_PAGINA_REV)
+                if "rev_nom_pagina" not in st.session_state:
+                    st.session_state.rev_nom_pagina = 1
+                pag_rev = min(st.session_state.rev_nom_pagina, pags_rev)
+                desde_rev = (pag_rev - 1) * POR_PAGINA_REV
+
+                for caso in pendientes_rev[desde_rev:desde_rev + POR_PAGINA_REV]:
+                    doc_rev = str(caso.get("documento") or "")
+                    with st.container(border=True):
+                        st.markdown(f"**Documento:** `{doc_rev}`")
+
+                        # Cada nombre con sus visitas, sus fechas y su celular:
+                        # es lo que permite decidir. Dos nombres que comparten
+                        # celular suelen ser la misma persona; fechas el mismo
+                        # día con nombres muy distintos suelen ser dos.
+                        resumen_nombres = {}
+                        for h in por_documento.get(doc_rev, []):
+                            nom_h = str(h.get("nombre_legado") or "").strip().upper()
+                            if not nom_h:
+                                continue
+                            datos_n = resumen_nombres.setdefault(
+                                nom_h, {"visitas": 0, "fechas": [], "celulares": set()})
+                            datos_n["visitas"] += 1
+                            if h.get("fecha"):
+                                datos_n["fechas"].append(str(h["fecha"])[:10])
+                            cel_h = str(h.get("celular_legado") or "").strip()
+                            if cel_h:
+                                datos_n["celulares"].add(cel_h)
+
+                        if not resumen_nombres:
+                            # La historia pudo cambiar desde que se llenó la
+                            # tabla de revisión. Se muestra lo que quedó
+                            # apuntado y se deja descartar el caso.
+                            st.caption("Ya no hay historias con nombre bajo este "
+                                       "documento. Quedó apuntado: "
+                                       f"{caso.get('nombres', '')}")
+
+                        # Se propone primero el nombre con MÁS APELLIDOS: un
+                        # apellido de más es información, una abreviatura es
+                        # información perdida. A igualdad, el de la historia más
+                        # reciente, que es la última vez que alguien lo escribió
+                        # mirando al paciente. Es la misma regla con la que se
+                        # crearon las 85 fichas de la migración, para que la
+                        # pantalla no contradiga a lo ya hecho.
+                        # Tres ordenaciones estables encadenadas: la última
+                        # manda y las anteriores deshacen los empates.
+                        opciones_nom = sorted(resumen_nombres)          # alfabético
+                        opciones_nom.sort(                              # más reciente
+                            key=lambda n: max(resumen_nombres[n]["fechas"] or [""]),
+                            reverse=True)
+                        opciones_nom.sort(                              # más apellidos
+                            key=lambda n: len(n.split()), reverse=True)
+                        for nom_r in opciones_nom:
+                            d_n = resumen_nombres[nom_r]
+                            fechas_n = sorted(d_n["fechas"])
+                            rango = ""
+                            if fechas_n:
+                                rango = (fechas_n[0] if fechas_n[0] == fechas_n[-1]
+                                         else f"{fechas_n[0]} → {fechas_n[-1]}")
+                            cels = ", ".join(sorted(d_n["celulares"])) or "sin celular"
+                            st.markdown(
+                                f"- **{nom_r}** — {d_n['visitas']} visita(s)"
+                                + (f" · {rango}" if rango else "")
+                                + f" · {cels}")
+
+                        c_r1, c_r2 = st.columns([3, 2])
+                        nombre_elegido = c_r1.selectbox(
+                            "Si es la misma persona, ¿cuál es el nombre correcto?",
+                            options=opciones_nom or ["(sin nombres)"],
+                            key=f"rev_nom_sel_{doc_rev}",
+                            disabled=not opciones_nom)
+
+                        b_r1, b_r2 = c_r2.columns(2)
+                        es_misma = b_r1.button(
+                            "✅ Misma persona", key=f"rev_nom_misma_{doc_rev}",
+                            use_container_width=True, disabled=not opciones_nom,
+                            help="Crea la ficha con el nombre elegido.")
+                        son_dos = b_r2.button(
+                            "👥 Son distintas", key=f"rev_nom_dos_{doc_rev}",
+                            use_container_width=True,
+                            help="No crea ninguna ficha: cada historia sigue "
+                                 "mostrándose con su propio nombre.")
+
+                        if es_misma and opciones_nom:
+                            # El celular solo si tiene forma de celular
+                            # colombiano: un número equivocado es peor que
+                            # ninguno, porque el CRM manda WhatsApp a ese
+                            # número.
+                            cel_bueno = None
+                            for h in sorted(por_documento.get(doc_rev, []),
+                                            key=lambda x: str(x.get("fecha") or ""),
+                                            reverse=True):
+                                cand_cel = str(h.get("celular_legado") or "").strip()
+                                if re.fullmatch(r"3\d{9}", cand_cel):
+                                    cel_bueno = cand_cel
+                                    break
+                            # La ocupación y la dirección de esta persona ya
+                            # están sacadas del Excel viejo (fase 26), esperando
+                            # a que su ficha exista. Si se crea sin ellas, la
+                            # ficha nace vacía y el dato se queda ahí sin que
+                            # nadie vuelva a buscarlo: 66 de los 76 casos tienen
+                            # algo guardado.
+                            del_excel = {}
+                            try:
+                                guardado = (supabase.table("importado_excel_historias")
+                                            .select("ocupacion_limpia,direccion")
+                                            .eq("documento", doc_rev).execute().data or [])
+                                if guardado:
+                                    if guardado[0].get("ocupacion_limpia"):
+                                        del_excel["ocupacion"] = guardado[0]["ocupacion_limpia"]
+                                    if guardado[0].get("direccion"):
+                                        del_excel["direccion"] = guardado[0]["direccion"]
+                            except Exception as e:
+                                # Que no haya datos del Excel no impide crear la
+                                # ficha, pero sí hay que decirlo: si no, el dato
+                                # se pierde en silencio.
+                                reportar_fallo(
+                                    f"buscar la ocupación y la dirección guardadas "
+                                    f"del documento {doc_rev}", e, aviso=False)
+
+                            try:
+                                supabase.table("pacientes").insert({
+                                    "documento": doc_rev,
+                                    "nombre_completo": nombre_elegido,
+                                    "celular": cel_bueno,
+                                    "habeas_data": False,
+                                    **del_excel,
+                                    **sello_auditoria(),
+                                }).execute()
+                                supabase.table("respaldo_fichas_creadas").upsert({
+                                    "documento": doc_rev,
+                                    "nombre": nombre_elegido,
+                                    "celular": cel_bueno,
+                                }).execute()
+                                supabase.table("revision_nombres_duplicados").update({
+                                    "decision": "misma_persona",
+                                    "resuelto_por": st.session_state.get(
+                                        "user_info", {}).get("nombre", "Desconocido"),
+                                    "resuelto_el": now_co().isoformat(),
+                                }).eq("documento", doc_rev).execute()
+                                limpiar_cache_datos()
+                                st.session_state.global_toast = (
+                                    f"✅ Ficha creada: {nombre_elegido}"
+                                    + (" (con la ocupación y la dirección del "
+                                       "registro viejo)" if del_excel else ""))
+                                st.rerun()
+                            except Exception as e:
+                                reportar_fallo(
+                                    f"crear la ficha del documento {doc_rev}", e)
+
+                        if son_dos:
+                            try:
+                                supabase.table("revision_nombres_duplicados").update({
+                                    "decision": "personas_distintas",
+                                    "resuelto_por": st.session_state.get(
+                                        "user_info", {}).get("nombre", "Desconocido"),
+                                    "resuelto_el": now_co().isoformat(),
+                                }).eq("documento", doc_rev).execute()
+                                limpiar_cache_datos()
+                                st.session_state.global_toast = (
+                                    "👥 Marcado como personas distintas: no se creó "
+                                    "ninguna ficha.")
+                                st.rerun()
+                            except Exception as e:
+                                reportar_fallo(
+                                    f"marcar el documento {doc_rev} como dos personas", e)
+
+                if pags_rev > 1:
+                    rv1, rv2, rv3 = st.columns([1, 2, 1])
+                    if rv1.button("◀ Anterior", key="rev_nom_prev",
+                                  disabled=(pag_rev == 1)):
+                        st.session_state.rev_nom_pagina = pag_rev - 1
+                        st.rerun()
+                    rv2.markdown(
+                        f"<div style='text-align:center; padding-top:8px;'>"
+                        f"{pag_rev} / {pags_rev}</div>", unsafe_allow_html=True)
+                    if rv3.button("Siguiente ▶", key="rev_nom_next",
+                                  disabled=(pag_rev == pags_rev)):
+                        st.session_state.rev_nom_pagina = pag_rev + 1
+                        st.rerun()
+
 elif modulo == "📈 Analítica y Estadísticas":
-    styled_header("Dashboard Analítico y Respaldo General", "📈")
+    styled_header("Dashboard Analítico", "📈")
     
     with st.spinner("Cargando datos de ventas..."):
         ventas_db = _ventas_activas_cacheadas()
@@ -11110,10 +11616,11 @@ elif modulo == "📈 Analítica y Estadísticas":
     # De lo general a lo particular. Antes se abría por ventas, que es solo
     # la mitad de la historia: se veía cuánto se facturó sin saber si el
     # mes dio ganancia. Ahora lo primero es el resultado.
+    # «Respaldo» (y «Qué se cambió») se mudó a ⚙️ Configuración.
     (tab_an_resumen, tab_an_ventas, tab_an_gastos, tab_an_mensual,
-     tab_an_nomina, tab_an_respaldo) = st.tabs(
+     tab_an_nomina) = st.tabs(
         ["📊 Resumen", "📈 Ventas", "💸 Gastos", "📆 Las cuentas",
-         "👥 Nómina", "💾 Respaldo"])
+         "👥 Nómina"])
 
     # =================================================================
     # PESTAÑA: RESUMEN
@@ -11546,7 +12053,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                     if not _sin_clas.empty:
                         st.caption(f"⚠️ {_money_md(_sin_clas.iloc[0]['Monto'])} de ese mes "
                                    f"están sin clasificar. Puedes corregirlos en "
-                                   f"Cuadre de Caja → Reclasificar Gastos Recientes.")
+                                   f"Caja → Corregir Gastos Recientes.")
 
 
 
@@ -12230,7 +12737,293 @@ elif modulo == "📈 Analítica y Estadísticas":
     # =================================================================
     # PESTAÑA: RESPALDO
     # =================================================================
+elif modulo == "⚙️ Configuración":
+    styled_header("Configuración", "⚙️")
+    st.caption("Lo que se toca poco: la lista de laboratorios, los mensajes de "
+               "WhatsApp del CRM, el respaldo de la base y el historial de "
+               "correcciones.")
+    tab_usuarios, tab_labs, tab_plantillas, tab_an_respaldo = st.tabs(
+        ["👥 Usuarios", "🔬 Laboratorios", "💬 Plantillas WhatsApp", "💾 Respaldo y cambios"])
+
+    with tab_usuarios:
+        st.markdown("### 👥 Quién entra a la app")
+        _filas_u = _filas_usuarios()
+        if _filas_u is None:
+            st.warning("⚠️ No se pudo leer la tabla de usuarios (o falta correr "
+                       "`migraciones/fase30_usuarios.sql`). Mientras tanto se entra con "
+                       "la lista escrita en el código, y aquí no se puede cambiar nada.")
+        else:
+            st.caption("Rol, si entra a Consultorio y si tiene acceso. Quitarle el acceso a "
+                       "alguien vale desde su siguiente clic. Las contraseñas se guardan "
+                       "cifradas: nadie, ni desde aquí, puede ver la de otro.")
+            _todos_u = usuarios_de_la_app(con_inactivos=True)
+            _yo_u = st.session_state.user_info.get("id")
+
+            def _guardar_usuario(usuario, cambios, antes):
+                supabase.table("usuarios_app").update(
+                    {**cambios, **sello_auditoria()}).eq("usuario", usuario).execute()
+                anotar_cambios("usuarios_app", usuario, antes, cambios)
+                _filas_usuarios.clear()
+
+            def _abrir_usuario(u):
+                st.session_state.usuario_editando = u
+
+            def _cerrar_usuario():
+                st.session_state.pop("usuario_editando", None)
+
+            for _u, _d in sorted(_todos_u.items(), key=lambda x: (not x[1]["activo"], x[1]["nombre"])):
+                with st.container(border=True, key=f"usr_{_u}"):
+                    st.markdown(
+                        f"**{_d['nombre']}** · `{_u}` · {ROLES.get(_d['rol'], _d['rol'])}"
+                        + (" · 🩺 Consultorio" if _d["consultorio"] and _d["rol"] == "admin" else "")
+                        + ("" if _d["activo"] else " · ⛔ **sin acceso**")
+                        + (" · *(tú)*" if _u == _yo_u else ""))
+                    if st.session_state.get("usuario_editando") != _u:
+                        st.button("✏️ Cambiar", key=f"usr_editar_{_u}",
+                                  on_click=_abrir_usuario, args=(_u,))
+                        continue
+                    ue1, ue2, ue3 = st.columns([2, 1, 1])
+                    _rol_n = ue1.selectbox("Rol", list(ROLES), index=list(ROLES).index(_d["rol"]),
+                                           format_func=ROLES.get, key=f"usr_rol_{_u}")
+                    _con_n = ue2.checkbox("Entra a Consultorio", value=_d["consultorio"],
+                                          key=f"usr_cons_{_u}",
+                                          help="Solo cuenta para administradores: ve las "
+                                               "historias clínicas.")
+                    _act_n = ue3.checkbox("Tiene acceso", value=_d["activo"], key=f"usr_act_{_u}")
+                    _cambios_u = {k: v for k, v in
+                                  {"rol": _rol_n, "consultorio": _con_n, "activo": _act_n}.items()
+                                  if v != _d[k]}
+                    ub1, ub2 = st.columns(2)
+                    if ub1.button("💾 Guardar", type="primary", use_container_width=True,
+                                  key=f"usr_guardar_{_u}", disabled=not _cambios_u):
+                        _prob_u = problema_al_cambiar(_u, _cambios_u, _yo_u, _todos_u)
+                        if _prob_u:
+                            st.error(f"⚠️ {_prob_u}")
+                        else:
+                            try:
+                                _guardar_usuario(_u, _cambios_u, _d)
+                            except Exception as _e_u:
+                                reportar_fallo(f"guardar el usuario {_u}", _e_u)
+                            else:
+                                _cerrar_usuario()
+                                st.session_state.global_toast = f"Usuario {_d['nombre']} actualizado."
+                                st.rerun()
+                    ub2.button("Cerrar", use_container_width=True, key=f"usr_cerrar_{_u}",
+                               on_click=_cerrar_usuario)
+
+                    st.markdown("**🔑 Nueva contraseña**")
+                    uc1, uc2, uc3 = st.columns([2, 2, 1])
+                    _c1 = uc1.text_input("Contraseña nueva", type="password", key=f"usr_c1_{_u}")
+                    _c2 = uc2.text_input("Repítela", type="password", key=f"usr_c2_{_u}")
+                    if uc3.button("Cambiar", use_container_width=True, key=f"usr_clave_{_u}"):
+                        _prob_c = problema_clave(_c1, _c2)
+                        if _prob_c:
+                            st.error(f"⚠️ {_prob_c}")
+                        else:
+                            try:
+                                supabase.table("usuarios_app").update({
+                                    "hash": bcrypt.hashpw(_c1.encode(), bcrypt.gensalt()).decode(),
+                                    **sello_auditoria()}).eq("usuario", _u).execute()
+                                # Solo que cambió: ni la contraseña ni su hash.
+                                anotar_cambios("usuarios_app", _u, {"contraseña": "la anterior"},
+                                               {"contraseña": "cambiada"})
+                                _filas_usuarios.clear()
+                            except Exception as _e_c:
+                                reportar_fallo(f"cambiar la contraseña de {_u}", _e_c)
+                            else:
+                                _cerrar_usuario()
+                                st.session_state.global_toast = (
+                                    f"Contraseña de {_d['nombre']} cambiada.")
+                                st.rerun()
+
+            with st.expander("➕ Nuevo usuario"):
+                with st.form("form_nuevo_usuario", clear_on_submit=True):
+                    nu1, nu2 = st.columns(2)
+                    _nu_user = nu1.text_input("Usuario (normalmente, la cédula)")
+                    _nu_nombre = nu2.text_input("Nombre", placeholder="Ej: Ana (Asesora)")
+                    nu3, nu4 = st.columns(2)
+                    _nu_rol = nu3.selectbox("Rol", list(ROLES), format_func=ROLES.get)
+                    _nu_cons = nu4.checkbox("Entra a Consultorio")
+                    nu5, nu6 = st.columns(2)
+                    _nu_c1 = nu5.text_input("Contraseña", type="password")
+                    _nu_c2 = nu6.text_input("Repite la contraseña", type="password")
+                    _nu_ok = st.form_submit_button("➕ Crear usuario", type="primary")
+                if _nu_ok:
+                    _prob_n = problema_usuario_nuevo(_nu_user, _nu_nombre, _nu_rol,
+                                                     _nu_c1, _nu_c2, _todos_u)
+                    if _prob_n:
+                        st.error(f"⚠️ {_prob_n}")
+                    else:
+                        _u_n = normalizar_usuario(_nu_user)
+                        try:
+                            supabase.table("usuarios_app").insert({
+                                "usuario": _u_n, "nombre": _nu_nombre.strip(), "rol": _nu_rol,
+                                "hash": bcrypt.hashpw(_nu_c1.encode(), bcrypt.gensalt()).decode(),
+                                "consultorio": bool(_nu_cons), "activo": True,
+                                "creado_por": st.session_state.user_info.get("nombre"),
+                            }).execute()
+                            anotar_cambios("usuarios_app", _u_n, {"estado": "no existía"},
+                                           {"estado": f"creado como {ROLES[_nu_rol]}"})
+                            _filas_usuarios.clear()
+                        except Exception as _e_n:
+                            reportar_fallo(f"crear el usuario {_u_n}", _e_n)
+                        else:
+                            st.session_state.global_toast = (
+                                f"Usuario {_nu_nombre.strip()} creado. Ya puede entrar con "
+                                f"«{_u_n}» y su contraseña.")
+                            st.rerun()
+
+    if "tpl_anual" not in st.session_state:
+        try:
+            tpl_db = supabase.table("configuracion").select("clave,valor").in_("clave", ["tpl_anual","tpl_cumple"]).execute().data or []
+            tpl_map = {r["clave"]: r["valor"] for r in tpl_db}
+        except Exception:
+            tpl_map = {}
+        st.session_state.tpl_anual = tpl_map.get("tpl_anual", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Ha pasado un año desde tu último examen visual y queremos invitarte a tu control anual para cuidar de tu salud visual. ¿Te gustaría agendar una cita?")
+        st.session_state.tpl_cumple = tpl_map.get("tpl_cumple", "¡Feliz cumpleaños, [NOMBRE]! 🥳 Te deseamos un día maravilloso de parte de todo el equipo de Boomerang Visión. Queremos regalarte un descuento especial del 20% en tu próximo par de lentes o montura en este mes. ¡Te esperamos!")
+
+    with tab_labs:
+        st.markdown("### Configuración de Laboratorios Externos")
+        st.caption("Esta lista es la que sale en TODAS partes: al asignarle "
+                   "laboratorio a un trabajo y al registrar su factura. "
+                   "Corregir un nombre aquí lo corrige en todo el historial.")
+
+        _cat = _catalogo_laboratorios()
+        _nombres_cat = [l["nombre"] for l in _cat]
+
+        # --- añadir ---
+        nuevo_lab = st.text_input(
+            "Agregar Nuevo Laboratorio:", placeholder="Ej: OPTILAB BOGOTÁ",
+            key="nuevo_lab_input").strip().upper()
+        # El parecido se avisa mientras se escribe: después de guardar ya
+        # hay dos laboratorios donde debía haber uno.
+        _parecido_nuevo = laboratorio_parecido(nuevo_lab, _nombres_cat) if nuevo_lab else None
+        if nuevo_lab and nuevo_lab in _nombres_cat:
+            st.info(f"**{nuevo_lab}** ya está en la lista.")
+        elif _parecido_nuevo:
+            st.warning(f"⚠️ «{nuevo_lab}» se parece mucho a **{_parecido_nuevo}**, "
+                       f"que ya existe. Así fue como entró «CERLENS» cuando ya "
+                       f"estaba CERLENTS. Si es el mismo, no lo añadas.")
+        if st.button("➕ Añadir Laboratorio", type="primary",
+                     disabled=not nuevo_lab or nuevo_lab in _nombres_cat):
+            if registrar_laboratorio(nuevo_lab):
+                st.session_state.global_toast = f"{nuevo_lab} añadido."
+                st.session_state.trigger_clear_laboratorio = True
+                st.rerun()
+            else:
+                st.error("⚠️ No se pudo añadir. Puede que ya exista o que falte "
+                         "crear la tabla en Supabase.")
+
+        st.divider()
+        if not _cat:
+            st.info("Aún no has registrado laboratorios externos.")
+        else:
+            st.markdown("**Laboratorios registrados:**")
+            st.caption("Ocultar NO borra nada: el laboratorio desaparece de los "
+                       "desplegables pero su historial de facturas y trabajos "
+                       "sigue intacto. Es para los que ya no se usan.")
+            for _l in _cat:
+                _nom, _act, _lid = _l["nombre"], _l["activo"], _l["id"]
+                # La clave de los widgets no puede depender de que la fila
+                # traiga id: dos filas sin id compartirían widget.
+                _k = _lid if _lid is not None else _nom
+                with st.container(border=True):
+                    lc1, lc2, lc3 = st.columns([4, 2, 2])
+                    lc1.markdown(f"🏭 **{_nom}**" + ("" if _act else "  ·  *oculto*"))
+
+                    with lc2.popover("✏️ Renombrar", use_container_width=True):
+                        _nvo = st.text_input(
+                            "Nombre correcto:", value=_nom,
+                            key=f"ren_lab_{_k}").strip().upper()
+                        _choca = _nvo in [n for n in _nombres_cat if n != _nom]
+                        if _choca:
+                            st.error(f"Ya existe otro laboratorio llamado {_nvo}.")
+                        st.caption("Se cambia aquí y en todas sus facturas y "
+                                   "trabajos, de una vez.")
+                        if st.button("Guardar nombre", key=f"btn_ren_{_k}",
+                                     disabled=not _nvo or _nvo == _nom or _choca):
+                            try:
+                                supabase.table("laboratorios").update(
+                                    {"nombre": _nvo, **sello_auditoria()}
+                                ).eq(*(("id", _lid) if _lid is not None
+                                       else ("nombre", _nom))).execute()
+                                # En cascada: si el nombre solo cambiara en el
+                                # catálogo, el historial quedaría apuntando a un
+                                # laboratorio que ya no existe con ese nombre.
+                                for _tabla, _col in (("facturas_laboratorio", "laboratorio"),
+                                                     ("ventas_facturacion", "laboratorio")):
+                                    try:
+                                        supabase.table(_tabla).update({_col: _nvo}) \
+                                            .eq(_col, _nom).execute()
+                                    except Exception as e:
+                                        # Justo lo que la cascada evita: sin
+                                        # esto, el historial queda apuntando
+                                        # a un laboratorio que ya no existe
+                                        # con ese nombre.
+                                        reportar_fallo(
+                                            f"El laboratorio pasó a llamarse "
+                                            f"{_nvo}, pero en {_tabla} siguen "
+                                            f"{_nom}: ese historial va a "
+                                            "aparecer como de otro laboratorio", e)
+                                st.session_state.global_toast = f"{_nom} ahora es {_nvo}."
+                                limpiar_cache_datos()
+                                st.rerun()
+                            except Exception as _e_ren:
+                                st.error(f"No se pudo renombrar: {_e_ren}")
+
+                    _etq = "🙈 Ocultar" if _act else "👁️ Mostrar"
+                    if lc3.button(_etq, key=f"ocultar_lab_{_k}",
+                                  use_container_width=True):
+                        try:
+                            supabase.table("laboratorios").update(
+                                {"activo": not _act, **sello_auditoria()}
+                            ).eq(*(("id", _lid) if _lid is not None
+                                   else ("nombre", _nom))).execute()
+                            st.session_state.global_toast = (
+                                f"{_nom} " + ("oculto." if _act else "visible otra vez."))
+                            limpiar_cache_datos()
+                            st.rerun()
+                        except Exception:
+                            st.error("Para ocultar hace falta la columna 'activo' "
+                                     "en la tabla laboratorios (migración fase 17).")
+
+    with tab_plantillas:
+        st.markdown("### Personaliza tus Mensajes de WhatsApp")
+        st.caption("Usa la etiqueta [NOMBRE] para insertar automáticamente el nombre del paciente.")
+        st.session_state.tpl_anual = st.text_area(
+            "Plantilla Control Anual", value=st.session_state.tpl_anual, height=100,
+            help="Aquí también puedes usar [TIEMPO]: se cambia por el tiempo real "
+                 "que lleva ese paciente sin venir ('1 año', '3 años y 2 meses'). "
+                 "Sirve para no decirle 'ha pasado un año' a quien lleva seis sin "
+                 "aparecer. Ejemplo: 'Han pasado [TIEMPO] desde tu último examen'.")
+        st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=100)
+        if st.button("💾 Guardar Plantillas", type="primary"):
+            try:
+                supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
+                supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
+                st.success("¡Plantillas guardadas permanentemente en la base de datos!")
+            except Exception as e:
+                # Antes esto mostraba st.success: un mensaje verde para un
+                # guardado que NO ocurrió. La plantilla se perdía al
+                # cerrar la sesión y el usuario creía que estaba guardada.
+                st.warning(
+                    "⚠️ Las plantillas quedaron cambiadas **solo para esta "
+                    "sesión**: no se pudieron guardar en la base, así que al "
+                    "cerrar se pierden.")
+                reportar_fallo(
+                    "No se pudieron guardar las plantillas de WhatsApp en la "
+                    "base de datos (hay que crear la tabla 'configuracion' "
+                    "con columnas clave/valor)", e, aviso=False)
+
+# ------------------------------------------
+# MÓDULO 7: ANALÍTICA Y GRÁFICO AGRUPADO
+# ------------------------------------------
+
     with tab_an_respaldo:
+        ventas_db = _ventas_activas_cacheadas()
+        gastos_db = [g for g in gastos_vigentes(_gastos_cacheados())
+                     if str(g.get("categoria_gasto") or "")
+                     not in (CATEGORIA_NO_CONTABLE, CATEGORIA_DEVOLUCION)]
         # -------------------------------------------------------------
         # Qué se cambió: el historial de correcciones (fase 28)
         # -------------------------------------------------------------

@@ -74,22 +74,29 @@ datos de un paciente en un formulario tras un clic en "Editar") -- es seguro
 SIEMPRE que la asignación ocurra en el código ANTES de que ese widget específico
 se declare en esa misma pasada del script.
 
-### 3. `st.tabs()` no se puede cambiar de pestaña activa desde Python
+### 3. Cambiar de pestaña desde Python: sí se puede, con `key` y `on_change`
 
-No hay forma de forzar programáticamente cuál pestaña queda visible. Ya se
-intentó (y se descartó) reemplazar `st.tabs()` por botones en columnas para poder
-controlar la posición/selección -- funcionalmente funcionaba, pero el usuario
-prefirió estéticamente las pestañas nativas y se revirtió. **No propongas
-reemplazar `st.tabs()` por botones a menos que te lo pidan explícitamente
-sabiendo el trade-off:** se gana control de navegación, se pierde la apariencia
-plana de pestaña nativa (los botones de Streamlit se ven como botones, no como
-tabs, incluso con CSS).
+Hasta Streamlit 1.4x no había forma, y esta regla decía lo contrario. Con la
+versión del proyecto (1.67) `st.tabs` acepta `key=` y `on_change="rerun"`:
+entonces la pestaña abierta vive en `st.session_state[key]` (su etiqueta) y
+se puede cambiar desde un callback, antes de que las pestañas se dibujen
+(regla 2). Es lo que hace «🔍 Buscar Factura» en Facturación:
 
-Si necesitas "llevar" al usuario a una pestaña específica después de una acción
-(ej: un botón "Revisar" que debería abrir la pestaña de Admisión), lo máximo que
-se puede hacer es: prellenar los campos de esa pestaña vía session_state (ver
-regla 2) y mostrar un `st.info()` claro indicando en qué pestaña están esos datos
-cargados. El usuario tiene que hacer el clic manual para verla.
+```python
+tabs = st.tabs([TAB_A, TAB_B], key="tabs_x", on_change="rerun")
+
+def _ir_a_b(numero):           # on_click de un botón
+    st.session_state.campo_de_b = numero      # prellenar la pestaña
+    st.session_state.tabs_x = TAB_B            # y abrirla
+```
+
+Cuidado: con `on_change` cada cambio de pestaña vuelve a ejecutar el script.
+Y NO te saltes el contenido de las pestañas cerradas con `tab.open`: un
+widget que no se dibuja pierde su valor, y se borraría lo escrito a medias
+(una venta, un formulario). Dibuja todas siempre.
+
+Sigue sin valer la pena reemplazar `st.tabs()` por botones: ya se intentó y
+el usuario prefirió las pestañas nativas.
 
 ### 4. Estilizar `st.tabs()` con CSS dirigido a clases internas de BaseWeb NO es confiable
 

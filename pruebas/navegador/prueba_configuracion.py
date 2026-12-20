@@ -1,0 +1,83 @@
+"""
+⚙️ Configuración junta lo que se toca poco.
+
+  · Laboratorios, Plantillas de WhatsApp y Respaldo están ahí, y
+    funcionan (la lista de laboratorios sale, las plantillas traen su
+    texto, el respaldo tiene su botón y «Qué se cambió»).
+  · Y ya no están donde estaban: ni «Gestionar Laboratorios» en Control
+    de Trabajos, ni «Plantillas» en CRM, ni «Respaldo» en Analítica.
+  · Los módulos de donde salieron siguen funcionando.
+"""
+import asyncio
+import pathlib
+import re
+import sys
+
+from playwright.async_api import async_playwright
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
+from comun import (app_corriendo, entrar, exige_navegador, ok, quieta,  # noqa: E402
+                   terminar)
+
+
+async def pestanas(pg):
+    return [(await t.inner_text()).strip() for t in await pg.get_by_role("tab").all()]
+
+
+async def abrir(pg, modulo):
+    await pg.get_by_role("button", name=re.compile(modulo)).first.click()
+    await quieta(pg)
+    await pg.wait_for_timeout(1000)
+
+
+async def main(url):
+    async with async_playwright() as p:
+        nav = await p.chromium.launch(executable_path=exige_navegador())
+        pg = await nav.new_page(viewport={"width": 1500, "height": 1300})
+        errores = []
+        pg.on("pageerror", lambda e: errores.append(str(e)))
+        await entrar(pg, url)
+
+        print("== Configuración ==")
+        await abrir(pg, "Configuración")
+        t = await pestanas(pg)
+        ok("tiene sus pestañas",
+           any("Laboratorios" in x for x in t) and any("Plantillas" in x for x in t)
+           and any("Respaldo" in x for x in t), str(t))
+        ok("tiene también Usuarios", any("Usuarios" in x for x in t), str(t))
+        await pg.get_by_role("tab", name=re.compile("Laboratorios")).click()
+        await quieta(pg)
+        ok("la lista de laboratorios sale",
+           "Configuración de Laboratorios Externos" in await pg.inner_text("body"))
+        await pg.get_by_role("tab", name=re.compile("Plantillas")).click()
+        await quieta(pg)
+        plantilla = await pg.get_by_role("textbox", name="Plantilla Control Anual").input_value()
+        ok("las plantillas traen su texto", "[NOMBRE]" in plantilla, plantilla[:60])
+        await pg.get_by_role("tab", name=re.compile("Respaldo")).click()
+        await quieta(pg)
+        cuerpo = await pg.inner_text("body")
+        ok("el respaldo tiene su botón", "Generar Respaldo Completo" in cuerpo)
+        ok("y «Qué se cambió»", "Qué se cambió" in cuerpo)
+
+        print("\n== y ya no están donde estaban ==")
+        await abrir(pg, "Control de Trabajos")
+        ok("Control de Trabajos sin «Gestionar Laboratorios»",
+           not any("Gestionar" in x for x in await pestanas(pg)), str(await pestanas(pg)))
+        ok("pero con sus trabajos", "Configuración de Laboratorios Externos" not in await pg.inner_text("body"))
+        await abrir(pg, "CRM")
+        t = await pestanas(pg)
+        ok("CRM sin «Plantillas»", not any("Plantillas" in x for x in t) and any("Control Anual" in x for x in t), str(t))
+        await abrir(pg, "Analítica")
+        t = await pestanas(pg)
+        ok("Analítica sin «Respaldo»", not any("Respaldo" in x for x in t) and any("Resumen" in x for x in t), str(t))
+
+        ok("ningún error de Streamlit en pantalla",
+           await pg.locator('[data-testid="stException"]').count() == 0)
+        ok("sin errores de javascript", not errores, str(errores[:2]))
+        await nav.close()
+    terminar()
+
+
+if __name__ == "__main__":
+    with app_corriendo() as app:
+        asyncio.run(main(app.url))

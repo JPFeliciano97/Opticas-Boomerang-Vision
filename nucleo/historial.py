@@ -15,7 +15,9 @@ filas a partir de la fila de antes y lo que se va a escribir.
 
 # Lo que no se anota: el propio sello de auditoría (cambia siempre y no
 # es un dato) y las columnas internas.
-NO_SE_ANOTAN = {"modificado_por", "modificado_fecha"}
+NO_SE_ANOTAN = {"modificado_por", "modificado_fecha",
+                # El hash de una contraseña nunca va al historial.
+                "hash"}
 
 
 def _texto(valor):

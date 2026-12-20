@@ -1,0 +1,129 @@
+"""
+Los gastos que se repiten, listos para registrarlos de un toque.
+
+La nómina es el 40 % de todos los gastos (178 de 444 desde agosto) y
+casi siempre del mismo valor: 40.000 en 6 de cada 10. Los buses son
+10.000; la consulta de la Dra. Astrid, siempre 50.000. Y cada vez se
+escribía a mano el concepto, el valor y la categoría.
+
+Además, el mismo concepto salía escrito de varias maneras: la nómina de
+Rosa como «NOMINA ROSA» (75), «PAGO NOMINA ROSA» (11) y «ROSA NOMINA»
+(6). Aquí esas variantes cuentan juntas, y el botón propone siempre un
+solo nombre, así que dejan de crearse variantes nuevas.
+
+Esto calcula, a partir de los gastos de los últimos días, cuáles se
+repiten y con qué valor, categoría, tipo y forma de pago. La pantalla
+solo RELLENA el formulario: guardar sigue siendo un toque aparte, con
+el freno al doble clic y la confirmación de los valores altos.
+"""
+import unicodedata
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+TZ_CO = timezone(timedelta(hours=-5))
+
+# Palabras que no distinguen un concepto de otro: «PAGO NOMINA ROSA» y
+# «NOMINA ROSA» son lo mismo.
+RELLENO = {"PAGO", "PAGOS", "DE", "DEL", "LA", "EL", "LOS", "LAS", "A", "AL", "Y"}
+
+# Lo que no se propone: no son gastos que alguien registre a mano cada día.
+CATEGORIAS_FUERA = {"NO ES UN GASTO", "DEVOLUCIÓN POR ANULACIÓN"}
+
+
+def _sin_tildes(texto):
+    return "".join(c for c in unicodedata.normalize("NFD", texto)
+                   if unicodedata.category(c) != "Mn")
+
+
+def clave_concepto(descripcion):
+    """La misma clave para las variantes de un mismo concepto.
+
+    «PAGO NOMINA ROSA», «Rosa nómina» y «NOMINA ROSA» -> «NOMINA ROSA».
+    Las palabras se ordenan: el orden en que alguien las escribió no
+    cambia de qué gasto se trata.
+    """
+    palabras = _sin_tildes(" ".join(str(descripcion or "").split()).upper()).split()
+    utiles = sorted({p for p in palabras if p not in RELLENO})
+    return " ".join(utiles)
+
+
+def _fecha(valor):
+    try:
+        dt = datetime.fromisoformat(str(valor).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=TZ_CO)
+    return dt
+
+
+def _moda(valores, por_reciente=None):
+    """El valor que más se repite. Si empatan, el más reciente."""
+    cuenta = Counter(v for v in valores if v not in (None, ""))
+    if not cuenta:
+        return None
+    tope = max(cuenta.values())
+    empatados = {v for v, n in cuenta.items() if n == tope}
+    if len(empatados) == 1 or not por_reciente:
+        return next(iter(empatados)) if len(empatados) == 1 else sorted(empatados)[0]
+    for v in por_reciente:            # ya vienen del más reciente al más viejo
+        if v in empatados:
+            return v
+    return sorted(empatados)[0]
+
+
+def pagos_frecuentes(gastos, ahora, conocidos=None, metodos=None,
+                     dias=90, minimo=3, cuantos=6):
+    """
+    Los gastos que se repiten, del más frecuente al menos.
+
+    Cada uno: {"concepto", "monto", "categoria", "tipo", "metodo",
+    "veces"}. `conocidos` es {concepto: categoría} de los conceptos que la
+    casa ya tiene con nombre fijo: si un grupo coincide con uno, se usa
+    ese nombre y esa categoría. `metodos` son las formas de pago que el
+    formulario ofrece; una que no esté (DESCONOCIDO, de la migración) no
+    se propone.
+    """
+    conocidos = conocidos or {}
+    por_clave_conocida = {clave_concepto(c): c for c in conocidos}
+    desde = ahora - timedelta(days=dias)
+    grupos = {}
+    for g in gastos:
+        if str(g.get("estado") or "ACTIVO").upper() == "ANULADO":
+            continue
+        if str(g.get("categoria_gasto") or "").upper() in CATEGORIAS_FUERA:
+            continue
+        dt = _fecha(g.get("fecha_gasto"))
+        if dt is None or dt < desde:
+            continue
+        clave = clave_concepto(g.get("descripcion"))
+        if not clave:
+            continue
+        grupos.setdefault(clave, []).append((dt, g))
+
+    salida = []
+    for clave, filas in grupos.items():
+        if len(filas) < minimo:
+            continue
+        filas.sort(key=lambda x: x[0], reverse=True)          # lo más reciente primero
+        gs = [g for _, g in filas]
+        nombre = por_clave_conocida.get(clave) or _moda(
+            [" ".join(str(g.get("descripcion") or "").split()).upper() for g in gs])
+        montos = [int(round(float(g.get("monto") or 0))) for g in gs]
+        categoria = conocidos.get(nombre) or _moda(
+            [g.get("categoria_gasto") for g in gs
+             if str(g.get("categoria_gasto") or "").upper() not in ("", "SIN CLASIFICAR")])
+        tipo = _moda([str(g.get("tipo_gasto") or "DIARIO").upper() for g in gs]) or "DIARIO"
+        mets = [str(g.get("metodo_pago") or "").upper() for g in gs]
+        if metodos is not None:
+            mets = [m for m in mets if m in metodos]
+        salida.append({
+            "concepto": nombre,
+            "monto": _moda(montos, por_reciente=montos),
+            "categoria": categoria,
+            "tipo": tipo,
+            "metodo": _moda(mets, por_reciente=mets),
+            "veces": len(gs),
+        })
+    salida.sort(key=lambda f: (-f["veces"], f["concepto"]))
+    return salida[:cuantos]

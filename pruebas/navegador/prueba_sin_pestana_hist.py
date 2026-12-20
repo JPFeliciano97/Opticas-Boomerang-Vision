@@ -33,7 +33,8 @@ async def main():
             await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click()
             await pg.wait_for_timeout(6000)
 
-        for modulo, esperadas in [("Consultorio", 4), ("Óptica y Facturación", 6)]:
+        # 7 en Facturación desde «Buscar Factura».
+        for modulo, esperadas in [("Consultorio", 4), ("Óptica y Facturación", 7)]:
             print(f"\n== {modulo} ==")
             await pg.get_by_role("button", name=re.compile(modulo)).first.click()
             # esperar a que el encabezado del modulo cambie de verdad

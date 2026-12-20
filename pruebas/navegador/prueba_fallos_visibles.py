@@ -55,7 +55,7 @@ async def escribir(pg, etiqueta, valor):
 async def caso_plantillas(url):
     async with async_playwright() as p:
         nav, pg, errores = await entrar_app(p, url)
-        await pg.get_by_role("button", name=re.compile("CRM")).first.click()
+        await pg.get_by_role("button", name=re.compile("Configuración")).first.click()
         await pg.wait_for_timeout(7000)
         await pg.get_by_role("tab", name=re.compile("Plantillas")).click()
         await pg.wait_for_timeout(3000)
@@ -270,7 +270,7 @@ async def caso_gasto_del_abono(url):
            "no tenía gasto enlazado que ajustar" not in cuerpo,
            "ese era el mensaje que tapaba el fallo")
         ok("dice qué hacer para cuadrar la caja",
-           "Cuadre de Caja" in cuerpo)
+           "a mano en Caja" in cuerpo)
         ok("y el fallo queda en el panel de avisos",
            "no se pudieron guardar" in cuerpo or "no se pudo guardar" in cuerpo)
 

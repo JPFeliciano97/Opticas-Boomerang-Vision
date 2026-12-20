@@ -90,3 +90,25 @@ def problema_en_ficha(propuesto, hoy):
     if nac and nac.year < 1900:
         return "La fecha de nacimiento no parece correcta."
     return None
+
+
+# Lo que la ficha necesita para que el CRM funcione: el celular, para
+# escribirle; la fecha de nacimiento, para la lista de cumpleaños.
+CAMPOS_PARA_COMPLETAR = (("celular", "el celular"),
+                         ("fecha_nacimiento", "la fecha de nacimiento"))
+
+
+def lo_que_falta(paciente):
+    """
+    Los campos de CAMPOS_PARA_COMPLETAR que la ficha no tiene, en orden.
+
+    Un celular «N/A» o con solo guiones cuenta como vacío: es lo que
+    quedó de las fichas migradas.
+    """
+    falta = []
+    for campo, _ in CAMPOS_PARA_COMPLETAR:
+        valor = paciente.get(campo)
+        vacio = (not solo_digitos(valor)) if campo == "celular" else _fecha(valor) is None
+        if vacio:
+            falta.append(campo)
+    return falta
