@@ -13,7 +13,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import abrir_accion_factura, (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (abrir_accion_factura, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 

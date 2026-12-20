@@ -26,7 +26,7 @@ import sys
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import abrir_accion_factura, (app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
+from comun import (abrir_accion_factura, app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
                    fuente_app, marco_de_impresion, ok, pdf_para_imprimir,
                    terminar, texto_de_pdf)
 

@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import abrir_accion_factura, (DATOS, app_corriendo, carpeta_salida, datos_actuales,  # noqa: E402
+from comun import (abrir_accion_factura, DATOS, app_corriendo, carpeta_salida, datos_actuales,  # noqa: E402
                    entrar, exige_navegador, ok, quieta, terminar)
 
 S = carpeta_salida()
