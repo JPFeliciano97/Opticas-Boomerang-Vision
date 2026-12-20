@@ -69,10 +69,12 @@ from nucleo.formato import (ENTREGA_PENDIENTE,
                             orden_por_entrega,
                             parse_money_co,
                             sumar_dias_habiles)
-from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_NO_CONTABLE,
-                           cambios_de_gasto, fecha_co, gastos_que_cuentan,
-                           gastos_vigentes, mover_a_fecha,
-                           problema_al_corregir)
+from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
+                           CATEGORIA_NO_CONTABLE, cambios_de_gasto, fecha_co,
+                           fila_devolucion, gastos_que_cuentan,
+                           gastos_vigentes, metodo_de_devolucion,
+                           mover_a_fecha, problema_al_corregir,
+                           problema_devolucion)
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -2101,6 +2103,9 @@ CATEGORIAS_GASTO = [
     "ALIMENTACION",
     "ASEO E INSUMOS",
     "DEVOLUCIONES A CLIENTES",
+    # La anota sola la app al anular una factura. Está en la lista para
+    # poder anotarla a mano si ese guardado falla. Ver nucleo/gastos.py.
+    "DEVOLUCIÓN POR ANULACIÓN",
     "OBLIGACIONES FINANCIERAS",
     "IMPUESTOS",
     "RETIROS DEL PROPIETARIO",
@@ -3798,7 +3803,11 @@ if st.session_state.get("fallos_recientes"):
 user_rol = st.session_state.user_info["rol"]
 user_id = st.session_state.user_info["id"]
 
-clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and user_id in ["1022396649", "1024585129"]) or user_rol == "doctor_limitado" else []
+# Quién entra en Consultorio, que tiene las historias clínicas. Ser admin
+# no basta: hay que estar en esta lista. Los dos doctores y, por decisión
+# del dueño (diciembre de 2026), Rosa.
+USUARIOS_CONSULTORIO = {"1022396649", "1024585129", "39667008"}
+clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and user_id in USUARIOS_CONSULTORIO) or user_rol == "doctor_limitado" else []
 comercial_mods = ["🛍️ Óptica y Facturación", "📊 Cuadre de Caja Físico"] if user_rol in ["admin", "asesor_limitado"] else []
 # El orden sigue el trabajo: primero lo que está en el laboratorio, luego
 # lo que hay que pagarle por ello, y al final el inventario.
@@ -5814,12 +5823,52 @@ elif modulo == "🛍️ Óptica y Facturación":
                 if fac_a.get("estado") == "ANULADA": st.error("⚠️ Esta factura ya se encuentra ANULADA.")
                 else:
                     st.warning(f"⚠️ ¿Confirmas la anulación de la Factura N° **{formatear_numero_factura_display(fac_a['numero_factura'])}** de **{fac_a['titular_nombre']}** por valor de **${format_currency_co(fac_a['total'])}**?")
+
+                    # Anular es devolverle el dinero al paciente (decidido con
+                    # el dueño). Antes solo se cambiaba el estado: el cuadre
+                    # dejaba de contar la venta, así que el día en que se
+                    # vendió perdía una entrada que sí ocurrió, y la salida de
+                    # la devolución no quedaba en ningún día. Ahora la venta
+                    # sigue contando el día en que entró y la devolución sale
+                    # hoy, como un gasto de categoría propia.
+                    _abonado = int(float(fac_a.get("abono") or 0))
+                    _num_vis = formatear_numero_factura_display(fac_a["numero_factura"])
+                    devolver, metodo_dev, _prob_dev = 0, "EFECTIVO", None
+                    if _abonado > 0:
+                        st.markdown("##### 💵 Devolución al paciente")
+                        st.caption(
+                            f"El paciente pagó **${format_currency_co(_abonado)}** por esta "
+                            f"factura, contando el abono y los cobros posteriores. Lo que se "
+                            f"le devuelva sale hoy de la caja y queda como salida en el "
+                            f"cuadre de hoy; el día de la venta conserva su entrada.")
+                        dv1, dv2 = st.columns(2)
+                        devolver = parse_money_co(dv1.text_input(
+                            "Valor que se le devuelve ($)",
+                            value=format_currency_co(_abonado),
+                            key=f"dev_monto_{fac_a['numero_factura']}"))
+                        _met_def = metodo_de_devolucion(fac_a, METODOS_PAGO_GASTO)
+                        metodo_dev = dv2.selectbox(
+                            "Forma de devolución", METODOS_PAGO_GASTO,
+                            index=METODOS_PAGO_GASTO.index(_met_def),
+                            key=f"dev_metodo_{fac_a['numero_factura']}")
+                        _prob_dev = problema_devolucion(devolver, _abonado)
+                        if _prob_dev:
+                            st.error(f"⚠️ {_prob_dev}")
+                        elif devolver < _abonado:
+                            st.caption(
+                                f"Se devuelven ${format_currency_co(devolver)} de "
+                                f"${format_currency_co(_abonado)}: la diferencia se queda "
+                                f"en la caja.")
+                    else:
+                        st.caption("Esta factura no tiene nada pagado: no hay nada que devolver.")
+
                     confirmar_anulacion = st.checkbox(
                         "Entiendo que esta acción es **irreversible** y deseo anular la factura.",
                         key=f"chk_anular_{fac_a['numero_factura']}"
                     )
                     if confirmar_anulacion:
-                        if st.button("🚨 CONFIRMAR ANULACIÓN DE FACTURA", type="primary"):
+                        if st.button("🚨 CONFIRMAR ANULACIÓN DE FACTURA", type="primary",
+                                     disabled=bool(_prob_dev)):
                             # saldo=0 al anular (por robustez: una factura anulada
                             # nunca debe poder aparecer como "pendiente de cobro"
                             # en ningún reporte, incluso si alguno olvidara filtrar
@@ -5839,12 +5888,32 @@ elif modulo == "🛍️ Óptica y Facturación":
                             # creó después de la venta, anular lo inventaba.
                             _devueltos = _revertir_movimientos_de(
                                 fac_a["numero_factura"], fac_a.get("montura_codigo"))
+                            _txt_dev = ""
+                            if devolver > 0:
+                                try:
+                                    supabase.table("gastos_caja").insert(fila_devolucion(
+                                        fac_a, devolver, metodo_dev, now_co().isoformat(),
+                                        _num_vis)).execute()
+                                    _txt_dev = (f" Devolución de ${format_currency_co(devolver)} "
+                                                f"({metodo_dev}) anotada en la caja de hoy.")
+                                except Exception as _e_dev:
+                                    # La factura YA está anulada: no se deshace. Lo
+                                    # que falta es la salida de caja, y eso se dice
+                                    # con todas las letras, porque si no el cuadre
+                                    # de hoy tendrá dinero de más.
+                                    reportar_fallo(
+                                        f"anotar en la caja la devolución de "
+                                        f"${format_currency_co(devolver)} de la factura "
+                                        f"{_num_vis}. La factura SÍ quedó anulada. Anota la "
+                                        f"devolución a mano en Cuadre de Caja → Registrar "
+                                        f"Gasto, con la categoría «{CATEGORIA_DEVOLUCION}»",
+                                        _e_dev)
                             if _devueltos:
                                 st.session_state.global_toast = (
                                     "Factura ANULADA. Stock devuelto: "
-                                    + ", ".join(_devueltos) + ".")
+                                    + ", ".join(_devueltos) + "." + _txt_dev)
                             else:
-                                st.session_state.global_toast = "Factura ANULADA exitosamente."
+                                st.session_state.global_toast = "Factura ANULADA exitosamente." + _txt_dev
                             st.session_state.global_toast_icon = "🚨"
                             st.session_state.trigger_clear_anular = True
                             limpiar_cache_datos()
@@ -6587,7 +6656,11 @@ elif modulo == "📊 Cuadre de Caja Físico":
         ["💰 Resumen y Movimientos", "💸 Registrar Gasto de Caja", "📅 Gastos Mensuales"]
     )
 
-    ventas = supabase.table("ventas_facturacion").select("*").gte("fecha_venta", f"{fecha_str}T00:00:00-05:00").lte("fecha_venta", f"{fecha_str}T23:59:59-05:00").neq("estado", "ANULADA").execute().data or []
+    # Las ANULADAS también: el dinero de esa venta sí entró ese día. Antes
+    # se quitaban, y anular hoy una factura de la semana pasada le borraba
+    # a aquel cuadre una entrada que había ocurrido. La devolución sale
+    # aparte, como gasto del día en que se devuelve.
+    ventas = supabase.table("ventas_facturacion").select("*").gte("fecha_venta", f"{fecha_str}T00:00:00-05:00").lte("fecha_venta", f"{fecha_str}T23:59:59-05:00").execute().data or []
     recaudos = supabase.table("pagos_saldos").select("*").gte("fecha_pago", f"{fecha_str}T00:00:00-05:00").lte("fecha_pago", f"{fecha_str}T23:59:59-05:00").execute().data or []
     # gastos_que_cuentan y no gastos_vigentes: un gasto marcado «NO ES UN
     # GASTO» no es dinero que salió de la gaveta. Antes se restaba igual.
@@ -6669,6 +6742,8 @@ elif modulo == "📊 Cuadre de Caja Físico":
                 # útil que "Fac #MEN-... - VENTA MENOR".
                 es_venta_menor = str(v.get('numero_factura', '')).startswith('MEN-')
                 detalle_venta = v.get('descripcion', '') if es_venta_menor else f"Fac #{formatear_numero_factura_display(v['numero_factura'])} - {v['titular_nombre']}"
+                if str(v.get("estado") or "").upper() == "ANULADA":
+                    detalle_venta += " (anulada después)"
                 movimientos.append({"Hora": hora_co(v['fecha_venta']), "Tipo": "VENTA", "Detalle": detalle_venta, "Monto": _mto_venta, "Método": v['metodo_pago']})
         for r in recaudos:
             movimientos.append({"Hora": hora_co(r['fecha_pago']), "Tipo": "RECAUDO", "Detalle": f"Saldo Fac #{formatear_numero_factura_display(r['numero_factura'])}", "Monto": r['monto_pagado'], "Método": r['metodo_pago']})
@@ -6740,6 +6815,12 @@ elif modulo == "📊 Cuadre de Caja Físico":
                     "dueño. No es costo de operar, es reparto de utilidad: "
                     "mezclarlo hace que el negocio parezca menos rentable de "
                     "lo que es.\n"
+                    "- **DEVOLUCIONES A CLIENTES** — devolver parte de una "
+                    "venta que sigue en pie (un descuento después, un "
+                    "reembolso parcial). Cuenta como gasto.\n"
+                    "- **DEVOLUCIÓN POR ANULACIÓN** — la anota sola la app al "
+                    "anular una factura. Sale de la caja, pero no cuenta como "
+                    "gasto: la venta ya se quitó de lo facturado.\n"
                     "- **NO ES UN GASTO** — lo que se anotó aquí por error. "
                     "La analítica lo ignora, pero la fila no se pierde.")
         else:
@@ -7097,7 +7178,9 @@ elif modulo == "📊 Cuadre de Caja Físico":
             .gte("fecha_gasto", inicio_mes).lte("fecha_gasto", fin_mes).execute().data or [])
         ventas_mes_gm = traer_todas_las_filas(
             "ventas_facturacion",
-            filtros_fn=lambda q: q.neq("estado", "ANULADA").gte("fecha_venta", inicio_mes).lte("fecha_venta", fin_mes)
+            # Con las anuladas: para lo que ENTRÓ en caja cuentan (su
+            # devolución sale aparte, como gasto); para lo facturado, no.
+            filtros_fn=lambda q: q.gte("fecha_venta", inicio_mes).lte("fecha_venta", fin_mes)
         )
         # Antes se pedía solo 'monto': sin 'estado', los anulados parecían
         # activos y se sumaban. En diciembre de 2026 inflaba esta cifra en
@@ -7118,12 +7201,17 @@ elif modulo == "📊 Cuadre de Caja Físico":
         #   · el abono inicial de las ventas del mes, y
         #   · los saldos cobrados dentro del mes, sean de la venta que
         #     sean, incluidas ventas de meses anteriores.
-        total_facturado_mes = sum(v.get("total", 0) for v in ventas_mes_gm)
+        total_facturado_mes = sum(v.get("total", 0) for v in ventas_mes_gm
+                                  if str(v.get("estado") or "").upper() != "ANULADA")
         _fallo_ingresos = False
         try:
             _rec_mes = recaudos_por_factura(
                 [v.get("numero_factura") for v in ventas_mes_gm])
             total_abonos_mes = sum(abono_inicial(v, _rec_mes) for v in ventas_mes_gm)
+            # Para «por cobrar», solo las que siguen en pie: lo de una anulada
+            # ya no se va a cobrar, se devolvió.
+            _abonos_vivas_mes = sum(abono_inicial(v, _rec_mes) for v in ventas_mes_gm
+                                    if str(v.get("estado") or "").upper() != "ANULADA")
             total_recaudos_mes = sum(
                 int(float(p.get("monto_pagado") or 0))
                 for p in (supabase.table("pagos_saldos").select("monto_pagado")
@@ -7147,7 +7235,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
         bm3.metric("🗓️ Gastos Diarios (suma del mes)", f"${format_currency_co(total_gastos_diarios_mes)}")
         bm4.metric("✅ Balance Neto del Mes", f"${format_currency_co(balance_neto)}")
         if not _fallo_ingresos:
-            _pend_mes = total_facturado_mes - total_abonos_mes
+            _pend_mes = total_facturado_mes - _abonos_vivas_mes
             st.caption(
                 f"«Ingresos» es la plata que **entró en caja** este mes: "
                 f"${format_currency_co(total_abonos_mes)} de abonos de las ventas del mes "
@@ -10290,9 +10378,16 @@ elif modulo == "📈 Analítica y Estadísticas":
     # las diez sumas de este módulo daría cifras que no cuadran entre sí.
     _no_contables = [g for g in gastos_db
                      if str(g.get("categoria_gasto") or "") == CATEGORIA_NO_CONTABLE]
-    if _no_contables:
+    # Las devoluciones por anulación tampoco: la factura anulada ya no
+    # cuenta como facturada, así que restar además lo devuelto como gasto
+    # restaría dos veces la misma venta. (Las «DEVOLUCIONES A CLIENTES»
+    # de siempre sí cuentan: ahí la venta sigue en pie.)
+    _devoluciones_anul = [g for g in gastos_db
+                          if str(g.get("categoria_gasto") or "") == CATEGORIA_DEVOLUCION]
+    if _no_contables or _devoluciones_anul:
         gastos_db = [g for g in gastos_db
-                     if str(g.get("categoria_gasto") or "") != CATEGORIA_NO_CONTABLE]
+                     if str(g.get("categoria_gasto") or "")
+                     not in (CATEGORIA_NO_CONTABLE, CATEGORIA_DEVOLUCION)]
 
     # Las cuatro cifras de arriba eran todas de ventas: se podía abrir el
     # módulo, leer "facturado $21 millones" y no tener ni idea de si el mes
@@ -10670,6 +10765,11 @@ elif modulo == "📈 Analítica y Estadísticas":
                            f"como «{CATEGORIA_NO_CONTABLE}» por "
                            f"${format_currency_co(_sum_nc)}. Siguen en la base de "
                            f"datos; simplemente no son dinero que salió.")
+            if _devoluciones_anul:
+                _sum_dv = sum(g.get("monto", 0) for g in _devoluciones_anul)
+                st.caption(f"Tampoco cuentan {len(_devoluciones_anul)} devolución(es) por "
+                           f"facturas anuladas (${format_currency_co(_sum_dv)}): esas "
+                           f"ventas ya no están en lo facturado.")
             _fechas = [_fecha_gasto_dt(g) for g in gastos_db]
             _gran = _granularidad(_fechas)
             _ahora = now_co()

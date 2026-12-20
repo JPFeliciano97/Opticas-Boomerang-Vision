@@ -53,7 +53,12 @@ def _id_que_ve_consultorio(fuente):
     pruebas la sigan sin que haya que acordarse de este archivo.
     """
     import re
-    m = re.search(r"user_id\s+in\s+\[([^\]]+)\]", fuente)
+    # La lista vive en la constante USUARIOS_CONSULTORIO. La forma vieja
+    # (la lista escrita dentro del `if`) se sigue entendiendo: cuando la
+    # lista pasó a constante, esta búsqueda dejó de encontrarla, las
+    # pruebas entraban con un usuario sin Consultorio y fallaron siete.
+    m = (re.search(r"USUARIOS_CONSULTORIO\s*=\s*[\[{(]([^\]})]+)[\]})]", fuente)
+         or re.search(r"user_id\s+in\s+\[([^\]]+)\]", fuente))
     if m:
         ids = re.findall(r"[\"']([^\"']+)[\"']", m.group(1))
         if ids:
