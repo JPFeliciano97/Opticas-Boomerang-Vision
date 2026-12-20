@@ -262,6 +262,23 @@ class AppViva:
         return self.datos().get(nombre, [])
 
 
+def _con_usuarios(ruta):
+    """
+    Si la base de prueba no trae usuarios, le pone los de db_demo.json.
+
+    Los usuarios viven en la tabla usuarios_app desde que salieron del
+    código (el repositorio es público). Las bases de prueba anteriores no
+    la traían, y sin ella la sesión de prueba no encuentra a su usuario y
+    la app la manda a la pantalla de entrada.
+    """
+    db = json.loads(ruta.read_text(encoding="utf-8"))
+    if db.get("usuarios_app"):
+        return
+    demo = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
+    db["usuarios_app"] = demo.get("usuarios_app", [])
+    ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+
+
 @contextlib.contextmanager
 def app_corriendo(base=None, espera=120, entorno_extra=None):
     """
@@ -292,6 +309,7 @@ def app_corriendo(base=None, espera=120, entorno_extra=None):
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="bv-prueba-"))
     db = tmp / origen.name
     shutil.copy(origen, db)
+    _con_usuarios(db)
     registro = tmp / "streamlit.log"
     puerto = _puerto_libre()
     # Para que la prueba pueda abrir la misma base que la app.

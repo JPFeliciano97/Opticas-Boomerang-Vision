@@ -94,7 +94,7 @@ from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.frecuentes import pagos_frecuentes
-from nucleo.usuarios import (ROLES, como_sesion, filas_semilla, normalizar_usuario,
+from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
 from nucleo.crm import (MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co, resultado_control,
                         ultimo_contacto, ya_escrito)
@@ -815,8 +815,9 @@ def limpiar_cache_datos():
 # 3. SISTEMA DE AUTENTICACIÓN Y ROLES LOCALES (PERSISTENCIA DIARIA)
 # =====================================================================
 # ── Usuarios del sistema ──────────────────────────────────────────────
-# Para agregar o cambiar contraseñas usa el script tools/hash_password.py
-# NUNCA escribas contraseñas en texto plano en este archivo.
+# Los usuarios y sus contraseñas se manejan en ⚙️ Configuración → Usuarios.
+# NUNCA escribas contraseñas ni sus hashes en este archivo: el repositorio
+# es público.
 # Métodos de pago que un cliente puede usar para pagar (venta o recaudo de
 # saldo). ADDI y CODENSA son plataformas de crédito/compra-ahora-paga-después;
 # junto con BOLD (pasarela de tarjeta), son los que cobran una comisión al
@@ -827,61 +828,26 @@ METODOS_PAGO_CON_RECARGO = {"BOLD", "ADDI", "CODENSA"}
 # líneas de crédito para clientes, no formas en que el negocio paga lo suyo).
 METODOS_PAGO_GASTO = ["EFECTIVO", "BOLD", "NEQUI", "DAVIPLATA"]
 
-USUARIOS_PERMITIDOS = {
-    "1022396649": {"hash": "$2b$12$gFAaYBKx9MbY6LmB5jzlyua138yntPOt70A4vMek48tf7ar//iAVW", "nombre": "Dr. Mateo F.", "rol": "admin", "id": "1022396649"},
-    "1024585129": {"hash": "$2b$12$B/6vCxYqn3UIhacSuTd/C.9AtZwQeHjVdLqpA8hLpc1RwhFx/A7zy", "nombre": "Dr. Juan Pablo", "rol": "admin", "id": "1024585129"},
-    "39667008": {"hash": "$2b$12$d20TxP8RA0VcZUIRDYS0OeZb1aj7ZJjFbFYxWYf5fq1tqDsC.t.ZG", "nombre": "Rosa (Asesora)", "rol": "admin", "id": "39667008"},
-    "79203712": {"hash": "$2b$12$utxfnI7yKTFK3bu/RckDiOeHLgk2wu6iGp5KUR30QYUlbuSdj2qWO", "nombre": "Nelson (Asesor)", "rol": "admin", "id": "79203712"},
-    "asesor":     {"hash": "$2b$12$.qveRTit/Shp7AytkdWGveb6kl6fHPvJ9iMecNzFRII1kB19uMSl2", "nombre": "Asesor Invitado", "rol": "asesor_limitado", "id": "asesor"},
-    "doctor":     {"hash": "$2b$12$v0DR0MvszR5DM2FCMotUqeHqCyc9bPqnZzs6v4.V06ibN9g2/oAvK", "nombre": "Doctor Invitado", "rol": "doctor_limitado", "id": "doctor"}
-}
-
-# Quién entra en Consultorio, que tiene las historias clínicas. Ser admin
-# no basta. Los dos doctores y, por decisión del dueño (diciembre de
-# 2026), Rosa. Desde la fase 30 esto vive en la tabla usuarios_app
-# (columna consultorio); esta lista solo se usa para llenarla la primera
-# vez y si la tabla no se puede leer.
-USUARIOS_CONSULTORIO = {"1022396649", "1024585129", "39667008"}
-
-
-# ── Usuarios en la base (fase 30) ────────────────────────────────────
-# Dar de alta a alguien o cambiarle la contraseña obligaba a cambiar este
-# archivo y volver a desplegar. Ahora viven en la tabla usuarios_app y se
-# manejan desde ⚙️ Configuración → Usuarios. USUARIOS_PERMITIDOS queda
-# como semilla: la primera vez que la tabla está vacía, se copian ahí con
-# sus mismas contraseñas. Si la tabla no existe o la base no contesta, se
-# entra con esta lista, para no dejar a nadie fuera.
+# ── Usuarios (fase 30) ───────────────────────────────────────────────
+# Quién entra, con qué rol y si ve Consultorio vive en la tabla
+# usuarios_app, y se maneja desde ⚙️ Configuración → Usuarios. Antes la
+# lista estaba aquí, con los hashes de las contraseñas y las cédulas de
+# cada persona -- en un repositorio PÚBLICO. Ya no queda nada de eso en
+# el código: si la tabla no se puede leer, no entra nadie, igual que no
+# se podría trabajar sin la base.
 @st.cache_data(ttl=60, show_spinner=False)
 def _filas_usuarios():
     """Las filas de usuarios_app; None si no hay tabla o no se pudo leer."""
     try:
         return supabase.table("usuarios_app").select("*").execute().data or []
     except Exception:
+        logging.getLogger("boomerang").exception("leer usuarios_app")
         return None
-
-
-def _usuarios_del_codigo():
-    return {u: {**d, "consultorio": u in USUARIOS_CONSULTORIO, "activo": True}
-            for u, d in USUARIOS_PERMITIDOS.items()}
 
 
 def usuarios_de_la_app(con_inactivos=False):
     """{usuario: datos de sesión}. Sin los inactivos, salvo que se pidan."""
-    filas = _filas_usuarios()
-    if filas is None:
-        return _usuarios_del_codigo()
-    if not filas:
-        try:
-            supabase.table("usuarios_app").insert(
-                filas_semilla(USUARIOS_PERMITIDOS, USUARIOS_CONSULTORIO)).execute()
-        except Exception:
-            # Otra sesión pudo llenarla a la vez (clave repetida): se relee.
-            logging.getLogger("boomerang").exception("llenar usuarios_app")
-        _filas_usuarios.clear()
-        filas = _filas_usuarios()
-        if not filas:
-            return _usuarios_del_codigo()
-    todos = {f["usuario"]: como_sesion(f) for f in filas}
+    todos = {f["usuario"]: como_sesion(f) for f in (_filas_usuarios() or [])}
     return todos if con_inactivos else {u: d for u, d in todos.items() if d["activo"]}
 
 
@@ -993,6 +959,12 @@ if not st.session_state.user_info:
                     if nuevo_token:
                         st.query_params["auth_token"] = nuevo_token
                     st.rerun()
+                elif _filas_usuarios() is None:
+                    # No es que la contraseña esté mal: no se pudo leer la
+                    # lista. Decirlo evita que alguien la cambie sin motivo.
+                    _filas_usuarios.clear()
+                    st.error("⚠️ No se pudo leer la lista de usuarios (la base no "
+                             "responde). Espera un momento y vuelve a intentarlo.")
                 else:
                     st.error("⚠️ Usuario o contraseña incorrectos.")
             if not _clave_firma():
@@ -3948,11 +3920,10 @@ if st.session_state.get("fallos_recientes"):
 user_rol = st.session_state.user_info["rol"]
 user_id = st.session_state.user_info["id"]
 
-# Quién entra en Consultorio: ser admin no basta, la ficha del usuario
-# tiene que decirlo (⚙️ Configuración → Usuarios). Sin tabla de usuarios,
-# manda la lista USUARIOS_CONSULTORIO de arriba.
-_entra_consultorio = st.session_state.user_info.get(
-    "consultorio", user_id in USUARIOS_CONSULTORIO)
+# Quién entra en Consultorio, que tiene las historias clínicas: ser admin
+# no basta, la ficha del usuario tiene que decirlo (⚙️ Configuración →
+# Usuarios).
+_entra_consultorio = bool(st.session_state.user_info.get("consultorio"))
 clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and _entra_consultorio) or user_rol == "doctor_limitado" else []
 # Las pestañas de Facturación a las que «Buscar Factura» lleva por código.
 TAB_NUEVA_VENTA, TAB_BUSCAR = "🛒 Nueva Venta", "🔍 Buscar Factura"
@@ -4372,6 +4343,22 @@ CSS_PANEL_FLOTANTE = """
       [data-testid="stVerticalBlock"].st-key-bv_flotante_cerrado {
           right: 8px; left: auto; width: auto; bottom: 76px;
       }
+      /* En el teléfono, cerrado es solo la lupa en un círculo: la
+         pastilla con la palabra tapaba a veces la mitad de un botón de
+         la pantalla de detrás. 44 px es lo mínimo cómodo para el dedo.
+         La palabra no se borra, se hace de tamaño 0: el botón sigue
+         llamándose «🔎 Historial» para quien usa lector de pantalla. */
+      .st-key-bv_flotante_cerrado .st-key-bv_flotante_toggle button {
+          width: 44px; min-width: 44px; height: 44px; min-height: 44px;
+          padding: 0; border-radius: 50%;
+          display: flex; align-items: center; justify-content: center;
+      }
+      .st-key-bv_flotante_cerrado .st-key-bv_flotante_toggle button p {
+          font-size: 0 !important; line-height: 0;
+      }
+      .st-key-bv_flotante_cerrado .st-key-bv_flotante_toggle button p::before {
+          content: "🔎"; font-size: 18px; line-height: 1;
+      }
   }
 </style>
 """
@@ -4494,7 +4481,23 @@ if modulo == "👨‍⚕️ Consultorio":
     # El historial ya no es una pestaña: vive en el panel flotante,
     # que hace exactamente lo mismo (la misma función) pero sin
     # obligar a salir de la consulta a medio llenar.
-    tab_adm, tab_ref, tab_cierre, tab_editar_hist = st.tabs(["📋 1. Admisión Paciente", "👁️ 2. Refracción (Rx)", "📝 3. Diagnóstico y Cierre", "✏️ Editar Historia"])
+    # Los tres pasos de la consulta van seguidos, y desde Streamlit 1.5x
+    # se puede abrir una pestaña desde el código (key + on_change): un
+    # botón al final de cada paso lleva al siguiente, y al guardar la
+    # historia se vuelve a Admisión para el próximo paciente. Todas las
+    # pestañas se siguen dibujando siempre: lo escrito en cada paso no
+    # se pierde al pasar al otro.
+    TAB_ADM, TAB_REF = "📋 1. Admisión Paciente", "👁️ 2. Refracción (Rx)"
+    TAB_CIERRE = "📝 3. Diagnóstico y Cierre"
+    if st.session_state.pop("consultorio_a_admision", False):
+        st.session_state.tabs_consultorio = TAB_ADM
+
+    def _ir_al_paso(etiqueta):
+        st.session_state.tabs_consultorio = etiqueta
+
+    tab_adm, tab_ref, tab_cierre, tab_editar_hist = st.tabs(
+        [TAB_ADM, TAB_REF, TAB_CIERRE, "✏️ Editar Historia"],
+        key="tabs_consultorio", on_change="rerun")
     
     with tab_adm:
         col_doc_search, col_doc_btn = st.columns([3, 1])
@@ -4609,6 +4612,9 @@ if modulo == "👨‍⚕️ Consultorio":
         motivo = col_mot.text_input("Motivo de Consulta", key="mot_input")
         ultimo_control = col_ctrl.text_input("Último Control", key="ctrl_input")
 
+        st.button("Siguiente: 👁️ Refracción →", key="consultorio_ir_ref",
+                  use_container_width=True, on_click=_ir_al_paso, args=(TAB_REF,))
+
     with tab_ref:
         # Lo que hay en los campos puede ser la graduación de la vez
         # pasada, no una medida de hoy. Sin decirlo se puede guardar tal
@@ -4652,6 +4658,9 @@ if modulo == "👨‍⚕️ Consultorio":
                 adicion = st.number_input("Adición", min_value=0.00, step=0.25, format="%.2f", key="add_input")
             with col_add2:
                 st.write("")  # espacio vacío
+
+        st.button("Siguiente: 📝 Diagnóstico y Cierre →", key="consultorio_ir_cierre",
+                  use_container_width=True, on_click=_ir_al_paso, args=(TAB_CIERRE,))
 
     with tab_cierre:
         obs = st.text_area("Observaciones Clínicas", height=100, key="obs_input")
@@ -4829,6 +4838,10 @@ if modulo == "👨‍⚕️ Consultorio":
 
                 st.session_state.global_toast = f"Historia de {nom_up} guardada."
                 st.session_state.trigger_clear_doc = True
+                # Y de vuelta a Admisión para el siguiente paciente. Por
+                # señal y no asignando la pestaña aquí: ya está dibujada
+                # en esta pasada y Streamlit no deja tocar su valor.
+                st.session_state.consultorio_a_admision = True
                 limpiar_cache_datos()
                 st.rerun()
 
@@ -12765,8 +12778,7 @@ elif modulo == "⚙️ Configuración":
         _filas_u = _filas_usuarios()
         if _filas_u is None:
             st.warning("⚠️ No se pudo leer la tabla de usuarios (o falta correr "
-                       "`migraciones/fase30_usuarios.sql`). Mientras tanto se entra con "
-                       "la lista escrita en el código, y aquí no se puede cambiar nada.")
+                       "`migraciones/fase30_usuarios.sql`). Vuelve a intentarlo en un momento.")
         else:
             st.caption("Rol, si entra a Consultorio y si tiene acceso. Quitarle el acceso a "
                        "alguien vale desde su siguiente clic. Las contraseñas se guardan "

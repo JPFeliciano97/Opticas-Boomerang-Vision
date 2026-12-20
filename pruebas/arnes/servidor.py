@@ -46,23 +46,13 @@ codigo = APP.read_text(encoding="utf-8")
 
 def _id_que_ve_consultorio(fuente):
     """
-    El modulo de Consultorio no se le muestra a cualquier admin: app.py
-    tiene una lista de documentos concretos. Se lee de ahi en vez de
-    copiarla aqui, por dos razones: no duplicar documentos de personas
-    reales en el repositorio, y que si manana cambia esa lista las
-    pruebas la sigan sin que haya que acordarse de este archivo.
+    El usuario con el que entran las pruebas: el administrador que ve
+    Consultorio en la base de prueba (datos/db_demo.json → usuarios_app).
+
+    Antes se sacaba de la lista USUARIOS_CONSULTORIO de app.py, con las
+    cédulas reales. Los usuarios viven ahora en la base (fase 30) y en el
+    código no queda ninguna cédula, así que las pruebas traen los suyos.
     """
-    import re
-    # La lista vive en la constante USUARIOS_CONSULTORIO. La forma vieja
-    # (la lista escrita dentro del `if`) se sigue entendiendo: cuando la
-    # lista pasó a constante, esta búsqueda dejó de encontrarla, las
-    # pruebas entraban con un usuario sin Consultorio y fallaron siete.
-    m = (re.search(r"USUARIOS_CONSULTORIO\s*=\s*[\[{(]([^\]})]+)[\]})]", fuente)
-         or re.search(r"user_id\s+in\s+\[([^\]]+)\]", fuente))
-    if m:
-        ids = re.findall(r"[\"']([^\"']+)[\"']", m.group(1))
-        if ids:
-            return ids[0]
     return "1000000000"
 
 

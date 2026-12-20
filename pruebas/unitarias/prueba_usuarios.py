@@ -11,7 +11,7 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.usuarios import (como_sesion, filas_semilla,  # noqa: E402
+from nucleo.usuarios import (como_sesion,  # noqa: E402
                              problema_al_cambiar, problema_clave,
                              problema_usuario_nuevo)
 
@@ -38,15 +38,15 @@ ok("dejar la app sin administradores, no",
    "al menos un administrador" in problema_al_cambiar("111", {"rol": "doctor_limitado"}, "333", solo_uno))
 ok("al asesor, sí", problema_al_cambiar("333", {"activo": False}, "111", U) is None)
 
-print("\n== semilla desde el código ==")
-filas = filas_semilla({"111": {"hash": "h1", "nombre": "Uno", "rol": "admin"},
-                       "Asesor": {"hash": "h2", "nombre": "Invitado", "rol": "asesor_limitado"}},
-                      consultorio={"111"})
-ok("con su hash y si entra a Consultorio",
-   filas[0]["hash"] == "h1" and filas[0]["consultorio"] and not filas[1]["consultorio"], str(filas))
-ok("el usuario en minúsculas, como al entrar", filas[1]["usuario"] == "asesor")
+print("\n== la sesión ==")
 s = como_sesion({"usuario": "111", "hash": "h", "nombre": "Uno", "rol": "admin",
                  "consultorio": True, "activo": True})
 ok("y la sesión con su id y consultorio", s["id"] == "111" and s["consultorio"] is True)
+
+print("\n== nada de usuarios en el código (el repositorio es público) ==")
+import re  # noqa: E402
+fuente = (RAIZ / "app.py").read_text(encoding="utf-8")
+ok("ningún hash de contraseña en app.py", not re.search(r"\$2[aby]\$\d\d\$[./A-Za-z0-9]{53}", fuente))
+ok("ni la lista de usuarios de antes", "USUARIOS_PERMITIDOS" not in fuente)
 
 terminar()

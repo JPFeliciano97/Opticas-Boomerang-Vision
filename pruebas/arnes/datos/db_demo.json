@@ -1349,5 +1349,52 @@
    "revisar_escala": true,
    "revisar_fecha": true
   }
+ ],
+ "usuarios_app": [
+  {
+   "usuario": "1000000000",
+   "nombre": "Dr. Mateo F.",
+   "rol": "admin",
+   "hash": "$2b$04$l3AtESN5IqapszxUvWJy/uGisTF8zmiJGEO7f51sg5kNCICLiW7Dq",
+   "consultorio": true,
+   "activo": true,
+   "creado_por": "prueba"
+  },
+  {
+   "usuario": "1000000098",
+   "nombre": "Dr. Juan Pablo",
+   "rol": "admin",
+   "hash": "$2b$04$ajQqiesypsSIVRY8vmT6oeElGV2bY4v.66RwhPFxTMG7JIh4toE4a",
+   "consultorio": true,
+   "activo": true,
+   "creado_por": "prueba"
+  },
+  {
+   "usuario": "1000000099",
+   "nombre": "Nelson (Asesor)",
+   "rol": "admin",
+   "hash": "$2b$04$8PluH61nwgQAucCi1LUSNe/4NbackIhQ3.8MwEQRp.xdmzO/Y9Jo2",
+   "consultorio": false,
+   "activo": true,
+   "creado_por": "prueba"
+  },
+  {
+   "usuario": "asesor",
+   "nombre": "Asesor Invitado",
+   "rol": "asesor_limitado",
+   "hash": "$2b$04$2UBFxPmxb.0Dh.6F6HjRR..NodtU1N4APxPhnvtx5AJ4CM7cMMwwe",
+   "consultorio": false,
+   "activo": true,
+   "creado_por": "prueba"
+  },
+  {
+   "usuario": "doctor",
+   "nombre": "Doctor Invitado",
+   "rol": "doctor_limitado",
+   "hash": "$2b$04$O7pRZVw.TRN5FKoP5atubOkZsEpLRhexymwY7H2Po/FtZ2VXhdRX6",
+   "consultorio": false,
+   "activo": true,
+   "creado_por": "prueba"
+  }
  ]
 }
