@@ -93,6 +93,8 @@ from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.frecuentes import pagos_frecuentes
+from nucleo.crm import (MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co, resultado_control,
+                        ultimo_contacto, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_para_avanzar, siguiente_estado,
@@ -2633,6 +2635,7 @@ TABLAS_RESPALDO = (
     ("ventas_facturacion",        "VentasFacturacion",       "Negocio"),
     ("pagos_saldos",              "PagosSaldos",             "Negocio"),
     ("historial_cambios",         "HistorialCambios",        "Auditoría"),
+    ("contactos_crm",             "ContactosCRM",            "Negocio"),
     ("gastos_caja",               "GastosCaja",              "Negocio"),
     ("inventario",                "Inventario",              "Negocio"),
     ("movimientos_inventario",    "MovimientosInventario",   "Negocio"),
@@ -10517,6 +10520,41 @@ elif modulo == "📅 CRM y Fidelización":
         st.success(f"🔔 **¡Hoy inicia un nuevo mes!** Es el momento perfecto para revisar la lista de cumpleaños y enviar recordatorios de control anual a tus pacientes.")
     
     tab_anual, tab_cumple, tab_directorio, tab_nombres, tab_plantillas = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio", "🔍 Nombres por revisar", "⚙️ Plantillas WhatsApp"])
+
+    # «Ya le escribí». El botón de WhatsApp abre WhatsApp y la app no se
+    # entera de nada: dos personas podían escribirle al mismo paciente, y
+    # no había forma de saber si el control anual traía a alguien. Cada
+    # marca deja una fila en contactos_crm (fase 29). Sin la tabla, el
+    # botón no sale y el CRM funciona como antes.
+    _hay_contactos = tabla_existe("contactos_crm")
+    _contactos = []
+    if _hay_contactos:
+        try:
+            _contactos = (supabase.table("contactos_crm").select("*")
+                          .gte("cuando", (hoy - timedelta(days=400)).isoformat())
+                          .order("cuando", desc=True).limit(5000).execute().data or [])
+        except Exception as _e_ct:
+            reportar_fallo("leer a quién se le escribió desde el CRM", _e_ct, aviso=False)
+    _ult_control = ultimo_contacto(_contactos, MOTIVO_CONTROL)
+    _ult_cumple = ultimo_contacto(_contactos, MOTIVO_CUMPLE)
+
+    def _marcar_escrito(doc, motivo, nombre):
+        """on_click: anota el mensaje. Va en callback para que el rerun ya
+        pinte la tarjeta marcada."""
+        try:
+            supabase.table("contactos_crm").insert({
+                "paciente_documento": str(doc), "motivo": motivo,
+                "cuando": now_co().isoformat(),
+                "quien": st.session_state.get("user_info", {}).get("nombre", "Desconocido"),
+            }).execute()
+        except Exception as _e_m:
+            reportar_fallo(f"anotar que se le escribió a {nombre}", _e_m)
+        else:
+            st.session_state.global_toast = f"Anotado: ya se le escribió a {nombre}."
+
+    def _quien_escribio(fila):
+        return (f"✅ Le escribió {str(fila.get('quien') or 'alguien').split()[0]} "
+                f"el {dia_co(fila.get('cuando')):%d/%m}")
     
     if "tpl_anual" not in st.session_state:
         try:
@@ -10604,6 +10642,21 @@ elif modulo == "📅 CRM y Fidelización":
         _etq, desde_sel, hasta_sel = TRAMOS_CONTROL[etiquetas_tramo.index(tramo_elegido)]
         pacientes_para_llamar = [c for c in candidatos_control
                                  if tramo_contiene(c["Dias"], desde_sel, hasta_sel)]
+        if _hay_contactos:
+            _desde_res = hoy.date() - timedelta(days=90)
+            _escritos, _volvieron = resultado_control(
+                _contactos, {d: i["fecha"] for d, i in ultima_visita.items()}, _desde_res)
+            if _escritos:
+                st.caption(f"📊 En los últimos 3 meses se le escribió a **{_escritos}** "
+                           f"paciente(s) por su control; **{_volvieron}** ya volvieron a consulta.")
+            _esconder = st.checkbox(
+                "Esconder a los que ya se les escribió este mes", value=True,
+                key="crm_esconder_escritos",
+                help="Un mes después, si no han vuelto, aparecen otra vez.")
+            if _esconder:
+                pacientes_para_llamar = [
+                    c for c in pacientes_para_llamar
+                    if not ya_escrito(_ult_control.get(str(c["Documento"])), MOTIVO_CONTROL, hoy.date())]
 
         # Historial de compras por documento -- se trae UNA sola vez para
         # todos los pacientes de la lista (evita una consulta por tarjeta).
@@ -10665,6 +10718,17 @@ elif modulo == "📅 CRM y Fidelización":
                     c2.markdown(f"📱 Cel: `{item['Celular'] or '—'}`")
                     if normalizar_texto_busqueda(item['Celular']) and item['Celular']:
                         c3.link_button("💬 Enviar WhatsApp", get_whatsapp_link(item['Celular'], msg_final), use_container_width=True)
+                        _fila_ct = _ult_control.get(str(item["Documento"]))
+                        if _hay_contactos:
+                            if ya_escrito(_fila_ct, MOTIVO_CONTROL, hoy.date()):
+                                c3.caption(_quien_escribio(_fila_ct))
+                            else:
+                                if _fila_ct:
+                                    c3.caption(f"Se le escribió el {dia_co(_fila_ct.get('cuando')):%d/%m/%Y}")
+                                c3.button("✅ Ya le escribí", use_container_width=True,
+                                          key=f"escrito_anual_{item['Documento']}",
+                                          on_click=_marcar_escrito,
+                                          args=(item["Documento"], MOTIVO_CONTROL, nombre_corto))
                     else:
                         c3.button("💬 Enviar WhatsApp", disabled=True, use_container_width=True,
                                   key=f"wa_off_anual_{item['Documento']}", help="Sin celular registrado")
@@ -10708,6 +10772,15 @@ elif modulo == "📅 CRM y Fidelización":
                     c1.markdown(f"🎂 **{c['Nombre']}** (Cumple {c['Edad']} años)\n\nCédula: {c['Documento']}")
                     c2.markdown(f"📱 Cel: `{c['Celular']}`")
                     c3.link_button("🎁 Enviar Felicitación", get_whatsapp_link(c['Celular'], msg_cumple), use_container_width=True)
+                    if _hay_contactos:
+                        _fila_cu = _ult_cumple.get(str(c["Documento"]))
+                        if ya_escrito(_fila_cu, MOTIVO_CUMPLE, hoy.date()):
+                            c3.caption(_quien_escribio(_fila_cu))
+                        else:
+                            c3.button("✅ Ya le escribí", use_container_width=True,
+                                      key=f"escrito_cumple_{c['Documento']}",
+                                      on_click=_marcar_escrito,
+                                      args=(c["Documento"], MOTIVO_CUMPLE, nombre_corto))
         else: st.info("No hay pacientes registrados con fecha de nacimiento en el mes actual.")
 
     with tab_directorio:
