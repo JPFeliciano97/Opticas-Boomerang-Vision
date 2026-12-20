@@ -20,8 +20,11 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, cambios_de_gasto,  # noqa: E402
-                           fecha_co, mover_a_fecha, problema_al_corregir)
+from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,  # noqa: E402
+                           cambios_de_gasto, fecha_co, fila_devolucion,
+                           gastos_que_cuentan, gastos_vigentes,
+                           metodo_de_devolucion, mover_a_fecha,
+                           problema_al_corregir, problema_devolucion)
 
 # Así llega un gasto de la base: el timestamp normalizado a UTC.
 # 14:30 UTC son las 9:30 de la mañana en Colombia.
@@ -80,5 +83,36 @@ ok("fecha de mañana",
        GASTO["fecha_gasto"], datetime.date(2026, 12, 20))), HOY))
 ok("y un gasto correcto sí se deja", problema_al_corregir(GASTO, HOY) is None,
    repr(problema_al_corregir(GASTO, HOY)))
+
+print("\n== qué gastos cuentan en el cuadre ==")
+FILAS = [dict(GASTO, id_gasto=1),
+         dict(GASTO, id_gasto=2, categoria_gasto="NO ES UN GASTO"),
+         dict(GASTO, id_gasto=3, estado="ANULADO"),
+         dict(GASTO, id_gasto=4, categoria_gasto=" no es un gasto ")]
+ok("gastos_vigentes quita solo los anulados (la lista de Corregir los necesita)",
+   [g["id_gasto"] for g in gastos_vigentes(FILAS)] == [1, 2, 4])
+ok("gastos_que_cuentan quita también los «NO ES UN GASTO», escritos como sea",
+   [g["id_gasto"] for g in gastos_que_cuentan(FILAS)] == [1],
+   str([g["id_gasto"] for g in gastos_que_cuentan(FILAS)]))
+
+print("\n== la devolución al anular ==")
+PERMITIDOS = ["EFECTIVO", "BOLD", "NEQUI", "DAVIPLATA"]
+ok("se propone devolver por donde pagó, aunque venga en minúsculas",
+   metodo_de_devolucion({"metodo_pago": "Nequi"}, PERMITIDOS) == "NEQUI")
+ok("si pagó con un crédito (ADDI), se propone efectivo",
+   metodo_de_devolucion({"metodo_pago": "ADDI"}, PERMITIDOS) == "EFECTIVO")
+ok("no se devuelve más de lo pagado", problema_devolucion(200001, 200000))
+ok("ni un valor negativo", problema_devolucion(-1, 200000))
+ok("devolverlo todo, o parte, o nada, sí",
+   all(problema_devolucion(m, 200000) is None for m in (200000, 50000, 0)))
+fila = fila_devolucion({"titular_nombre": "  ana   torres "}, 160000.0, "EFECTIVO",
+                       "2026-12-19T10:00:00-05:00", "2702")
+ok("la fila es una salida diaria con su categoría propia",
+   fila["tipo_gasto"] == "DIARIO" and fila["categoria_gasto"] == CATEGORIA_DEVOLUCION)
+ok("con el número de factura y el titular en el concepto",
+   fila["descripcion"] == "DEVOLUCIÓN FAC #2702 - ANA TORRES", repr(fila["descripcion"]))
+ok("y el valor como número entero", fila["monto"] == 160000 and isinstance(fila["monto"], int))
+ok("la devolución SÍ cuenta en el cuadre: es dinero que sale de la gaveta",
+   len(gastos_que_cuentan([dict(GASTO, categoria_gasto=CATEGORIA_DEVOLUCION)])) == 1)
 
 terminar()

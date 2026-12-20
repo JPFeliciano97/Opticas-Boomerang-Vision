@@ -8,6 +8,7 @@ import urllib.parse
 import re
 import unicodedata
 import difflib
+import zlib
 import calendar
 import html as _html
 import pandas as pd
@@ -69,9 +70,19 @@ from nucleo.formato import (ENTREGA_PENDIENTE,
                             orden_por_entrega,
                             parse_money_co,
                             sumar_dias_habiles)
-from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, cambios_de_gasto,
-                           fecha_co, mover_a_fecha,
-                           problema_al_corregir)
+from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
+                           CATEGORIA_NO_CONTABLE, cambios_de_gasto, fecha_co,
+                           fila_devolucion, gastos_que_cuentan,
+                           gastos_vigentes, metodo_de_devolucion,
+                           mover_a_fecha, problema_al_corregir,
+                           problema_devolucion)
+from nucleo.fichas import cambios_de_ficha, problema_en_ficha
+from nucleo.cobros import ajuste_de_venta, cobros_vigentes, recargo_de
+from nucleo.historial import filas_de_historial
+from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
+                             RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
+                             estado_de, problema_para_avanzar, siguiente_estado,
+                             texto_avanzar)
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -723,6 +734,14 @@ def _max_numero_factura_real():
 
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def cobros_tienen_estado():
+    """¿Ya se corrió la fase 27 (pagos_saldos.estado)? Hasta entonces no
+    se puede pedir esa columna: Postgres rechaza la consulta entera. Con
+    caché porque recaudos_por_factura se llama en muchas pantallas."""
+    return columna_existe("pagos_saldos", "estado")
+
+
 def recaudos_por_factura(numeros):
     """Cuánto se ha cobrado DESPUÉS de la venta, factura por factura.
 
@@ -739,9 +758,13 @@ def recaudos_por_factura(numeros):
     if not numeros:
         return {}
     acumulado = {}
+    # Sin los cobros anulados: al anular uno, el abono de su venta baja en
+    # lo mismo, así que si aquí siguiera contando, el abono inicial de la
+    # venta saldría de menos.
+    _cols = "numero_factura,monto_pagado" + (",estado" if cobros_tienen_estado() else "")
     for i in range(0, len(numeros), 100):
-        for p in (supabase.table("pagos_saldos")
-                  .select("numero_factura,monto_pagado")
+        for p in cobros_vigentes(supabase.table("pagos_saldos")
+                  .select(_cols)
                   .in_("numero_factura", numeros[i:i + 100])
                   .execute().data or []):
             nf = p.get("numero_factura")
@@ -2100,6 +2123,9 @@ CATEGORIAS_GASTO = [
     "ALIMENTACION",
     "ASEO E INSUMOS",
     "DEVOLUCIONES A CLIENTES",
+    # La anota sola la app al anular una factura. Está en la lista para
+    # poder anotarla a mano si ese guardado falla. Ver nucleo/gastos.py.
+    "DEVOLUCIÓN POR ANULACIÓN",
     "OBLIGACIONES FINANCIERAS",
     "IMPUESTOS",
     "RETIROS DEL PROPIETARIO",
@@ -2264,12 +2290,8 @@ def laboratorio_parecido(nombre, existentes=None):
 
 
 CATEGORIA_POR_DEFECTO = "SIN CLASIFICAR"
-# Para lo que se registró en gastos pero no es un gasto: el saldo del día
-# anotado por error, un duplicado, una nota. Borrar la fila perdería el
-# rastro de lo que pasó, así que se marca y la analítica la ignora. La
-# fila sigue ahí para quien vaya a mirar por qué las cuentas de ese día
-# no cuadran.
-CATEGORIA_NO_CONTABLE = "NO ES UN GASTO"
+# CATEGORIA_NO_CONTABLE ("NO ES UN GASTO") vive en nucleo/gastos.py, junto
+# a gastos_que_cuentan, que es la que la deja fuera de las sumas.
 # Estas tres NO son costo de operar: son reparto de utilidad, servicio de
 # deuda e impuestos. Salen del negocio, pero mezclarlas con el gasto
 # operativo hace creer que tener la óptica abierta cuesta más de lo que
@@ -2482,16 +2504,8 @@ DIAS_TRABAJO_ESTANCADO = 60
 CILINDROS_LC = [0.0, -0.75, -1.25, -1.75, -2.25, -2.75]
 
 
-def gastos_vigentes(filas):
-    """
-    Los gastos que de verdad cuentan: fuera los anulados.
-
-    Un gasto anulado se queda en la base -- para saber que existio y quien
-    lo deshizo -- pero no es dinero que salio. Se filtra aqui y no en cada
-    suma: olvidarlo en una sola daria cifras que no cuadran entre si.
-    """
-    return [g for g in filas
-            if str(g.get("estado") or "ACTIVO").upper() != "ANULADO"]
+# gastos_vigentes (sin anulados) y gastos_que_cuentan (tampoco los «NO ES
+# UN GASTO») viven en nucleo/gastos.py, para poder probarlas sin la app.
 
 
 # Cuánto tiempo atrás se busca un gasto idéntico antes de dar por bueno
@@ -2604,6 +2618,7 @@ TABLAS_RESPALDO = (
     ("historias_clinicas",        "HistoriasClinicas",       "Negocio"),
     ("ventas_facturacion",        "VentasFacturacion",       "Negocio"),
     ("pagos_saldos",              "PagosSaldos",             "Negocio"),
+    ("historial_cambios",         "HistorialCambios",        "Auditoría"),
     ("gastos_caja",               "GastosCaja",              "Negocio"),
     ("inventario",                "Inventario",              "Negocio"),
     ("movimientos_inventario",    "MovimientosInventario",   "Negocio"),
@@ -2926,6 +2941,32 @@ def parse_for_grid(rx_str):
 
 
 
+
+
+def anotar_cambios(tabla, registro, antes, escrito):
+    """
+    Deja en historial_cambios qué había antes de una corrección.
+
+    sello_auditoria dice quién y cuándo; esto, además, QUÉ había. Una
+    fila por campo que cambia de verdad (ver nucleo/historial.py). Se
+    llama después de guardar, con la fila tal como estaba y lo que se le
+    mandó al UPDATE.
+
+    Si falla, la corrección ya está hecha y no se deshace: solo falta su
+    rastro. Se deja en el registro de fallos sin interrumpir a nadie.
+    Mientras la tabla no exista (fase 28), no hace nada.
+    """
+    try:
+        if not tabla_existe("historial_cambios"):
+            return
+        quien = (st.session_state.get("user_info") or {}).get("nombre", "Desconocido")
+        filas = filas_de_historial(tabla, registro, antes, escrito, quien,
+                                   now_co().isoformat())
+        if filas:
+            supabase.table("historial_cambios").insert(filas).execute()
+    except Exception as e:
+        reportar_fallo(f"anotar en el historial el cambio de {tabla} {registro}. "
+                       f"El cambio SÍ se guardó; solo falta su rastro", e, aviso=False)
 
 
 def sello_auditoria():
@@ -3809,7 +3850,11 @@ if st.session_state.get("fallos_recientes"):
 user_rol = st.session_state.user_info["rol"]
 user_id = st.session_state.user_info["id"]
 
-clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and user_id in ["1022396649", "1024585129"]) or user_rol == "doctor_limitado" else []
+# Quién entra en Consultorio, que tiene las historias clínicas. Ser admin
+# no basta: hay que estar en esta lista. Los dos doctores y, por decisión
+# del dueño (diciembre de 2026), Rosa.
+USUARIOS_CONSULTORIO = {"1022396649", "1024585129", "39667008"}
+clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and user_id in USUARIOS_CONSULTORIO) or user_rol == "doctor_limitado" else []
 comercial_mods = ["🛍️ Óptica y Facturación", "📊 Cuadre de Caja Físico"] if user_rol in ["admin", "asesor_limitado"] else []
 # El orden sigue el trabajo: primero lo que está en el laboratorio, luego
 # lo que hay que pagarle por ello, y al final el inventario.
@@ -4604,6 +4649,8 @@ if modulo == "👨‍⚕️ Consultorio":
                 }
                 try:
                     supabase.table("pacientes").upsert(_ficha_paciente).execute()
+                    if _antes_pac:
+                        anotar_cambios("pacientes", doc_up, _antes_pac, _ficha_paciente)
                 except Exception:
                     # Reintento sin 'edad', por si la columna no existe
                     # todavía en esta base.
@@ -4761,6 +4808,8 @@ if modulo == "👨‍⚕️ Consultorio":
                     # exacta (192 en total, casi todas de la migración):
                     # editar una de esas reescribía las dos con el mismo
                     # contenido y se perdía la fórmula de un examen.
+                    # Para el historial: se anota después de guardar, más abajo.
+                    _antes_hist = dict(hist_e)
                     _q_hist = supabase.table("historias_clinicas").update(_cambios_hist)
                     if hist_e.get("id_consulta") is not None:
                         _q_hist = _q_hist.eq("id_consulta", hist_e["id_consulta"])
@@ -4773,6 +4822,9 @@ if modulo == "👨‍⚕️ Consultorio":
                                    "paciente tiene otra historia con la misma fecha exacta, "
                                    "las dos quedarán con estos mismos datos.")
                     _q_hist.execute()
+                    anotar_cambios("historias_clinicas",
+                                   hist_e.get("id_consulta") or f"{doc_buscar_hist} {hist_e.get('fecha')}",
+                                   _antes_hist, _cambios_hist)
                     st.session_state.global_toast = "Historia clínica actualizada."
                     st.session_state.editar_historia_sel = None
                     limpiar_cache_datos()
@@ -5790,6 +5842,166 @@ elif modulo == "🛍️ Óptica y Facturación":
             else:
                 st.warning("⚠️ No se encontraron facturas para ese número de factura o cédula.")
 
+        # -------------------------------------------------------------------
+        # Corregir o anular un cobro ya registrado
+        # -------------------------------------------------------------------
+        # Un cobro solo se podía crear. Si se anotaba con el valor o la
+        # forma de pago equivocados, o en la factura que no era, no había
+        # arreglo. Cobro y factura van atados: corregir o anular el cobro
+        # mueve a la vez el abono y el saldo de la venta, como Pagos a
+        # Laboratorios hace con el gasto enlazado a cada abono.
+        st.divider()
+        st.markdown("#### ✏️ Corregir cobros recientes")
+        _hay_estado_cob = cobros_tienen_estado()
+        _hay_audit_cob = _hay_estado_cob and columna_existe("pagos_saldos", "modificado_por")
+        st.caption("¿Un cobro con el valor o la forma de pago equivocados? Corrígelo aquí: "
+                   "la factura se ajusta sola."
+                   + (" Si el cobro no debió existir, se puede anular." if _hay_estado_cob else
+                      " (Para poder anular un cobro falta correr la migración "
+                      "fase27_estado_de_los_cobros.sql.)"))
+        _dias_cob = st.slider("Ver cobros de los últimos N días:", 1, 30, 7, key="dias_cobros")
+        _desde_cob = (now_co() - timedelta(days=_dias_cob)).isoformat()
+        try:
+            _cobros_rec = cobros_vigentes(
+                supabase.table("pagos_saldos").select("*").gte("fecha_pago", _desde_cob)
+                .order("fecha_pago", desc=True).execute().data or [])
+        except Exception as _e_cob:
+            _cobros_rec = []
+            reportar_fallo("cargar los cobros recientes para corregirlos", _e_cob)
+
+        def _abrir_cobro(c):
+            _id = c.get("id_pago")
+            ss = st.session_state
+            ss.cobro_editando = _id
+            ss[f"ec_monto_{_id}"] = format_currency_co(int(float(c.get("monto_pagado") or 0)))
+            ss[f"ec_metodo_{_id}"] = str(c.get("metodo_pago") or "EFECTIVO").upper()
+            ss[f"ec_pct_{_id}"] = float(c.get("recargo_pct") or 0.0)
+            ss.pop(f"ec_anular_{_id}", None)
+
+        def _cerrar_cobro():
+            st.session_state.pop("cobro_editando", None)
+
+        def _formatear_monto_cobro(clave):
+            st.session_state[clave] = formatear_campo_money(st.session_state[clave])
+
+        def _aplicar_cobro(c, nuevo_monto, cambios_cobro, texto_ok):
+            """Guarda el cobro y ajusta su factura. Dos escrituras: si la
+            segunda falla, se dice exactamente qué quedó a medias."""
+            _num = c.get("numero_factura")
+            _ventas = supabase.table("ventas_facturacion").select("*").eq(
+                "numero_factura", _num).execute().data or []
+            if not _ventas:
+                st.error(f"⚠️ No se encontró la factura {_num} de este cobro.")
+                return
+            _ajuste, _prob = ajuste_de_venta(
+                _ventas[0], int(float(c.get("monto_pagado") or 0)), nuevo_monto)
+            if _prob:
+                st.error(f"⚠️ {_prob}")
+                return
+            if _hay_audit_cob:
+                cambios_cobro = {**cambios_cobro, **sello_auditoria()}
+            try:
+                supabase.table("pagos_saldos").update(cambios_cobro).eq(
+                    "id_pago", c.get("id_pago")).execute()
+                anotar_cambios("pagos_saldos", c.get("id_pago"), c, cambios_cobro)
+            except Exception as _e1:
+                reportar_fallo("guardar la corrección del cobro. No se cambió nada", _e1)
+                return
+            try:
+                supabase.table("ventas_facturacion").update(
+                    {**_ajuste, **sello_auditoria()}).eq("numero_factura", _num).execute()
+                anotar_cambios("ventas_facturacion", _num, _ventas[0], _ajuste)
+            except Exception as _e2:
+                reportar_fallo(
+                    f"ajustar la factura {formatear_numero_factura_display(_num)} después de "
+                    f"corregir su cobro. El cobro SÍ quedó corregido y la factura NO: "
+                    f"su abono tiene que quedar en ${format_currency_co(_ajuste['abono'])} "
+                    f"y su saldo en ${format_currency_co(_ajuste['saldo'])}. Corrígela en "
+                    f"Editar Factura", _e2)
+                return
+            _cerrar_cobro()
+            limpiar_cache_datos()
+            st.session_state.global_toast = texto_ok
+            st.rerun()
+
+        if not _cobros_rec:
+            st.info(f"No hay cobros en los últimos {_dias_cob} día(s).")
+        for _c in _cobros_rec:
+            _cid = _c.get("id_pago")
+            _num_c = formatear_numero_factura_display(_c.get("numero_factura"))
+            with st.container(border=True):
+                cc1, cc2 = st.columns([4, 1])
+                cc1.markdown(
+                    f"**Fac #{_num_c}** — ${format_currency_co(int(float(_c.get('monto_pagado') or 0)))} "
+                    f"· {_c.get('metodo_pago') or '—'} · {hora_co(_c.get('fecha_pago'), '%d/%m/%Y %H:%M')}"
+                    + (f" · recibió {_c.get('recibido_por')}" if _c.get("recibido_por") else ""))
+                if _cid is None or st.session_state.get("cobro_editando") != _cid:
+                    cc2.button("✏️ Corregir", key=f"cobro_editar_{_cid}", use_container_width=True,
+                               disabled=_cid is None, on_click=_abrir_cobro, args=(_c,))
+                    continue
+                # Streamlit borra el valor de un campo en cuanto deja de
+                # dibujarse; si falta, se vuelve a rellenar desde el cobro.
+                if any(f"ec_{k}_{_cid}" not in st.session_state for k in ("monto", "metodo", "pct")):
+                    _abrir_cobro(_c)
+                _monto_antes = int(float(_c.get("monto_pagado") or 0))
+                ce1, ce2, ce3 = st.columns([1, 1, 1])
+                _monto_nuevo = parse_money_co(ce1.text_input(
+                    "Valor del cobro ($)", key=f"ec_monto_{_cid}",
+                    on_change=_formatear_monto_cobro, args=(f"ec_monto_{_cid}",)))
+                _met_act = st.session_state[f"ec_metodo_{_cid}"]
+                _mets = METODOS_PAGO_VENTA + ([_met_act] if _met_act not in METODOS_PAGO_VENTA else [])
+                _met_nuevo = ce2.selectbox("Forma de pago", _mets, key=f"ec_metodo_{_cid}")
+                _pct = 0.0
+                if _met_nuevo in METODOS_PAGO_CON_RECARGO:
+                    _pct = ce3.number_input(f"% Recargo ({_met_nuevo})", min_value=0.0,
+                                            max_value=100.0, step=0.5, format="%.2f",
+                                            key=f"ec_pct_{_cid}")
+                _rec_nuevo = recargo_de(_monto_nuevo, _met_nuevo, _pct, METODOS_PAGO_CON_RECARGO)
+                _cambios_c = {}
+                if _monto_nuevo != _monto_antes:
+                    _cambios_c["monto_pagado"] = _monto_nuevo
+                if _met_nuevo != str(_c.get("metodo_pago") or "").upper():
+                    _cambios_c["metodo_pago"] = _met_nuevo
+                if _rec_nuevo != int(float(_c.get("recargo_valor") or 0)):
+                    _cambios_c["recargo_valor"] = _rec_nuevo
+                    _cambios_c["recargo_pct"] = _pct if _pct > 0 else None
+                if _cambios_c:
+                    _partes = []
+                    if "monto_pagado" in _cambios_c:
+                        _partes.append(f"**Valor** ${format_currency_co(_monto_antes)} → "
+                                       f"${format_currency_co(_monto_nuevo)}")
+                    if "metodo_pago" in _cambios_c:
+                        _partes.append(f"**Forma de pago** {_c.get('metodo_pago')} → {_met_nuevo}")
+                    if "recargo_valor" in _cambios_c:
+                        _partes.append(f"**Comisión** ${format_currency_co(_rec_nuevo)}")
+                    st.caption("Se guardará: " + " · ".join(_partes)
+                               + (". La factura se ajusta en lo mismo."
+                                  if "monto_pagado" in _cambios_c else "."))
+                # La casilla va ANTES de la fila de botones: el botón de
+                # anular depende de ella, y debajo quedaba fuera de vista.
+                _conf_anul = False
+                if _hay_estado_cob:
+                    _conf_anul = st.checkbox(
+                        f"Anular este cobro: la factura {_num_c} vuelve a deber "
+                        f"${format_currency_co(_monto_antes)}",
+                        key=f"ec_anular_{_cid}")
+                eb1, eb2, eb3 = st.columns(3)
+                if eb1.button("💾 Guardar cambios", type="primary", use_container_width=True,
+                              key=f"ec_guardar_{_cid}", disabled=not _cambios_c):
+                    if _monto_nuevo <= 0:
+                        st.error("⚠️ El valor tiene que ser mayor que cero. Si el cobro "
+                                 "no debió existir, anúlalo.")
+                    else:
+                        _aplicar_cobro(_c, _monto_nuevo, _cambios_c,
+                                       f"Cobro de la factura {_num_c} corregido.")
+                if _hay_estado_cob:
+                    if eb2.button("🚫 Anular cobro", use_container_width=True,
+                                  key=f"ec_anular_btn_{_cid}", disabled=not _conf_anul):
+                        _aplicar_cobro(_c, 0, {"estado": "ANULADO"},
+                                       f"Cobro de la factura {_num_c} anulado.")
+                eb3.button("Cancelar", use_container_width=True, key=f"ec_cancelar_{_cid}",
+                           on_click=_cerrar_cobro)
+
     with tab_anular:
         st.markdown("<h4 style='color: #000000;'>🚫 Anulación de Facturas</h4>", unsafe_allow_html=True)
         num_anular = st.text_input("Ingrese el N° de Factura a Anular:", key="input_anular").upper()
@@ -5825,18 +6037,60 @@ elif modulo == "🛍️ Óptica y Facturación":
                 if fac_a.get("estado") == "ANULADA": st.error("⚠️ Esta factura ya se encuentra ANULADA.")
                 else:
                     st.warning(f"⚠️ ¿Confirmas la anulación de la Factura N° **{formatear_numero_factura_display(fac_a['numero_factura'])}** de **{fac_a['titular_nombre']}** por valor de **${format_currency_co(fac_a['total'])}**?")
+
+                    # Anular es devolverle el dinero al paciente (decidido con
+                    # el dueño). Antes solo se cambiaba el estado: el cuadre
+                    # dejaba de contar la venta, así que el día en que se
+                    # vendió perdía una entrada que sí ocurrió, y la salida de
+                    # la devolución no quedaba en ningún día. Ahora la venta
+                    # sigue contando el día en que entró y la devolución sale
+                    # hoy, como un gasto de categoría propia.
+                    _abonado = int(float(fac_a.get("abono") or 0))
+                    _num_vis = formatear_numero_factura_display(fac_a["numero_factura"])
+                    devolver, metodo_dev, _prob_dev = 0, "EFECTIVO", None
+                    if _abonado > 0:
+                        st.markdown("##### 💵 Devolución al paciente")
+                        st.caption(
+                            f"El paciente pagó **${format_currency_co(_abonado)}** por esta "
+                            f"factura, contando el abono y los cobros posteriores. Lo que se "
+                            f"le devuelva sale hoy de la caja y queda como salida en el "
+                            f"cuadre de hoy; el día de la venta conserva su entrada.")
+                        dv1, dv2 = st.columns(2)
+                        devolver = parse_money_co(dv1.text_input(
+                            "Valor que se le devuelve ($)",
+                            value=format_currency_co(_abonado),
+                            key=f"dev_monto_{fac_a['numero_factura']}"))
+                        _met_def = metodo_de_devolucion(fac_a, METODOS_PAGO_GASTO)
+                        metodo_dev = dv2.selectbox(
+                            "Forma de devolución", METODOS_PAGO_GASTO,
+                            index=METODOS_PAGO_GASTO.index(_met_def),
+                            key=f"dev_metodo_{fac_a['numero_factura']}")
+                        _prob_dev = problema_devolucion(devolver, _abonado)
+                        if _prob_dev:
+                            st.error(f"⚠️ {_prob_dev}")
+                        elif devolver < _abonado:
+                            st.caption(
+                                f"Se devuelven ${format_currency_co(devolver)} de "
+                                f"${format_currency_co(_abonado)}: la diferencia se queda "
+                                f"en la caja.")
+                    else:
+                        st.caption("Esta factura no tiene nada pagado: no hay nada que devolver.")
+
                     confirmar_anulacion = st.checkbox(
                         "Entiendo que esta acción es **irreversible** y deseo anular la factura.",
                         key=f"chk_anular_{fac_a['numero_factura']}"
                     )
                     if confirmar_anulacion:
-                        if st.button("🚨 CONFIRMAR ANULACIÓN DE FACTURA", type="primary"):
+                        if st.button("🚨 CONFIRMAR ANULACIÓN DE FACTURA", type="primary",
+                                     disabled=bool(_prob_dev)):
                             # saldo=0 al anular (por robustez: una factura anulada
                             # nunca debe poder aparecer como "pendiente de cobro"
                             # en ningún reporte, incluso si alguno olvidara filtrar
                             # por estado). abono se preserva como registro
                             # histórico de lo que sí se alcanzó a pagar.
                             supabase.table("ventas_facturacion").update({"estado": "ANULADA", "saldo": 0, **sello_auditoria()}).eq("numero_factura", fac_a["numero_factura"]).execute()
+                            anotar_cambios("ventas_facturacion", fac_a["numero_factura"], fac_a,
+                                           {"estado": "ANULADA", "saldo": 0})
                             # Si la factura tenía una montura de vitrina, se
                             # restaura el stock descontado en la venta -- si no,
                             # el inventario del sistema queda desincronizado de
@@ -5850,12 +6104,32 @@ elif modulo == "🛍️ Óptica y Facturación":
                             # creó después de la venta, anular lo inventaba.
                             _devueltos = _revertir_movimientos_de(
                                 fac_a["numero_factura"], fac_a.get("montura_codigo"))
+                            _txt_dev = ""
+                            if devolver > 0:
+                                try:
+                                    supabase.table("gastos_caja").insert(fila_devolucion(
+                                        fac_a, devolver, metodo_dev, now_co().isoformat(),
+                                        _num_vis)).execute()
+                                    _txt_dev = (f" Devolución de ${format_currency_co(devolver)} "
+                                                f"({metodo_dev}) anotada en la caja de hoy.")
+                                except Exception as _e_dev:
+                                    # La factura YA está anulada: no se deshace. Lo
+                                    # que falta es la salida de caja, y eso se dice
+                                    # con todas las letras, porque si no el cuadre
+                                    # de hoy tendrá dinero de más.
+                                    reportar_fallo(
+                                        f"anotar en la caja la devolución de "
+                                        f"${format_currency_co(devolver)} de la factura "
+                                        f"{_num_vis}. La factura SÍ quedó anulada. Anota la "
+                                        f"devolución a mano en Cuadre de Caja → Registrar "
+                                        f"Gasto, con la categoría «{CATEGORIA_DEVOLUCION}»",
+                                        _e_dev)
                             if _devueltos:
                                 st.session_state.global_toast = (
                                     "Factura ANULADA. Stock devuelto: "
-                                    + ", ".join(_devueltos) + ".")
+                                    + ", ".join(_devueltos) + "." + _txt_dev)
                             else:
-                                st.session_state.global_toast = "Factura ANULADA exitosamente."
+                                st.session_state.global_toast = "Factura ANULADA exitosamente." + _txt_dev
                             st.session_state.global_toast_icon = "🚨"
                             st.session_state.trigger_clear_anular = True
                             limpiar_cache_datos()
@@ -5937,12 +6211,16 @@ elif modulo == "🛍️ Óptica y Facturación":
                     guardar_menor_edit = st.form_submit_button("💾 Guardar Cambios", type="primary", use_container_width=True)
 
                 if guardar_menor_edit:
-                    supabase.table("ventas_facturacion").update({
+                    _upd_menor = {
                         "descripcion": em_desc, "metodo_pago": em_metodo,
                         "total": int(em_total), "subtotal": int(em_total),
                         "abono": int(em_total), "saldo": 0,
-                        **sello_auditoria(),
+                    }
+                    supabase.table("ventas_facturacion").update({
+                        **_upd_menor, **sello_auditoria(),
                     }).eq("numero_factura", venta_e["numero_factura"]).execute()
+                    anotar_cambios("ventas_facturacion", venta_e["numero_factura"],
+                                   venta_e, _upd_menor)
                     st.session_state.global_toast = f"Venta menor actualizada: {em_desc}"
                     st.session_state.editar_factura_sel = None
                     st.session_state.trigger_clear_editar = True
@@ -6114,7 +6392,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                         if not ok_doc:
                             st.error(f"⚠️ {msg_doc}")
                         else:
-                            supabase.table("ventas_facturacion").update({
+                            _upd_fac = {
                                 **({"observaciones": e_obs_fac}
                                    if columna_existe("ventas_facturacion", "observaciones") else {}),
                                 "descripcion": e_desc, "metodo_pago": e_metodo,
@@ -6129,8 +6407,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "av_cerca_od": e_av_cerca_od, "av_cerca_oi": e_av_cerca_oi,
                                 "titular_nombre": e_pac_nombre, "titular_doc": e_pac_doc, "titular_tel": e_pac_tel,
                                 "paciente_documento": e_pac_doc if e_pac_doc else venta_e.get("paciente_documento"),
-                                **sello_auditoria(),
+                            }
+                            supabase.table("ventas_facturacion").update({
+                                **_upd_fac, **sello_auditoria(),
                             }).eq("numero_factura", venta_e["numero_factura"]).execute()
+                            anotar_cambios("ventas_facturacion", venta_e["numero_factura"],
+                                           venta_e, _upd_fac)
                             # Se intenta vincular/actualizar la ficha del paciente
                             # correspondiente al documento FINAL (sea el original sin
                             # cambios, o uno recién asignado a una venta que antes no
@@ -6143,10 +6425,18 @@ elif modulo == "🛍️ Óptica y Facturación":
                             doc_final = e_pac_doc or doc_original
                             if doc_final:
                                 try:
+                                    # La ficha de antes, para el historial.
+                                    _ficha_antes = (supabase.table("pacientes").select("*")
+                                                    .eq("documento", doc_final).execute().data
+                                                    or [{}])[0]
                                     supabase.table("pacientes").update({
                                         "nombre_completo": e_pac_nombre, "celular": e_pac_tel,
                                         **sello_auditoria(),
                                     }).eq("documento", doc_final).execute()
+                                    if _ficha_antes:
+                                        anotar_cambios("pacientes", doc_final, _ficha_antes,
+                                                       {"nombre_completo": e_pac_nombre,
+                                                        "celular": e_pac_tel})
                                 except Exception as e:
                                     reportar_fallo(
                                         "La factura se guardó, pero el nombre "
@@ -6189,6 +6479,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                                         supabase.table("historias_clinicas").update({
                                             **_cambios_hc, **sello_auditoria(),
                                         }).eq("id_consulta", _hc_destino["id_consulta"]).execute()
+                                        anotar_cambios("historias_clinicas",
+                                                       _hc_destino["id_consulta"], _hc_destino,
+                                                       _cambios_hc)
                                         _msg_hc = (" Historia clínica del "
                                                    + hora_co(_hc_destino.get("fecha"), "%d/%m/%Y")
                                                    + " actualizada ("
@@ -6598,9 +6891,16 @@ elif modulo == "📊 Cuadre de Caja Físico":
         ["💰 Resumen y Movimientos", "💸 Registrar Gasto de Caja", "📅 Gastos Mensuales"]
     )
 
-    ventas = supabase.table("ventas_facturacion").select("*").gte("fecha_venta", f"{fecha_str}T00:00:00-05:00").lte("fecha_venta", f"{fecha_str}T23:59:59-05:00").neq("estado", "ANULADA").execute().data or []
-    recaudos = supabase.table("pagos_saldos").select("*").gte("fecha_pago", f"{fecha_str}T00:00:00-05:00").lte("fecha_pago", f"{fecha_str}T23:59:59-05:00").execute().data or []
-    gastos_todos_dia = gastos_vigentes(supabase.table("gastos_caja").select("*").gte("fecha_gasto", f"{fecha_str}T00:00:00-05:00").lte("fecha_gasto", f"{fecha_str}T23:59:59-05:00").execute().data or [])
+    # Las ANULADAS también: el dinero de esa venta sí entró ese día. Antes
+    # se quitaban, y anular hoy una factura de la semana pasada le borraba
+    # a aquel cuadre una entrada que había ocurrido. La devolución sale
+    # aparte, como gasto del día en que se devuelve.
+    ventas = supabase.table("ventas_facturacion").select("*").gte("fecha_venta", f"{fecha_str}T00:00:00-05:00").lte("fecha_venta", f"{fecha_str}T23:59:59-05:00").execute().data or []
+    # Sin los cobros anulados: un cobro deshecho no es dinero que entró.
+    recaudos = cobros_vigentes(supabase.table("pagos_saldos").select("*").gte("fecha_pago", f"{fecha_str}T00:00:00-05:00").lte("fecha_pago", f"{fecha_str}T23:59:59-05:00").execute().data or [])
+    # gastos_que_cuentan y no gastos_vigentes: un gasto marcado «NO ES UN
+    # GASTO» no es dinero que salió de la gaveta. Antes se restaba igual.
+    gastos_todos_dia = gastos_que_cuentan(supabase.table("gastos_caja").select("*").gte("fecha_gasto", f"{fecha_str}T00:00:00-05:00").lte("fecha_gasto", f"{fecha_str}T23:59:59-05:00").execute().data or [])
     # El cuadre diario solo se cierra con gastos DIARIOS (operativos).
     # Los MENSUALES (nómina, arriendo, facturas de proveedores) no
     # distorsionan el cierre de caja del día -- se reflejan aparte, en
@@ -6678,6 +6978,8 @@ elif modulo == "📊 Cuadre de Caja Físico":
                 # útil que "Fac #MEN-... - VENTA MENOR".
                 es_venta_menor = str(v.get('numero_factura', '')).startswith('MEN-')
                 detalle_venta = v.get('descripcion', '') if es_venta_menor else f"Fac #{formatear_numero_factura_display(v['numero_factura'])} - {v['titular_nombre']}"
+                if str(v.get("estado") or "").upper() == "ANULADA":
+                    detalle_venta += " (anulada después)"
                 movimientos.append({"Hora": hora_co(v['fecha_venta']), "Tipo": "VENTA", "Detalle": detalle_venta, "Monto": _mto_venta, "Método": v['metodo_pago']})
         for r in recaudos:
             movimientos.append({"Hora": hora_co(r['fecha_pago']), "Tipo": "RECAUDO", "Detalle": f"Saldo Fac #{formatear_numero_factura_display(r['numero_factura'])}", "Monto": r['monto_pagado'], "Método": r['metodo_pago']})
@@ -6749,6 +7051,12 @@ elif modulo == "📊 Cuadre de Caja Físico":
                     "dueño. No es costo de operar, es reparto de utilidad: "
                     "mezclarlo hace que el negocio parezca menos rentable de "
                     "lo que es.\n"
+                    "- **DEVOLUCIONES A CLIENTES** — devolver parte de una "
+                    "venta que sigue en pie (un descuento después, un "
+                    "reembolso parcial). Cuenta como gasto.\n"
+                    "- **DEVOLUCIÓN POR ANULACIÓN** — la anota sola la app al "
+                    "anular una factura. Sale de la caja, pero no cuenta como "
+                    "gasto: la venta ya se quitó de lo facturado.\n"
                     "- **NO ES UN GASTO** — lo que se anotó aquí por error. "
                     "La analítica lo ignora, pero la fila no se pierde.")
         else:
@@ -6863,6 +7171,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
                       .eq("descripcion", gasto["descripcion"])
                       .eq("monto", gasto["monto"]))
             q.execute()
+            anotar_cambios("gastos_caja", id_g, gasto, cambios)
             # La analítica lee los gastos con 60 s de caché. Antes solo
             # «Pasar a Mensual» la vaciaba: pasar a diario o cambiar la
             # categoría dejaba las gráficas con el dato viejo un minuto.
@@ -7101,14 +7410,20 @@ elif modulo == "📊 Cuadre de Caja Físico":
         ultimo_dia = calendar.monthrange(anio_gm, mes_num_gm)[1]
         fin_mes = f"{mes_sel_gm}-{ultimo_dia:02d}T23:59:59-05:00"
 
-        gastos_mes = gastos_vigentes(supabase.table("gastos_caja").select("*") \
+        gastos_mes = gastos_que_cuentan(supabase.table("gastos_caja").select("*") \
             .eq("tipo_gasto", "MENSUAL") \
             .gte("fecha_gasto", inicio_mes).lte("fecha_gasto", fin_mes).execute().data or [])
         ventas_mes_gm = traer_todas_las_filas(
             "ventas_facturacion",
-            filtros_fn=lambda q: q.neq("estado", "ANULADA").gte("fecha_venta", inicio_mes).lte("fecha_venta", fin_mes)
+            # Con las anuladas: para lo que ENTRÓ en caja cuentan (su
+            # devolución sale aparte, como gasto); para lo facturado, no.
+            filtros_fn=lambda q: q.gte("fecha_venta", inicio_mes).lte("fecha_venta", fin_mes)
         )
-        gastos_diarios_mes = gastos_vigentes(supabase.table("gastos_caja").select("monto") \
+        # Antes se pedía solo 'monto': sin 'estado', los anulados parecían
+        # activos y se sumaban. En diciembre de 2026 inflaba esta cifra en
+        # 197.000 (dos anulados y uno «NO ES UN GASTO»).
+        gastos_diarios_mes = gastos_que_cuentan(supabase.table("gastos_caja")
+            .select("monto,estado,categoria_gasto") \
             .eq("tipo_gasto", "DIARIO") \
             .gte("fecha_gasto", inicio_mes).lte("fecha_gasto", fin_mes).execute().data or [])
 
@@ -7123,15 +7438,21 @@ elif modulo == "📊 Cuadre de Caja Físico":
         #   · el abono inicial de las ventas del mes, y
         #   · los saldos cobrados dentro del mes, sean de la venta que
         #     sean, incluidas ventas de meses anteriores.
-        total_facturado_mes = sum(v.get("total", 0) for v in ventas_mes_gm)
+        total_facturado_mes = sum(v.get("total", 0) for v in ventas_mes_gm
+                                  if str(v.get("estado") or "").upper() != "ANULADA")
         _fallo_ingresos = False
         try:
             _rec_mes = recaudos_por_factura(
                 [v.get("numero_factura") for v in ventas_mes_gm])
             total_abonos_mes = sum(abono_inicial(v, _rec_mes) for v in ventas_mes_gm)
+            # Para «por cobrar», solo las que siguen en pie: lo de una anulada
+            # ya no se va a cobrar, se devolvió.
+            _abonos_vivas_mes = sum(abono_inicial(v, _rec_mes) for v in ventas_mes_gm
+                                    if str(v.get("estado") or "").upper() != "ANULADA")
             total_recaudos_mes = sum(
                 int(float(p.get("monto_pagado") or 0))
-                for p in (supabase.table("pagos_saldos").select("monto_pagado")
+                for p in cobros_vigentes(supabase.table("pagos_saldos").select(
+                          "monto_pagado" + (",estado" if cobros_tienen_estado() else ""))
                           .gte("fecha_pago", inicio_mes).lte("fecha_pago", fin_mes)
                           .execute().data or []))
             total_ingresos_mes = total_abonos_mes + total_recaudos_mes
@@ -7152,7 +7473,7 @@ elif modulo == "📊 Cuadre de Caja Físico":
         bm3.metric("🗓️ Gastos Diarios (suma del mes)", f"${format_currency_co(total_gastos_diarios_mes)}")
         bm4.metric("✅ Balance Neto del Mes", f"${format_currency_co(balance_neto)}")
         if not _fallo_ingresos:
-            _pend_mes = total_facturado_mes - total_abonos_mes
+            _pend_mes = total_facturado_mes - _abonos_vivas_mes
             st.caption(
                 f"«Ingresos» es la plata que **entró en caja** este mes: "
                 f"${format_currency_co(total_abonos_mes)} de abonos de las ventas del mes "
@@ -8247,6 +8568,78 @@ elif modulo == "🔬 Control de Trabajos":
                 f"que vienen del registro antiguo y quedaron sin cerrar en la "
                 f"migración. Siguen en la lista, pero no son algo por hacer.")
 
+        # -------------------------------------------------------------
+        # Avanzar de un toque
+        # -------------------------------------------------------------
+        # Cambiar de estado pedía abrir un desplegable, elegir y guardar,
+        # tarjeta por tarjeta: con hasta tres cambios por trabajo, era lo
+        # que más pulsaciones se llevaba de la app. Ahora cada tarjeta tiene
+        # un botón con el paso siguiente, y la tanda que llega o sale junta
+        # de un laboratorio se mueve aquí de una vez.
+        # Cada cambio se anota en el historial con su hora: de ahí saldrá
+        # cuánto tarda cada laboratorio.
+        def _avanzar_trabajo(trab, nuevo):
+            supabase.table("ventas_facturacion").update({
+                "estado_lab": nuevo, **sello_auditoria(),
+            }).eq("numero_factura", trab["numero_factura"]).execute()
+            anotar_cambios("ventas_facturacion", trab["numero_factura"], trab,
+                           {"estado_lab": nuevo})
+
+        _activos_lote = list(_trabajos_cacheados("Todos los Activos", ""))
+        _lote = {
+            "📥 Llegaron del laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_EN_LAB),
+                                            TRAB_RECIBIDO, "recibidos en la óptica"),
+            "📤 Salen para el laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_PENDIENTE),
+                                             TRAB_EN_LAB, "enviados al laboratorio"),
+        }
+        _n_lab = sum(len(v) for v in _lote["📥 Llegaron del laboratorio"][0].values())
+        _n_env = sum(len(v) for v in _lote["📤 Salen para el laboratorio"][0].values())
+        if _n_lab or _n_env:
+            with st.expander(f"⚡ Avanzar varios a la vez · {_n_lab} en el laboratorio, "
+                             f"{_n_env} por enviar"):
+                _modo = st.radio("¿Qué pasó?", list(_lote), horizontal=True, key="lote_modo")
+                _grupos, _destino, _texto_dest = _lote[_modo]
+                if not _grupos:
+                    st.info("No hay trabajos en ese paso con laboratorio asignado.")
+                else:
+                    _lab_l = st.selectbox(
+                        "Laboratorio", list(_grupos), key=f"lote_lab_{_modo}",
+                        format_func=lambda l: f"{l} · {len(_grupos[l])} trabajo(s)")
+                    _por_num = {x["numero_factura"]: x for x in _grupos[_lab_l]}
+                    # La clave lleva qué trabajos hay en la tanda. Streamlit
+                    # dibuja esto aunque el desplegable esté cerrado, y con
+                    # una clave fija conservaba la selección de antes: un
+                    # trabajo que acababa de entrar en el laboratorio salía
+                    # contado ("3 trabajos") pero sin marcar (2 en la lista).
+                    _firma_lote = zlib.crc32("|".join(sorted(map(str, _por_num))).encode())
+                    _elegidos = st.multiselect(
+                        "Trabajos", list(_por_num), default=list(_por_num),
+                        key=f"lote_sel_{_modo}_{_lab_l}_{_firma_lote}",
+                        format_func=lambda n: (f"#{formatear_numero_factura_display(n)} · "
+                                               f"{str(_por_num[n].get('titular_nombre') or '').upper()}"))
+                    st.caption("Quita de la lista los que no llegaron (o no salen) todavía.")
+                    if st.button(f"✅ Marcar {len(_elegidos)} como {_texto_dest}",
+                                 type="primary", disabled=not _elegidos,
+                                 key=f"lote_btn_{_modo}_{_lab_l}"):
+                        _fallidos = []
+                        for _n in _elegidos:
+                            try:
+                                _avanzar_trabajo(_por_num[_n], _destino)
+                            except Exception as _e_lote:
+                                _fallidos.append(formatear_numero_factura_display(_n))
+                                reportar_fallo(f"pasar el trabajo {_n} a «{_destino}»",
+                                               _e_lote, aviso=False)
+                        if _fallidos:
+                            reportar_fallo(
+                                f"cambiar el estado de {len(_fallidos)} trabajo(s): "
+                                f"{', '.join(_fallidos)}. Los demás SÍ quedaron "
+                                f"como {_texto_dest}", Exception("ver el registro"))
+                        else:
+                            st.session_state.global_toast = (
+                                f"{len(_elegidos)} trabajo(s) de {_lab_l} {_texto_dest}.")
+                        limpiar_cache_datos()
+                        st.rerun()
+
         if trabajos_todos:
             st.caption(f"**{total_trab}** trabajo(s) · Página **{pag_trab}** de **{total_pags_trab}**")
 
@@ -8333,6 +8726,28 @@ elif modulo == "🔬 Control de Trabajos":
                         else:
                             st.markdown("**Pagado 100%** ✅")
                     with c3:
+                        # Un toque para el paso siguiente. El desplegable de
+                        # abajo sigue para lo demás: volver atrás, cambiar
+                        # de laboratorio o anotar el número de orden.
+                        _txt_av = texto_avanzar(t)
+                        if _txt_av:
+                            _prob_av = problema_para_avanzar(t)
+                            if st.button(_txt_av, key=f"avanzar_{fac_id}",
+                                         use_container_width=True, disabled=bool(_prob_av),
+                                         help=_prob_av):
+                                _sig = siguiente_estado(estado_de(t))
+                                try:
+                                    _avanzar_trabajo(t, _sig)
+                                except Exception as _e_av:
+                                    reportar_fallo(f"pasar el trabajo {fac_id_display} a «{_sig}». "
+                                                   f"Sigue como estaba", _e_av)
+                                else:
+                                    st.session_state.global_toast = (
+                                        f"#{fac_id_display}: {_sig}.")
+                                    limpiar_cache_datos()
+                                    st.rerun()
+                            if _prob_av:
+                                st.caption(f"↓ {_prob_av}")
                         posibles = ["Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"]
                         idx_est = posibles.index(est_act) if est_act in posibles else 0
                         nuevo_est = st.selectbox("Estado de la Factura", posibles, index=idx_est, key=f"est_{fac_id}")
@@ -8376,12 +8791,15 @@ elif modulo == "🔬 Control de Trabajos":
 
                         if nuevo_est != est_act or nuevo_lab_sel != lab_act or nuevo_orden_lab != orden_lab_act:
                             if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary"):
-                                supabase.table("ventas_facturacion").update({
+                                _upd_trab = {
                                     "estado_lab": nuevo_est,
                                     "laboratorio": nuevo_lab_sel if nuevo_lab_sel != "NO ASIGNADO" else None,
                                     "numero_orden_lab": nuevo_orden_lab or None,
-                                    **sello_auditoria(),
+                                }
+                                supabase.table("ventas_facturacion").update({
+                                    **_upd_trab, **sello_auditoria(),
                                 }).eq("numero_factura", fac_id).execute()
+                                anotar_cambios("ventas_facturacion", fac_id, t, _upd_trab)
                                 # Lo que se escribió una vez queda para elegirlo
                                 # después, aquí y al registrar su factura.
                                 if nuevo_lab_sel != "NO ASIGNADO":
@@ -9115,15 +9533,18 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     st.error(f"⚠️ Ya hay otra factura `{_num_f}` de "
                                              f"{_lab_f}. Revisa el número.")
                                 else:
-                                    supabase.table("facturas_laboratorio").update({
+                                    _upd_flab = {
                                         "laboratorio": _lab_f,
                                         "numero_factura_lab": _num_f or None,
                                         "fecha_factura": str(_e_ff),
                                         "fecha_vencimiento": str(_e_fv) if _e_fv else None,
                                         "total": _tot_f,
                                         "observaciones": _e_obs or None,
-                                        **sello_auditoria(),
+                                    }
+                                    supabase.table("facturas_laboratorio").update({
+                                        **_upd_flab, **sello_auditoria(),
                                     }).eq("id_factura_lab", _fid).execute()
+                                    anotar_cambios("facturas_laboratorio", _fid, _f, _upd_flab)
                                     st.session_state.global_toast = (
                                         f"Factura de {_lab_f} actualizada.")
                                     st.session_state.trigger_clear_editar_fac_lab = _fid
@@ -9142,6 +9563,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     supabase.table("facturas_laboratorio").update({
                                         "estado": "ACTIVA", **sello_auditoria(),
                                     }).eq("id_factura_lab", _fid).execute()
+                                    anotar_cambios("facturas_laboratorio", _fid, _f, {"estado": "ACTIVA"})
                                     st.session_state.global_toast = "Factura reactivada."
                                     st.session_state.trigger_clear_editar_fac_lab = _fid
                                     limpiar_cache_datos()
@@ -9166,6 +9588,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                         supabase.table("facturas_laboratorio").update({
                                             "estado": "ANULADA", **sello_auditoria(),
                                         }).eq("id_factura_lab", _fid).execute()
+                                        anotar_cambios("facturas_laboratorio", _fid, _f, {"estado": "ANULADA"})
                                         st.session_state.global_toast = "Factura anulada."
                                         st.session_state.trigger_clear_editar_fac_lab = _fid
                                         limpiar_cache_datos()
@@ -9358,6 +9781,9 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                            if columna_existe("pagos_laboratorio", "modificado_por")
                                            else {}),
                                     }).eq("id_pago", _pg_id).execute()
+                                    anotar_cambios("pagos_laboratorio", _pg_id, _pg,
+                                                   {"monto": int(_nuevo_monto),
+                                                    "metodo_pago": _nuevo_metodo})
                                     _con_gasto = _mover_gasto_del_pago(_pg, {
                                         "monto": int(_nuevo_monto),
                                         "metodo_pago": _nuevo_metodo,
@@ -9392,6 +9818,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                         supabase.table("pagos_laboratorio").update({
                                             "estado": "ANULADO", **sello_auditoria(),
                                         }).eq("id_pago", _pg_id).execute()
+                                        anotar_cambios("pagos_laboratorio", _pg_id, _pg, {"estado": "ANULADO"})
                                         _con_gasto = _mover_gasto_del_pago(_pg, {"estado": "ANULADO"})
                                         st.session_state.global_toast = (
                                             f"Abono de ${format_currency_co(_pg.get('monto'))} anulado. "
@@ -9410,6 +9837,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     supabase.table("pagos_laboratorio").update({
                                         "estado": "ACTIVO", **sello_auditoria(),
                                     }).eq("id_pago", _pg_id).execute()
+                                    anotar_cambios("pagos_laboratorio", _pg_id, _pg, {"estado": "ACTIVO"})
                                     _react = _mover_gasto_del_pago(_pg, {"estado": "ACTIVO"})
                                     st.session_state.global_toast = (
                                         "Abono reactivado."
@@ -9972,6 +10400,136 @@ elif modulo == "📅 CRM y Fidelización":
             if not busqueda_dir or busqueda_dir in str(p.get("nombre_completo", "")).upper() or busqueda_dir in str(p.get("documento", "")):
                 tabla_dir.append({"Documento": str(p.get("documento", "")), "Nombre": str(p.get("nombre_completo", "")).upper(), "Celular": p.get("celular", "N/A"), "F. Nacimiento": fnac_fmt, "Habeas Data": "Sí" if p.get("habeas_data") else "No"})
 
+        # ---------------------------------------------------------------
+        # Editar la ficha desde aquí
+        # ---------------------------------------------------------------
+        # La ficha solo se podía editar en Consultorio, y ahí entran los
+        # doctores: desde el mostrador no se podía cambiar un celular sin
+        # editar de rebote una de las 10 últimas facturas. Y hay mucho que
+        # completar: de 2.909 fichas, 208 sin celular y solo 99 con fecha
+        # de nacimiento, que es de donde sale la lista de cumpleaños.
+        # El documento no se cambia aquí: arrastra historias y facturas, y
+        # tiene su propia herramienta (la de arriba, para los inválidos).
+        _por_doc = {str(p.get("documento")): p for p in todos_pacientes}
+
+        def _abrir_ficha():
+            """Rellena el editor con lo que tiene la ficha. Va en el
+            on_change del desplegable: escribe en session_state antes de
+            que existan los campos en esta pasada."""
+            _doc = st.session_state.get("ficha_a_editar")
+            st.session_state.ficha_editando = _doc
+            if not _doc or _doc not in _por_doc:
+                return
+            _p = _por_doc[_doc]
+            ss = st.session_state
+            ss[f"ef_nom_{_doc}"] = str(_p.get("nombre_completo") or "")
+            ss[f"ef_cel_{_doc}"] = str(_p.get("celular") or "")
+            ss[f"ef_dir_{_doc}"] = str(_p.get("direccion") or "")
+            ss[f"ef_ocu_{_doc}"] = str(_p.get("ocupacion") or "")
+            try:
+                ss[f"ef_nac_{_doc}"] = (datetime.strptime(
+                    str(_p.get("fecha_nacimiento"))[:10], "%Y-%m-%d").date()
+                    if _p.get("fecha_nacimiento") else None)
+            except ValueError:
+                ss[f"ef_nac_{_doc}"] = None
+
+        def _cerrar_ficha():
+            st.session_state.ficha_editando = None
+            st.session_state.ficha_a_editar = None
+
+        # Tras guardar no se puede vaciar el desplegable en esa misma
+        # pasada (ya está dibujado): se deja una señal y se vacía aquí,
+        # antes de dibujarlo, en la pasada siguiente.
+        if st.session_state.pop("limpiar_ficha_a_editar", False):
+            st.session_state.ficha_a_editar = None
+
+        if busqueda_dir and tabla_dir:
+            _opciones_ficha = [f["Documento"] for f in tabla_dir[:50]]
+            st.selectbox(
+                "✏️ Editar la ficha de:", _opciones_ficha, index=None,
+                key="ficha_a_editar", on_change=_abrir_ficha,
+                placeholder="Elige un paciente de la búsqueda",
+                format_func=lambda d: f"{str(_por_doc.get(d, {}).get('nombre_completo') or '').upper()} · {d}")
+            if len(tabla_dir) > 50:
+                st.caption(f"La búsqueda trae {len(tabla_dir)}: para editar, afínala "
+                           f"hasta que salga en las 50 primeras.")
+        elif not busqueda_dir:
+            st.caption("✏️ Para corregir la ficha de un paciente, búscalo arriba "
+                       "por nombre o cédula.")
+
+        _doc_ed = st.session_state.get("ficha_editando")
+        if _doc_ed and _doc_ed in _por_doc:
+            _p_ed = _por_doc[_doc_ed]
+            # Streamlit borra el valor de un campo en cuanto deja de
+            # dibujarse: si falta alguno (se volvió de otro módulo), se
+            # rellena otra vez desde la ficha en vez de reventar.
+            if any(f"ef_{c}_{_doc_ed}" not in st.session_state
+                   for c in ("nom", "cel", "dir", "ocu", "nac")):
+                st.session_state.ficha_a_editar = _doc_ed
+                _abrir_ficha()
+            with st.container(border=True, key="editor_ficha"):
+                st.markdown(f"**✏️ Ficha de {str(_p_ed.get('nombre_completo') or '').upper()}**"
+                            f" · documento `{_doc_ed}`")
+                if _p_ed.get("modificado_por"):
+                    st.caption(f"Última edición: {_p_ed['modificado_por']} · "
+                               f"{hora_co(_p_ed.get('modificado_fecha'), '%d/%m/%Y %H:%M')}")
+                ef1, ef2 = st.columns([2, 1])
+                _nom = ef1.text_input("Nombre completo", key=f"ef_nom_{_doc_ed}")
+                _cel = ef2.text_input("Celular", key=f"ef_cel_{_doc_ed}")
+                ef3, ef4, ef5 = st.columns([2, 1, 1])
+                _dir = ef3.text_input("Dirección", key=f"ef_dir_{_doc_ed}")
+                _ocu = ef4.text_input("Ocupación", key=f"ef_ocu_{_doc_ed}")
+                _nac = ef5.date_input(
+                    "Fecha de nacimiento", key=f"ef_nac_{_doc_ed}",
+                    min_value=datetime(1900, 1, 1).date(), max_value=now_co().date(),
+                    format="DD/MM/YYYY")
+                _propuesta = {"nombre_completo": _nom, "celular": _cel,
+                              "direccion": _dir, "ocupacion": _ocu,
+                              "fecha_nacimiento": _nac}
+                _cambios_f = cambios_de_ficha(_p_ed, _propuesta)
+                _etiq = {"nombre_completo": "Nombre", "celular": "Celular",
+                         "direccion": "Dirección", "ocupacion": "Ocupación",
+                         "fecha_nacimiento": "Nacimiento"}
+
+                def _ver(campo, valor):
+                    if campo == "fecha_nacimiento" and valor:
+                        return datetime.strptime(str(valor)[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+                    return str(valor) if valor not in (None, "") else "(vacío)"
+
+                if _cambios_f:
+                    st.caption("Se guardará: " + " · ".join(
+                        f"**{_etiq[c]}** {_ver(c, _p_ed.get(c))} → {_ver(c, v)}"
+                        for c, v in _cambios_f.items()))
+                    if "nombre_completo" in _cambios_f:
+                        st.caption("El nombre de la ficha es el que sale en todas las "
+                                   "pantallas, también en sus historias y facturas.")
+                fb1, fb2 = st.columns(2)
+                if fb1.button("💾 Guardar ficha", type="primary", use_container_width=True,
+                              key="ef_guardar", disabled=not _cambios_f):
+                    _problema_f = problema_en_ficha({**_p_ed, **_propuesta}, now_co().date())
+                    if _problema_f:
+                        st.error(f"⚠️ {_problema_f}")
+                    else:
+                        try:
+                            supabase.table("pacientes").update(
+                                {**_cambios_f, **sello_auditoria()}
+                            ).eq("documento", _doc_ed).execute()
+                            anotar_cambios("pacientes", _doc_ed, _p_ed, _cambios_f)
+                        except Exception as _e_ficha:
+                            reportar_fallo(
+                                f"guardar la ficha del paciente {_doc_ed}. La ficha "
+                                f"sigue como estaba", _e_ficha)
+                        else:
+                            st.session_state.ficha_editando = None
+                            st.session_state.limpiar_ficha_a_editar = True
+                            limpiar_cache_datos()
+                            st.session_state.global_toast = (
+                                "Ficha actualizada: "
+                                + ", ".join(_etiq[c].lower() for c in _cambios_f) + ".")
+                            st.rerun()
+                fb2.button("Cancelar", use_container_width=True, key="ef_cancelar",
+                           on_click=_cerrar_ficha)
+
         total = len(tabla_dir)
         total_pags = max(1, (total + POR_PAGINA - 1) // POR_PAGINA)
         if "dir_pagina" not in st.session_state: st.session_state.dir_pagina = 1
@@ -10295,9 +10853,16 @@ elif modulo == "📈 Analítica y Estadísticas":
     # las diez sumas de este módulo daría cifras que no cuadran entre sí.
     _no_contables = [g for g in gastos_db
                      if str(g.get("categoria_gasto") or "") == CATEGORIA_NO_CONTABLE]
-    if _no_contables:
+    # Las devoluciones por anulación tampoco: la factura anulada ya no
+    # cuenta como facturada, así que restar además lo devuelto como gasto
+    # restaría dos veces la misma venta. (Las «DEVOLUCIONES A CLIENTES»
+    # de siempre sí cuentan: ahí la venta sigue en pie.)
+    _devoluciones_anul = [g for g in gastos_db
+                          if str(g.get("categoria_gasto") or "") == CATEGORIA_DEVOLUCION]
+    if _no_contables or _devoluciones_anul:
         gastos_db = [g for g in gastos_db
-                     if str(g.get("categoria_gasto") or "") != CATEGORIA_NO_CONTABLE]
+                     if str(g.get("categoria_gasto") or "")
+                     not in (CATEGORIA_NO_CONTABLE, CATEGORIA_DEVOLUCION)]
 
     # Las cuatro cifras de arriba eran todas de ventas: se podía abrir el
     # módulo, leer "facturado $21 millones" y no tener ni idea de si el mes
@@ -10675,6 +11240,11 @@ elif modulo == "📈 Analítica y Estadísticas":
                            f"como «{CATEGORIA_NO_CONTABLE}» por "
                            f"${format_currency_co(_sum_nc)}. Siguen en la base de "
                            f"datos; simplemente no son dinero que salió.")
+            if _devoluciones_anul:
+                _sum_dv = sum(g.get("monto", 0) for g in _devoluciones_anul)
+                st.caption(f"Tampoco cuentan {len(_devoluciones_anul)} devolución(es) por "
+                           f"facturas anuladas (${format_currency_co(_sum_dv)}): esas "
+                           f"ventas ya no están en lo facturado.")
             _fechas = [_fecha_gasto_dt(g) for g in gastos_db]
             _gran = _granularidad(_fechas)
             _ahora = now_co()
@@ -11661,6 +12231,55 @@ elif modulo == "📈 Analítica y Estadísticas":
     # PESTAÑA: RESPALDO
     # =================================================================
     with tab_an_respaldo:
+        # -------------------------------------------------------------
+        # Qué se cambió: el historial de correcciones (fase 28)
+        # -------------------------------------------------------------
+        st.markdown("### 🕵️ Qué se cambió")
+        st.caption("Cada corrección hecha desde la app deja aquí qué había antes, qué "
+                   "quedó, quién la hizo y cuándo: gastos, cobros, facturas, fichas, "
+                   "historias y pagos a laboratorio.")
+        if not tabla_existe("historial_cambios"):
+            st.info("Para activarlo falta crear la tabla: migración "
+                    "`fase28_historial_de_cambios.sql`.")
+        else:
+            _NOMBRE_TABLA = {
+                "gastos_caja": "Gasto de caja", "pagos_saldos": "Cobro de saldo",
+                "ventas_facturacion": "Factura", "pacientes": "Ficha de paciente",
+                "historias_clinicas": "Historia clínica",
+                "pagos_laboratorio": "Abono a laboratorio",
+                "facturas_laboratorio": "Factura de laboratorio",
+            }
+            hc1, hc2, hc3 = st.columns(3)
+            _dias_h = hc1.selectbox("Periodo", [7, 30, 90, 365], index=1, key="hist_dias",
+                                    format_func=lambda d: f"Últimos {d} días")
+            try:
+                _hist = (supabase.table("historial_cambios").select("*")
+                         .gte("cuando", (now_co() - timedelta(days=_dias_h)).isoformat())
+                         .order("cuando", desc=True).limit(2000).execute().data or [])
+            except Exception as _e_h:
+                _hist = []
+                reportar_fallo("leer el historial de cambios", _e_h)
+            _q_h = hc2.selectbox("Quién", ["Todos"] + sorted({h.get("quien") or "—" for h in _hist}),
+                                 key="hist_quien")
+            _t_h = hc3.selectbox("Qué", ["Todo"] + sorted({_NOMBRE_TABLA.get(h.get("tabla"), h.get("tabla"))
+                                                           for h in _hist}), key="hist_tabla")
+            _filas_h = [h for h in _hist
+                        if (_q_h == "Todos" or (h.get("quien") or "—") == _q_h)
+                        and (_t_h == "Todo" or _NOMBRE_TABLA.get(h.get("tabla"), h.get("tabla")) == _t_h)]
+            if not _filas_h:
+                st.info("No hay cambios anotados en ese periodo.")
+            else:
+                st.caption(f"{len(_filas_h)} cambio(s), del más reciente al más antiguo.")
+                st.dataframe(pd.DataFrame([{
+                    "Cuándo": hora_co(h.get("cuando"), "%d/%m/%Y %H:%M"),
+                    "Quién": h.get("quien") or "—",
+                    "Qué": _NOMBRE_TABLA.get(h.get("tabla"), h.get("tabla")),
+                    "Registro": h.get("registro"),
+                    "Campo": h.get("campo"),
+                    "Antes": h.get("antes") if h.get("antes") is not None else "(vacío)",
+                    "Después": h.get("despues") if h.get("despues") is not None else "(vacío)",
+                } for h in _filas_h]), use_container_width=True, hide_index=True)
+        st.divider()
         st.markdown("### 💾 Respaldo completo de la base de datos")
         st.caption("Supabase, en el plan gratuito, **no hace copias "
                    "automáticas**: el único respaldo que existe es el que "

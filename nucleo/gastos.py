@@ -20,6 +20,58 @@ from datetime import datetime, timedelta, timezone
 
 TZ_CO = timezone(timedelta(hours=-5))
 
+# Para lo que se registró en gastos pero no es un gasto: el saldo del día
+# anotado por error, un duplicado, una nota. Borrar la fila perdería el
+# rastro de lo que pasó, así que se marca y no entra en ninguna cuenta. La
+# fila sigue ahí para quien vaya a mirar por qué las cuentas de ese día
+# no cuadran.
+CATEGORIA_NO_CONTABLE = "NO ES UN GASTO"
+
+# Lo que se le devuelve a un paciente al anular su factura. Es dinero que
+# SALE de la caja -- el cuadre lo resta --, pero no es un gasto del
+# negocio: la venta ya no cuenta como facturada, así que contarla además
+# como gasto restaría dos veces lo mismo. La analítica la deja fuera.
+#
+# NO es la misma que «DEVOLUCIONES A CLIENTES», que ya existía: esa es
+# devolver parte de una venta que SIGUE en pie (un descuento después, un
+# reembolso parcial). Ahí la venta cuenta como facturada y la devolución
+# tiene que restar como gasto. Son 43 del cuaderno, de 2017 a 2025.
+CATEGORIA_DEVOLUCION = "DEVOLUCIÓN POR ANULACIÓN"
+
+
+def gastos_vigentes(filas):
+    """
+    Los gastos que no están anulados.
+
+    Un gasto anulado se queda en la base -- para saber que existio y quien
+    lo deshizo -- pero no es dinero que salio. Se filtra aqui y no en cada
+    suma: olvidarlo en una sola daria cifras que no cuadran entre si.
+
+    OJO: la fila tiene que traer la columna 'estado'. Sin ella todos
+    parecen activos y los anulados se cuelan en la suma. Pasaba en el
+    balance de Gastos Mensuales, que pedía solo 'monto'.
+    """
+    return [g for g in filas
+            if str(g.get("estado") or "ACTIVO").upper() != "ANULADO"]
+
+
+def gastos_que_cuentan(filas):
+    """
+    Los gastos que son dinero que salió: ni anulados, ni «NO ES UN GASTO».
+
+    Es lo que tiene que sumar el cuadre de caja. Antes el cuadre usaba
+    gastos_vigentes y un gasto anotado por error y marcado «NO ES UN
+    GASTO» se seguía restando de la gaveta: la analítica lo ignoraba y el
+    cuadre no. Medido en la base: 90.000 en efectivo de menos en un día
+    de diciembre.
+
+    No es lo que tiene que enseñar la lista de «Corregir gastos»: ahí
+    tienen que seguir apareciendo, o una marca puesta por error ya no se
+    podría quitar. Para esa lista, gastos_vigentes.
+    """
+    return [g for g in gastos_vigentes(filas)
+            if str(g.get("categoria_gasto") or "").strip().upper() != CATEGORIA_NO_CONTABLE]
+
 # Un gasto que nació de un pago a laboratorio está atado a ese pago: el
 # pago guarda el id del gasto (pagos_laboratorio.id_gasto). Si desde
 # Caja se cambiara el valor, el pago diría una cosa y el gasto otra, y
@@ -124,3 +176,56 @@ def problema_al_corregir(propuesto, hoy):
     if dt is not None and dt.date() > hoy:
         return "La fecha no puede ser posterior a hoy."
     return None
+
+
+# ---------------------------------------------------------------------
+# La devolución al anular una factura
+# ---------------------------------------------------------------------
+# Anular una factura es devolverle el dinero al paciente. Antes, anular
+# solo cambiaba el estado: el cuadre dejaba de contar esa venta, así que
+# el día en que se vendió perdía una entrada que sí ocurrió, y el día en
+# que se devolvió el dinero no quedaba ninguna salida. Ahora la venta
+# sigue contando el día en que entró y la devolución sale el día en que
+# se hace. Los dos cuadres dicen la verdad.
+
+def metodo_de_devolucion(venta, permitidos):
+    """
+    La forma de pago que se propone para devolver.
+
+    La misma con la que pagó, si el negocio puede devolver por ahí. Si
+    pagó con ADDI o CODENSA (créditos al cliente, no una caja del
+    negocio), se propone efectivo y quien anula lo cambia si hace falta.
+    """
+    pago = str(venta.get("metodo_pago") or "").strip().upper()
+    return pago if pago in permitidos else "EFECTIVO"
+
+
+def problema_devolucion(monto, abonado):
+    """Por qué no se puede devolver ese importe, o None."""
+    if monto is None or monto < 0:
+        return "El valor a devolver no puede ser negativo."
+    if monto > abonado:
+        return ("No se puede devolver más de lo que el paciente pagó "
+                f"(${abonado:,.0f}).".replace(",", "."))
+    return None
+
+
+def fila_devolucion(venta, monto, metodo, momento_iso, numero_visible):
+    """
+    La salida de caja de la devolución, lista para insertar en gastos.
+
+    Diaria: sale de la gaveta hoy, y el cuadre de hoy la tiene que restar.
+    El concepto lleva el número de factura para encontrarla desde Caja.
+    """
+    titular = " ".join(str(venta.get("titular_nombre") or "").split()).upper()
+    concepto = f"DEVOLUCIÓN FAC #{numero_visible}"
+    if titular:
+        concepto += f" - {titular}"
+    return {
+        "descripcion": concepto,
+        "monto": int(monto),
+        "metodo_pago": metodo,
+        "fecha_gasto": momento_iso,
+        "tipo_gasto": "DIARIO",
+        "categoria_gasto": CATEGORIA_DEVOLUCION,
+    }
