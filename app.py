@@ -8,6 +8,7 @@ import urllib.parse
 import re
 import unicodedata
 import difflib
+import zlib
 import calendar
 import html as _html
 import pandas as pd
@@ -78,6 +79,10 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
 from nucleo.fichas import cambios_de_ficha, problema_en_ficha
 from nucleo.cobros import ajuste_de_venta, cobros_vigentes, recargo_de
 from nucleo.historial import filas_de_historial
+from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
+                             RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
+                             estado_de, problema_para_avanzar, siguiente_estado,
+                             texto_avanzar)
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -8563,6 +8568,78 @@ elif modulo == "🔬 Control de Trabajos":
                 f"que vienen del registro antiguo y quedaron sin cerrar en la "
                 f"migración. Siguen en la lista, pero no son algo por hacer.")
 
+        # -------------------------------------------------------------
+        # Avanzar de un toque
+        # -------------------------------------------------------------
+        # Cambiar de estado pedía abrir un desplegable, elegir y guardar,
+        # tarjeta por tarjeta: con hasta tres cambios por trabajo, era lo
+        # que más pulsaciones se llevaba de la app. Ahora cada tarjeta tiene
+        # un botón con el paso siguiente, y la tanda que llega o sale junta
+        # de un laboratorio se mueve aquí de una vez.
+        # Cada cambio se anota en el historial con su hora: de ahí saldrá
+        # cuánto tarda cada laboratorio.
+        def _avanzar_trabajo(trab, nuevo):
+            supabase.table("ventas_facturacion").update({
+                "estado_lab": nuevo, **sello_auditoria(),
+            }).eq("numero_factura", trab["numero_factura"]).execute()
+            anotar_cambios("ventas_facturacion", trab["numero_factura"], trab,
+                           {"estado_lab": nuevo})
+
+        _activos_lote = list(_trabajos_cacheados("Todos los Activos", ""))
+        _lote = {
+            "📥 Llegaron del laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_EN_LAB),
+                                            TRAB_RECIBIDO, "recibidos en la óptica"),
+            "📤 Salen para el laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_PENDIENTE),
+                                             TRAB_EN_LAB, "enviados al laboratorio"),
+        }
+        _n_lab = sum(len(v) for v in _lote["📥 Llegaron del laboratorio"][0].values())
+        _n_env = sum(len(v) for v in _lote["📤 Salen para el laboratorio"][0].values())
+        if _n_lab or _n_env:
+            with st.expander(f"⚡ Avanzar varios a la vez · {_n_lab} en el laboratorio, "
+                             f"{_n_env} por enviar"):
+                _modo = st.radio("¿Qué pasó?", list(_lote), horizontal=True, key="lote_modo")
+                _grupos, _destino, _texto_dest = _lote[_modo]
+                if not _grupos:
+                    st.info("No hay trabajos en ese paso con laboratorio asignado.")
+                else:
+                    _lab_l = st.selectbox(
+                        "Laboratorio", list(_grupos), key=f"lote_lab_{_modo}",
+                        format_func=lambda l: f"{l} · {len(_grupos[l])} trabajo(s)")
+                    _por_num = {x["numero_factura"]: x for x in _grupos[_lab_l]}
+                    # La clave lleva qué trabajos hay en la tanda. Streamlit
+                    # dibuja esto aunque el desplegable esté cerrado, y con
+                    # una clave fija conservaba la selección de antes: un
+                    # trabajo que acababa de entrar en el laboratorio salía
+                    # contado ("3 trabajos") pero sin marcar (2 en la lista).
+                    _firma_lote = zlib.crc32("|".join(sorted(map(str, _por_num))).encode())
+                    _elegidos = st.multiselect(
+                        "Trabajos", list(_por_num), default=list(_por_num),
+                        key=f"lote_sel_{_modo}_{_lab_l}_{_firma_lote}",
+                        format_func=lambda n: (f"#{formatear_numero_factura_display(n)} · "
+                                               f"{str(_por_num[n].get('titular_nombre') or '').upper()}"))
+                    st.caption("Quita de la lista los que no llegaron (o no salen) todavía.")
+                    if st.button(f"✅ Marcar {len(_elegidos)} como {_texto_dest}",
+                                 type="primary", disabled=not _elegidos,
+                                 key=f"lote_btn_{_modo}_{_lab_l}"):
+                        _fallidos = []
+                        for _n in _elegidos:
+                            try:
+                                _avanzar_trabajo(_por_num[_n], _destino)
+                            except Exception as _e_lote:
+                                _fallidos.append(formatear_numero_factura_display(_n))
+                                reportar_fallo(f"pasar el trabajo {_n} a «{_destino}»",
+                                               _e_lote, aviso=False)
+                        if _fallidos:
+                            reportar_fallo(
+                                f"cambiar el estado de {len(_fallidos)} trabajo(s): "
+                                f"{', '.join(_fallidos)}. Los demás SÍ quedaron "
+                                f"como {_texto_dest}", Exception("ver el registro"))
+                        else:
+                            st.session_state.global_toast = (
+                                f"{len(_elegidos)} trabajo(s) de {_lab_l} {_texto_dest}.")
+                        limpiar_cache_datos()
+                        st.rerun()
+
         if trabajos_todos:
             st.caption(f"**{total_trab}** trabajo(s) · Página **{pag_trab}** de **{total_pags_trab}**")
 
@@ -8649,6 +8726,28 @@ elif modulo == "🔬 Control de Trabajos":
                         else:
                             st.markdown("**Pagado 100%** ✅")
                     with c3:
+                        # Un toque para el paso siguiente. El desplegable de
+                        # abajo sigue para lo demás: volver atrás, cambiar
+                        # de laboratorio o anotar el número de orden.
+                        _txt_av = texto_avanzar(t)
+                        if _txt_av:
+                            _prob_av = problema_para_avanzar(t)
+                            if st.button(_txt_av, key=f"avanzar_{fac_id}",
+                                         use_container_width=True, disabled=bool(_prob_av),
+                                         help=_prob_av):
+                                _sig = siguiente_estado(estado_de(t))
+                                try:
+                                    _avanzar_trabajo(t, _sig)
+                                except Exception as _e_av:
+                                    reportar_fallo(f"pasar el trabajo {fac_id_display} a «{_sig}». "
+                                                   f"Sigue como estaba", _e_av)
+                                else:
+                                    st.session_state.global_toast = (
+                                        f"#{fac_id_display}: {_sig}.")
+                                    limpiar_cache_datos()
+                                    st.rerun()
+                            if _prob_av:
+                                st.caption(f"↓ {_prob_av}")
                         posibles = ["Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"]
                         idx_est = posibles.index(est_act) if est_act in posibles else 0
                         nuevo_est = st.selectbox("Estado de la Factura", posibles, index=idx_est, key=f"est_{fac_id}")
@@ -8692,12 +8791,15 @@ elif modulo == "🔬 Control de Trabajos":
 
                         if nuevo_est != est_act or nuevo_lab_sel != lab_act or nuevo_orden_lab != orden_lab_act:
                             if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary"):
-                                supabase.table("ventas_facturacion").update({
+                                _upd_trab = {
                                     "estado_lab": nuevo_est,
                                     "laboratorio": nuevo_lab_sel if nuevo_lab_sel != "NO ASIGNADO" else None,
                                     "numero_orden_lab": nuevo_orden_lab or None,
-                                    **sello_auditoria(),
+                                }
+                                supabase.table("ventas_facturacion").update({
+                                    **_upd_trab, **sello_auditoria(),
                                 }).eq("numero_factura", fac_id).execute()
+                                anotar_cambios("ventas_facturacion", fac_id, t, _upd_trab)
                                 # Lo que se escribió una vez queda para elegirlo
                                 # después, aquí y al registrar su factura.
                                 if nuevo_lab_sel != "NO ASIGNADO":

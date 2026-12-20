@@ -1,0 +1,96 @@
+"""
+Avanzar un trabajo de laboratorio de un toque.
+
+Cada trabajo pasa por cuatro estados: pendiente de enviar, en el
+laboratorio, recibido en la óptica y entregado. Cambiar de uno al
+siguiente pedía abrir un desplegable, elegir el estado y pulsar
+«Guardar», tarjeta por tarjeta. Con 181 trabajos desde agosto y hasta
+tres cambios cada uno, era lo que más pulsaciones se llevaba de toda la
+app. Y cuando el laboratorio devolvía una tanda de diez, eran treinta
+pulsaciones.
+
+Aquí está la parte que no es pantalla: cuál es el paso siguiente, qué
+impide darlo, y qué trabajos de cada laboratorio se pueden avanzar
+juntos.
+"""
+
+PENDIENTE = "Pendiente de enviar"
+EN_LAB = "En Laboratorio"
+RECIBIDO = "Recibido en Óptica"
+ENTREGADO = "Entregado"
+FLUJO = (PENDIENTE, EN_LAB, RECIBIDO, ENTREGADO)
+
+SIN_LAB = "NO ASIGNADO"
+
+
+def estado_de(trabajo):
+    """El estado del trabajo. Sin estado (filas migradas) es pendiente."""
+    est = str((trabajo or {}).get("estado_lab") or "").strip()
+    return est if est in FLUJO else PENDIENTE
+
+
+def siguiente_estado(estado):
+    """El paso siguiente, o None si ya se entregó."""
+    if estado not in FLUJO or estado == ENTREGADO:
+        return None
+    return FLUJO[FLUJO.index(estado) + 1]
+
+
+def laboratorio_de(trabajo):
+    lab = str((trabajo or {}).get("laboratorio") or "").strip().upper()
+    return lab if lab and lab != SIN_LAB else None
+
+
+def texto_avanzar(trabajo):
+    """Lo que dice el botón: el paso que se va a dar, en palabras."""
+    sig = siguiente_estado(estado_de(trabajo))
+    if sig == EN_LAB:
+        lab = laboratorio_de(trabajo)
+        return f"→ Enviar a {lab}" if lab else "→ Enviar al laboratorio"
+    if sig == RECIBIDO:
+        return "→ Llegó a la óptica"
+    if sig == ENTREGADO:
+        saldo = _entero(trabajo.get("saldo"))
+        return "→ Entregar sin cobrar el saldo" if saldo > 0 else "→ Entregar"
+    return None
+
+
+def problema_para_avanzar(trabajo):
+    """Por qué no se puede dar el paso siguiente, o None."""
+    sig = siguiente_estado(estado_de(trabajo))
+    if sig is None:
+        return "Este trabajo ya está entregado."
+    if sig == EN_LAB and not laboratorio_de(trabajo):
+        return "Elige primero a qué laboratorio va."
+    return None
+
+
+def es_migrado(trabajo):
+    """Los trabajos del registro antiguo entraron con el estado que
+    tuvieran el día del volcado y nadie los va a mover uno a uno: no
+    entran en las listas para avanzar en lote."""
+    return str((trabajo or {}).get("origen") or "").upper() == "LEGADO"
+
+
+def agrupar_por_laboratorio(trabajos, estado):
+    """
+    {laboratorio: [trabajos]} de los que están en `estado` y tienen
+    laboratorio asignado, sin los migrados. Es la tanda que llega o sale
+    junta.
+    """
+    grupos = {}
+    for t in trabajos:
+        if es_migrado(t) or estado_de(t) != estado:
+            continue
+        lab = laboratorio_de(t)
+        if not lab:
+            continue
+        grupos.setdefault(lab, []).append(t)
+    return dict(sorted(grupos.items()))
+
+
+def _entero(valor):
+    try:
+        return int(round(float(valor or 0)))
+    except (TypeError, ValueError):
+        return 0
