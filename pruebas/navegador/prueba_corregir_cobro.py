@@ -79,7 +79,7 @@ async def gaveta(pg, fecha=None):
     base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
     if await base.count():
         await base.first.fill(str(BASE))
-        await pg.get_by_role("button", name=re.compile("Confirmar y Continuar")).first.click()
+        await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
         await pg.wait_for_timeout(4000)
     await quieta(pg)
     if fecha:

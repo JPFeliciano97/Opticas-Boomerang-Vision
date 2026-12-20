@@ -7247,34 +7247,41 @@ elif modulo == "💵 Caja":
     if lectura_fallida and st.session_state.get("base_confirmada_sesion") == hoy_str_caja:
         base_confirmada_hoy = True
 
+    # Pedir la base YA NO BLOQUEA el módulo. Antes, para mirar el cuadre de
+    # ayer o corregir un gasto, había que confirmar primero la base de hoy
+    # (y de paso fijarla, quizá sin haber contado la gaveta). Ahora se pide
+    # arriba, sin cerrar el paso; mientras no se confirme, el efectivo de
+    # HOY se calcula con la última base guardada y lo dice.
     if not base_confirmada_hoy:
-        st.warning("🔒 Antes de continuar, confirma la **Base Inicial en Gaveta** de hoy.")
-        st.caption("Se registra una sola vez al día. Queda guardada la hora y el "
-                   "usuario que la ingresó, y no vuelve a pedirse aunque entre otra persona.")
-        base_dia_nueva = st.number_input(
-            "Base Inicial en Gaveta ($)", min_value=0,
-            value=base_guardada, step=10000, key="base_caja_dia_input",
-        )
-        if st.button("✅ Confirmar y Continuar", type="primary", use_container_width=True):
-            momento = now_co()
-            try:
-                supabase.table("configuracion").upsert([
-                    {"clave": "base_caja_inicial",           "valor": str(int(base_dia_nueva))},
-                    {"clave": "base_caja_confirmada_fecha",  "valor": hoy_str_caja},
-                    {"clave": "base_caja_confirmada_hora",   "valor": momento.isoformat()},
-                    {"clave": "base_caja_confirmada_por",    "valor": st.session_state.get("user_info", {}).get("nombre", "Desconocido")},
-                ]).execute()
-                st.session_state.base_confirmada_sesion = hoy_str_caja
-                st.session_state.global_toast = (
-                    f"Base inicial registrada: ${format_currency_co(int(base_dia_nueva))} "
-                    f"a las {momento.strftime('%H:%M')}"
-                )
-                limpiar_cache_datos()
-                st.rerun()
-            except Exception:
-                st.error("No se pudo guardar la base inicial. Revisa la conexión "
-                         "e inténtalo de nuevo; el cuadre no se abre sin este registro.")
-        st.stop()
+        with st.container(border=True, key="caja_base_pendiente"):
+            st.warning("🔒 Falta confirmar la **Base Inicial en Gaveta** de hoy. Puedes "
+                       "consultar y registrar gastos mientras tanto; el efectivo de hoy se "
+                       "calcula con la última base guardada hasta que la confirmes.")
+            st.caption("Se registra una sola vez al día. Queda guardada la hora y el "
+                       "usuario que la ingresó, y no vuelve a pedirse aunque entre otra persona.")
+            base_dia_nueva = st.number_input(
+                "Base Inicial en Gaveta ($)", min_value=0,
+                value=base_guardada, step=10000, key="base_caja_dia_input",
+            )
+            if st.button("✅ Confirmar base de hoy", type="primary", use_container_width=True):
+                momento = now_co()
+                try:
+                    supabase.table("configuracion").upsert([
+                        {"clave": "base_caja_inicial",           "valor": str(int(base_dia_nueva))},
+                        {"clave": "base_caja_confirmada_fecha",  "valor": hoy_str_caja},
+                        {"clave": "base_caja_confirmada_hora",   "valor": momento.isoformat()},
+                        {"clave": "base_caja_confirmada_por",    "valor": st.session_state.get("user_info", {}).get("nombre", "Desconocido")},
+                    ]).execute()
+                    st.session_state.base_confirmada_sesion = hoy_str_caja
+                    st.session_state.global_toast = (
+                        f"Base inicial registrada: ${format_currency_co(int(base_dia_nueva))} "
+                        f"a las {momento.strftime('%H:%M')}"
+                    )
+                    limpiar_cache_datos()
+                    st.rerun()
+                except Exception:
+                    st.error("No se pudo guardar la base inicial. Revisa la conexión "
+                             "e inténtalo de nuevo.")
 
     # Ya confirmada: el valor queda BLOQUEADO hasta mañana. Se muestra como
     # dato de solo lectura -- antes era un number_input que reescribía la
@@ -7288,18 +7295,23 @@ elif modulo == "💵 Caja":
     with col_fc1:
         fecha_consulta = st.date_input("Selecciona la fecha a consultar:", now_co().date(), format="DD/MM/YYYY")
     with col_fc2:
-        st.markdown(
-            '<div style="font-size:0.875rem; font-weight:500; color:#000; margin-bottom:4px;">'
-            'Base Inicial en Gaveta ($)</div>'
-            '<div style="background-color:#f2f2f2; border:1.5px solid #b0b0b0; border-radius:6px;'
-            ' padding:8px 12px; font-size:0.9375rem; display:flex; align-items:center;'
-            ' justify-content:space-between; gap:8px;">'
-            f'<span style="font-weight:700;">${format_currency_co(base_caja_inicial)}</span>'
-            '<span style="font-size:0.78em; color:#555;">🔒 bloqueada</span>'
-            '</div>',
-            unsafe_allow_html=True
-        )
-        st.caption(f"Registrada hoy a las **{hora_base}** por **{quien_base}**.")
+        if not base_confirmada_hoy:
+            st.markdown('<div style="font-size:0.875rem; font-weight:500; color:#000; margin-bottom:4px;">'
+                        'Base Inicial en Gaveta ($)</div>', unsafe_allow_html=True)
+            st.caption(f"Sin confirmar hoy. Se usa la última: **${format_currency_co(base_caja_inicial)}**.")
+        else:
+            st.markdown(
+                '<div style="font-size:0.875rem; font-weight:500; color:#000; margin-bottom:4px;">'
+                'Base Inicial en Gaveta ($)</div>'
+                '<div style="background-color:#f2f2f2; border:1.5px solid #b0b0b0; border-radius:6px;'
+                ' padding:8px 12px; font-size:0.9375rem; display:flex; align-items:center;'
+                ' justify-content:space-between; gap:8px;">'
+                f'<span style="font-weight:700;">${format_currency_co(base_caja_inicial)}</span>'
+                '<span style="font-size:0.78em; color:#555;">🔒 bloqueada</span>'
+                '</div>',
+                unsafe_allow_html=True
+            )
+            st.caption(f"Registrada hoy a las **{hora_base}** por **{quien_base}**.")
 
     fecha_str = fecha_consulta.strftime("%Y-%m-%d")
     
@@ -7372,6 +7384,8 @@ elif modulo == "💵 Caja":
         st.markdown("### 💵 Resumen de Caja")
         col_m1, col_m2, col_m3 = st.columns(3)
         col_m1.metric("💵 Efectivo Físico (En Gaveta)", f"${format_currency_co(efectivo_caja)}")
+        if not base_confirmada_hoy and fecha_consulta == now_co().date():
+            col_m1.caption("⚠️ Con la última base guardada: confirma la de hoy arriba.")
         col_m2.metric("🏦 Total Bancos (Digital)", f"${format_currency_co(total_bancos)}")
         col_m3.metric("✅ Flujo Total Diario", f"${format_currency_co(efectivo_caja + total_bancos + gastos_efectivo - base_caja_inicial)}")
 
