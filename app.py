@@ -93,6 +93,8 @@ from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.frecuentes import pagos_frecuentes
+from nucleo.usuarios import (ROLES, como_sesion, filas_semilla, normalizar_usuario,
+                             problema_al_cambiar, problema_clave, problema_usuario_nuevo)
 from nucleo.crm import (MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co, resultado_control,
                         ultimo_contacto, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
@@ -833,6 +835,55 @@ USUARIOS_PERMITIDOS = {
     "doctor":     {"hash": "$2b$12$v0DR0MvszR5DM2FCMotUqeHqCyc9bPqnZzs6v4.V06ibN9g2/oAvK", "nombre": "Doctor Invitado", "rol": "doctor_limitado", "id": "doctor"}
 }
 
+# Quién entra en Consultorio, que tiene las historias clínicas. Ser admin
+# no basta. Los dos doctores y, por decisión del dueño (diciembre de
+# 2026), Rosa. Desde la fase 30 esto vive en la tabla usuarios_app
+# (columna consultorio); esta lista solo se usa para llenarla la primera
+# vez y si la tabla no se puede leer.
+USUARIOS_CONSULTORIO = {"1022396649", "1024585129", "39667008"}
+
+
+# ── Usuarios en la base (fase 30) ────────────────────────────────────
+# Dar de alta a alguien o cambiarle la contraseña obligaba a cambiar este
+# archivo y volver a desplegar. Ahora viven en la tabla usuarios_app y se
+# manejan desde ⚙️ Configuración → Usuarios. USUARIOS_PERMITIDOS queda
+# como semilla: la primera vez que la tabla está vacía, se copian ahí con
+# sus mismas contraseñas. Si la tabla no existe o la base no contesta, se
+# entra con esta lista, para no dejar a nadie fuera.
+@st.cache_data(ttl=60, show_spinner=False)
+def _filas_usuarios():
+    """Las filas de usuarios_app; None si no hay tabla o no se pudo leer."""
+    try:
+        return supabase.table("usuarios_app").select("*").execute().data or []
+    except Exception:
+        return None
+
+
+def _usuarios_del_codigo():
+    return {u: {**d, "consultorio": u in USUARIOS_CONSULTORIO, "activo": True}
+            for u, d in USUARIOS_PERMITIDOS.items()}
+
+
+def usuarios_de_la_app(con_inactivos=False):
+    """{usuario: datos de sesión}. Sin los inactivos, salvo que se pidan."""
+    filas = _filas_usuarios()
+    if filas is None:
+        return _usuarios_del_codigo()
+    if not filas:
+        try:
+            supabase.table("usuarios_app").insert(
+                filas_semilla(USUARIOS_PERMITIDOS, USUARIOS_CONSULTORIO)).execute()
+        except Exception:
+            # Otra sesión pudo llenarla a la vez (clave repetida): se relee.
+            logging.getLogger("boomerang").exception("llenar usuarios_app")
+        _filas_usuarios.clear()
+        filas = _filas_usuarios()
+        if not filas:
+            return _usuarios_del_codigo()
+    todos = {f["usuario"]: como_sesion(f) for f in filas}
+    return todos if con_inactivos else {u: d for u, d in todos.items() if d["activo"]}
+
+
 def get_image_base64(path):
     if os.path.exists(path):
         with open(path, "rb") as img_file:
@@ -880,7 +931,8 @@ def _verificar_token(token):
         user_id, fecha, firma = crudo.split("||")
     except Exception:
         return None
-    if fecha != now_co().strftime("%Y-%m-%d") or user_id not in USUARIOS_PERMITIDOS:
+    _usuarios = usuarios_de_la_app()
+    if fecha != now_co().strftime("%Y-%m-%d") or user_id not in _usuarios:
         return None
     esperada = hmac.new(clave.encode(), f"{user_id}||{fecha}".encode(),
                         hashlib.sha256).hexdigest()
@@ -889,7 +941,7 @@ def _verificar_token(token):
     # a carácter.
     if not hmac.compare_digest(firma, esperada):
         return None
-    return USUARIOS_PERMITIDOS[user_id]
+    return _usuarios[user_id]
 
 
 if "user_info" not in st.session_state: st.session_state.user_info = None
@@ -902,6 +954,18 @@ if st.session_state.user_info is None and "auth_token" in st.query_params:
         # Token inválido, caducado o firmado con otra clave: se descarta
         # para que no quede pegado en la URL intentándolo en cada recarga.
         del st.query_params["auth_token"]
+
+# Cada pasada se mira que el usuario siga activo, y se toman de la base su
+# rol y si entra a Consultorio: quitarle el acceso o cambiarle el rol a
+# alguien vale desde su siguiente clic, no desde que vuelva a entrar.
+if st.session_state.user_info:
+    _yo_ahora = usuarios_de_la_app().get(st.session_state.user_info.get("id"))
+    if _yo_ahora is None:
+        st.session_state.user_info = None
+        if "auth_token" in st.query_params:
+            del st.query_params["auth_token"]
+    else:
+        st.session_state.user_info = _yo_ahora
 
 if not st.session_state.user_info:
     st.markdown("<br><br><br>", unsafe_allow_html=True)
@@ -921,8 +985,9 @@ if not st.session_state.user_info:
             
             if st.button("🔐 Iniciar Sesión", type="primary", use_container_width=True):
                 user_clean = user_input.strip().lower()
-                if user_clean in USUARIOS_PERMITIDOS and bcrypt.checkpw(pass_input.strip().encode(), USUARIOS_PERMITIDOS[user_clean]["hash"].encode()):
-                    st.session_state.user_info = USUARIOS_PERMITIDOS[user_clean]
+                _usuarios_login = usuarios_de_la_app()
+                if user_clean in _usuarios_login and bcrypt.checkpw(pass_input.strip().encode(), _usuarios_login[user_clean]["hash"].encode()):
+                    st.session_state.user_info = _usuarios_login[user_clean]
                     nuevo_token = _firmar_token(user_clean)
                     if nuevo_token:
                         st.query_params["auth_token"] = nuevo_token
@@ -3874,11 +3939,12 @@ if st.session_state.get("fallos_recientes"):
 user_rol = st.session_state.user_info["rol"]
 user_id = st.session_state.user_info["id"]
 
-# Quién entra en Consultorio, que tiene las historias clínicas. Ser admin
-# no basta: hay que estar en esta lista. Los dos doctores y, por decisión
-# del dueño (diciembre de 2026), Rosa.
-USUARIOS_CONSULTORIO = {"1022396649", "1024585129", "39667008"}
-clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and user_id in USUARIOS_CONSULTORIO) or user_rol == "doctor_limitado" else []
+# Quién entra en Consultorio: ser admin no basta, la ficha del usuario
+# tiene que decirlo (⚙️ Configuración → Usuarios). Sin tabla de usuarios,
+# manda la lista USUARIOS_CONSULTORIO de arriba.
+_entra_consultorio = st.session_state.user_info.get(
+    "consultorio", user_id in USUARIOS_CONSULTORIO)
+clinica_mods = ["👨‍⚕️ Consultorio"] if (user_rol == "admin" and _entra_consultorio) or user_rol == "doctor_limitado" else []
 # Las pestañas de Facturación a las que «Buscar Factura» lleva por código.
 TAB_NUEVA_VENTA, TAB_BUSCAR = "🛒 Nueva Venta", "🔍 Buscar Factura"
 TAB_RECAUDO, TAB_ANULAR = "💵 Recaudar Saldo", "🚫 Anular"
@@ -12649,8 +12715,136 @@ elif modulo == "⚙️ Configuración":
     st.caption("Lo que se toca poco: la lista de laboratorios, los mensajes de "
                "WhatsApp del CRM, el respaldo de la base y el historial de "
                "correcciones.")
-    tab_labs, tab_plantillas, tab_an_respaldo = st.tabs(
-        ["🔬 Laboratorios", "💬 Plantillas WhatsApp", "💾 Respaldo y cambios"])
+    tab_usuarios, tab_labs, tab_plantillas, tab_an_respaldo = st.tabs(
+        ["👥 Usuarios", "🔬 Laboratorios", "💬 Plantillas WhatsApp", "💾 Respaldo y cambios"])
+
+    with tab_usuarios:
+        st.markdown("### 👥 Quién entra a la app")
+        _filas_u = _filas_usuarios()
+        if _filas_u is None:
+            st.warning("⚠️ No se pudo leer la tabla de usuarios (o falta correr "
+                       "`migraciones/fase30_usuarios.sql`). Mientras tanto se entra con "
+                       "la lista escrita en el código, y aquí no se puede cambiar nada.")
+        else:
+            st.caption("Rol, si entra a Consultorio y si tiene acceso. Quitarle el acceso a "
+                       "alguien vale desde su siguiente clic. Las contraseñas se guardan "
+                       "cifradas: nadie, ni desde aquí, puede ver la de otro.")
+            _todos_u = usuarios_de_la_app(con_inactivos=True)
+            _yo_u = st.session_state.user_info.get("id")
+
+            def _guardar_usuario(usuario, cambios, antes):
+                supabase.table("usuarios_app").update(
+                    {**cambios, **sello_auditoria()}).eq("usuario", usuario).execute()
+                anotar_cambios("usuarios_app", usuario, antes, cambios)
+                _filas_usuarios.clear()
+
+            def _abrir_usuario(u):
+                st.session_state.usuario_editando = u
+
+            def _cerrar_usuario():
+                st.session_state.pop("usuario_editando", None)
+
+            for _u, _d in sorted(_todos_u.items(), key=lambda x: (not x[1]["activo"], x[1]["nombre"])):
+                with st.container(border=True, key=f"usr_{_u}"):
+                    st.markdown(
+                        f"**{_d['nombre']}** · `{_u}` · {ROLES.get(_d['rol'], _d['rol'])}"
+                        + (" · 🩺 Consultorio" if _d["consultorio"] and _d["rol"] == "admin" else "")
+                        + ("" if _d["activo"] else " · ⛔ **sin acceso**")
+                        + (" · *(tú)*" if _u == _yo_u else ""))
+                    if st.session_state.get("usuario_editando") != _u:
+                        st.button("✏️ Cambiar", key=f"usr_editar_{_u}",
+                                  on_click=_abrir_usuario, args=(_u,))
+                        continue
+                    ue1, ue2, ue3 = st.columns([2, 1, 1])
+                    _rol_n = ue1.selectbox("Rol", list(ROLES), index=list(ROLES).index(_d["rol"]),
+                                           format_func=ROLES.get, key=f"usr_rol_{_u}")
+                    _con_n = ue2.checkbox("Entra a Consultorio", value=_d["consultorio"],
+                                          key=f"usr_cons_{_u}",
+                                          help="Solo cuenta para administradores: ve las "
+                                               "historias clínicas.")
+                    _act_n = ue3.checkbox("Tiene acceso", value=_d["activo"], key=f"usr_act_{_u}")
+                    _cambios_u = {k: v for k, v in
+                                  {"rol": _rol_n, "consultorio": _con_n, "activo": _act_n}.items()
+                                  if v != _d[k]}
+                    ub1, ub2 = st.columns(2)
+                    if ub1.button("💾 Guardar", type="primary", use_container_width=True,
+                                  key=f"usr_guardar_{_u}", disabled=not _cambios_u):
+                        _prob_u = problema_al_cambiar(_u, _cambios_u, _yo_u, _todos_u)
+                        if _prob_u:
+                            st.error(f"⚠️ {_prob_u}")
+                        else:
+                            try:
+                                _guardar_usuario(_u, _cambios_u, _d)
+                            except Exception as _e_u:
+                                reportar_fallo(f"guardar el usuario {_u}", _e_u)
+                            else:
+                                _cerrar_usuario()
+                                st.session_state.global_toast = f"Usuario {_d['nombre']} actualizado."
+                                st.rerun()
+                    ub2.button("Cerrar", use_container_width=True, key=f"usr_cerrar_{_u}",
+                               on_click=_cerrar_usuario)
+
+                    st.markdown("**🔑 Nueva contraseña**")
+                    uc1, uc2, uc3 = st.columns([2, 2, 1])
+                    _c1 = uc1.text_input("Contraseña nueva", type="password", key=f"usr_c1_{_u}")
+                    _c2 = uc2.text_input("Repítela", type="password", key=f"usr_c2_{_u}")
+                    if uc3.button("Cambiar", use_container_width=True, key=f"usr_clave_{_u}"):
+                        _prob_c = problema_clave(_c1, _c2)
+                        if _prob_c:
+                            st.error(f"⚠️ {_prob_c}")
+                        else:
+                            try:
+                                supabase.table("usuarios_app").update({
+                                    "hash": bcrypt.hashpw(_c1.encode(), bcrypt.gensalt()).decode(),
+                                    **sello_auditoria()}).eq("usuario", _u).execute()
+                                # Solo que cambió: ni la contraseña ni su hash.
+                                anotar_cambios("usuarios_app", _u, {"contraseña": "la anterior"},
+                                               {"contraseña": "cambiada"})
+                                _filas_usuarios.clear()
+                            except Exception as _e_c:
+                                reportar_fallo(f"cambiar la contraseña de {_u}", _e_c)
+                            else:
+                                _cerrar_usuario()
+                                st.session_state.global_toast = (
+                                    f"Contraseña de {_d['nombre']} cambiada.")
+                                st.rerun()
+
+            with st.expander("➕ Nuevo usuario"):
+                with st.form("form_nuevo_usuario", clear_on_submit=True):
+                    nu1, nu2 = st.columns(2)
+                    _nu_user = nu1.text_input("Usuario (normalmente, la cédula)")
+                    _nu_nombre = nu2.text_input("Nombre", placeholder="Ej: Ana (Asesora)")
+                    nu3, nu4 = st.columns(2)
+                    _nu_rol = nu3.selectbox("Rol", list(ROLES), format_func=ROLES.get)
+                    _nu_cons = nu4.checkbox("Entra a Consultorio")
+                    nu5, nu6 = st.columns(2)
+                    _nu_c1 = nu5.text_input("Contraseña", type="password")
+                    _nu_c2 = nu6.text_input("Repite la contraseña", type="password")
+                    _nu_ok = st.form_submit_button("➕ Crear usuario", type="primary")
+                if _nu_ok:
+                    _prob_n = problema_usuario_nuevo(_nu_user, _nu_nombre, _nu_rol,
+                                                     _nu_c1, _nu_c2, _todos_u)
+                    if _prob_n:
+                        st.error(f"⚠️ {_prob_n}")
+                    else:
+                        _u_n = normalizar_usuario(_nu_user)
+                        try:
+                            supabase.table("usuarios_app").insert({
+                                "usuario": _u_n, "nombre": _nu_nombre.strip(), "rol": _nu_rol,
+                                "hash": bcrypt.hashpw(_nu_c1.encode(), bcrypt.gensalt()).decode(),
+                                "consultorio": bool(_nu_cons), "activo": True,
+                                "creado_por": st.session_state.user_info.get("nombre"),
+                            }).execute()
+                            anotar_cambios("usuarios_app", _u_n, {"estado": "no existía"},
+                                           {"estado": f"creado como {ROLES[_nu_rol]}"})
+                            _filas_usuarios.clear()
+                        except Exception as _e_n:
+                            reportar_fallo(f"crear el usuario {_u_n}", _e_n)
+                        else:
+                            st.session_state.global_toast = (
+                                f"Usuario {_nu_nombre.strip()} creado. Ya puede entrar con "
+                                f"«{_u_n}» y su contraseña.")
+                            st.rerun()
 
     if "tpl_anual" not in st.session_state:
         try:
