@@ -5050,22 +5050,27 @@ elif modulo == "🛍️ Óptica y Facturación":
           [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"].st-key-bf_atajos {
               border: none !important; padding: 0 !important; box-shadow: none !important;
           }
-          /* Un selector segmentado, no cuatro botones rosados: una franja
-             gris con las cuatro opciones, y la abierta como una pestaña
-             blanca levantada con la letra en rojo. */
+          /* Cuatro fichas con un relleno suave del rojo de la casa, para
+             que se vea que están ahí sin gritar como los botones rosados.
+             La abierta: blanca, con borde y letra en rojo. */
           .st-key-bf_atajos [data-testid="stHorizontalBlock"] {
-              background: #f2f2f2; border-radius: 10px; padding: 4px; gap: 4px !important;
+              gap: 8px !important;
           }
           .st-key-bf_atajos .stButton > button {
-              background: transparent !important; border: none !important;
-              box-shadow: none !important; min-height: 38px; font-weight: 500 !important;
+              background: #fdf0f0 !important;
+              border: 1px solid #f1cfcf !important;
+              border-radius: 10px !important;
+              box-shadow: none !important; min-height: 40px;
+              font-weight: 500 !important;
+              transition: background-color .15s ease, border-color .15s ease !important;
           }
           .st-key-bf_atajos .stButton > button:hover {
-              background: #e6e6e6 !important;
+              background: #fbe2e2 !important; border-color: #e57373 !important;
           }
           .st-key-bf_atajos .stButton > button[kind="primary"] {
               background: #ffffff !important;
-              box-shadow: 0 1px 4px rgba(0,0,0,.14) !important;
+              border: 1.5px solid #d50000 !important;
+              box-shadow: 0 1px 4px rgba(213,0,0,.15) !important;
           }
           .st-key-bf_atajos .stButton > button[kind="primary"] p,
           .st-key-bf_atajos .stButton > button[kind="primary"] div {
