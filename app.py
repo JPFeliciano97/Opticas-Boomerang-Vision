@@ -7407,12 +7407,15 @@ elif modulo == "💵 Caja":
         st.markdown("#### ✏️ Corregir Gastos Recientes")
         st.caption("¿Te equivocaste en un gasto? Con **✏️ Corregir** cambias el concepto, "
                    "el valor, la forma de salida, el día, el tipo o la categoría, sin "
-                   "borrarlo y volver a crearlo. El tipo y la categoría también se "
-                   "cambian directamente en cada fila.")
+                   "borrarlo y volver a crearlo, o lo anulas si se anotó por error. El tipo "
+                   "y la categoría también se cambian directamente en cada fila.")
         dias_reclasificar = st.slider("Ver gastos de los últimos N días:", 1, 30, 7, key="dias_reclasificar")
         limite_reclasificar = (now_co() - timedelta(days=dias_reclasificar)).isoformat()
-        gastos_recientes = gastos_vigentes(supabase.table("gastos_caja").select("*") \
-            .gte("fecha_gasto", limite_reclasificar).order("fecha_gasto", desc=True).execute().data or [])
+        _gastos_periodo = (supabase.table("gastos_caja").select("*")
+                           .gte("fecha_gasto", limite_reclasificar)
+                           .order("fecha_gasto", desc=True).execute().data or [])
+        gastos_recientes = gastos_vigentes(_gastos_periodo)
+        _gastos_anulados = [g for g in _gastos_periodo if g not in gastos_recientes]
 
         # La actualización se hace por id_gasto, la clave real de la fila.
         # Antes se identificaba por la terna fecha+descripción+monto: dos
@@ -7451,7 +7454,7 @@ elif modulo == "💵 Caja":
         # y como texto en la otra.
         _ids_pago_lab = set()
         _enlace_desconocido = False
-        if gastos_recientes:
+        if _gastos_periodo:
             try:
                 _ids_pago_lab = {
                     str(p.get("id_gasto")) for p in (
@@ -7607,6 +7610,37 @@ elif modulo == "💵 Caja":
             b2.button("Cancelar", use_container_width=True, key=f"eg_cancelar_{gid}",
                       on_click=_cerrar_edicion_gasto)
 
+            # Anular. Hasta ahora, para quitar un gasto anotado por error
+            # había que ponerle la categoría «NO ES UN GASTO», un truco que
+            # había que saber. El estado ANULADO ya existía (lo usan los
+            # pagos a laboratorio) y todas las sumas lo respetan: la fila se
+            # queda, para saber que existió y quién la quitó, y deja de
+            # contar. Se puede recuperar justo debajo de la lista.
+            if enlazado:
+                st.caption("🗑️ Para quitarlo, anula el abono en 🧾 Pagos a Laboratorios: "
+                           "se lleva el gasto con él.")
+            else:
+                _a1, _a2 = st.columns([3, 1])
+                _seguro = _a1.checkbox(
+                    f"Anular este gasto: se anotó por error y no salió dinero "
+                    f"(${format_currency_co(int(float(g.get('monto') or 0)))})",
+                    key=f"eg_anular_ok_{gid}")
+                if _a2.button("🗑️ Anular", use_container_width=True,
+                              key=f"eg_anular_{gid}", disabled=not _seguro):
+                    try:
+                        _actualizar_gasto(g, {"estado": "ANULADO"})
+                    except Exception as _e_anu:
+                        reportar_fallo(
+                            f"anular el gasto «{g.get('descripcion', '')}». "
+                            f"Sigue contando en la caja", _e_anu)
+                    else:
+                        _cerrar_edicion_gasto()
+                        st.session_state.global_toast = (
+                            f"Gasto anulado: {g.get('descripcion', '')} -- "
+                            f"${format_currency_co(int(float(g.get('monto') or 0)))}. "
+                            f"Si fue un error, se recupera debajo de la lista.")
+                        st.rerun()
+
         if gastos_recientes:
             for idx, g in enumerate(gastos_recientes):
                 tipo_actual = str(g.get("tipo_gasto") or "DIARIO").upper()
@@ -7659,6 +7693,34 @@ elif modulo == "💵 Caja":
                                 st.rerun()
         else:
             st.info(f"No hay gastos registrados en los últimos {dias_reclasificar} día(s).")
+
+        if _gastos_anulados:
+            with st.expander(f"🗑️ Gastos anulados en estos días ({len(_gastos_anulados)})"):
+                st.caption("No cuentan en la caja ni en la analítica. Si alguno se anuló "
+                           "por error, recupéralo.")
+                for g in _gastos_anulados:
+                    _gid = g.get("id_gasto")
+                    ga1, ga2 = st.columns([4, 1])
+                    ga1.markdown(
+                        f"~~{g.get('descripcion', '')}~~ -- ${format_currency_co(g.get('monto', 0))} "
+                        f"· {hora_co(g.get('fecha_gasto'), '%d/%m/%Y %H:%M')}"
+                        + (f" · anulado por {g['modificado_por']}" if g.get("modificado_por") else ""))
+                    # Los de un pago a laboratorio vuelven desde allí, con
+                    # su abono; aquí quedaría un gasto sin su pago.
+                    if str(_gid) in _ids_pago_lab or _enlace_desconocido or _gid is None:
+                        continue
+                    if ga2.button("↩️ Recuperar", key=f"recuperar_gasto_{_gid}",
+                                  use_container_width=True):
+                        try:
+                            _actualizar_gasto(g, {"estado": "ACTIVO"})
+                        except Exception as _e_rec_g:
+                            reportar_fallo(f"recuperar el gasto «{g.get('descripcion', '')}»",
+                                           _e_rec_g)
+                        else:
+                            st.session_state.global_toast = (
+                                f"Gasto recuperado: {g.get('descripcion', '')}. "
+                                f"Vuelve a contar en la caja.")
+                            st.rerun()
 
     with tab_gastos_mensuales:
         st.markdown("### 📅 Balance de Gastos Mensuales")
