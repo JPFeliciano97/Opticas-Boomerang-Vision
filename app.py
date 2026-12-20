@@ -102,6 +102,8 @@ from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_para_avanzar, siguiente_estado,
                              texto_avanzar)
+# Los dos filtros de Control de Trabajos que no son un estado.
+TRAB_POR_ENTREGAR, TRAB_TODOS = "Por entregar", "Todos"
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -708,10 +710,17 @@ def _trabajos_cacheados(filtro_estado, numero_factura):
         # Las ventas menores (cordones, líquidos, etc.) no tienen
         # seguimiento de laboratorio -- no pertenecen a esta vista.
         q = q.not_.like("numero_factura", "MEN-%")
-        if filtro_estado != "Todos los Activos":
-            q = q.eq("estado_lab", filtro_estado)
         if numero_factura:
-            q = q.eq("numero_factura", numero_factura)
+            # Buscando un número, se busca en TODOS los estados: con el
+            # filtro de arranque («Por entregar») una factura ya
+            # entregada no saldría, y parecería que no existe.
+            return q.eq("numero_factura", numero_factura)
+        if filtro_estado == TRAB_POR_ENTREGAR:
+            # Sin estado (no debería haber) cuenta como por entregar: es
+            # mejor verlo de más que perderlo.
+            q = q.or_("estado_lab.is.null,estado_lab.neq.Entregado")
+        elif filtro_estado != TRAB_TODOS:
+            q = q.eq("estado_lab", filtro_estado)
         return q
     return traer_todas_las_filas("ventas_facturacion", filtros_fn=_filtros)
 
@@ -8880,7 +8889,17 @@ elif modulo == "🔬 Control de Trabajos":
     with tab_trabajos:
         col_b1, col_b2 = st.columns(2)
         search_fac_lab = col_b1.text_input("🔍 Buscar por N° Factura:").upper()
-        filtro_estado = col_b2.selectbox("Filtrar trabajos por estado:", ["Todos los Activos", "Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"])
+        # Arranca en «Por entregar»: lo que hay que mover hoy. Antes
+        # arrancaba en «Todos los Activos», que no filtraba nada -- 6.322
+        # trabajos en 422 páginas, de los que solo 22 estaban por entregar
+        # (el resto, entregados; 6.141 del cuaderno viejo).
+        filtro_estado = col_b2.selectbox(
+            "Filtrar trabajos por estado:",
+            [TRAB_POR_ENTREGAR, "Pendiente de enviar", "En Laboratorio",
+             "Recibido en Óptica", "Entregado", TRAB_TODOS],
+            help="«Por entregar» son los pendientes de enviar, los que están en el "
+                 "laboratorio y los que ya llegaron. Si buscas un número de "
+                 "factura, se busca en todos.")
 
         # Ahora que la entrega es una fecha de verdad, se puede ordenar y
         # filtrar por ella.
@@ -9007,7 +9026,7 @@ elif modulo == "🔬 Control de Trabajos":
             anotar_cambios("ventas_facturacion", trab["numero_factura"], trab,
                            {"estado_lab": nuevo})
 
-        _activos_lote = list(_trabajos_cacheados("Todos los Activos", ""))
+        _activos_lote = list(_trabajos_cacheados(TRAB_POR_ENTREGAR, ""))
         _lote = {
             "📥 Llegaron del laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_EN_LAB),
                                             TRAB_RECIBIDO, "recibidos en la óptica"),
