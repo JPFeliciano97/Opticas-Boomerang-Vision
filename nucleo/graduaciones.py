@@ -640,9 +640,11 @@ def necesita_altura_focal(formato="", formula_externa=False, adicion=0):
 
 
 def normalizar_altura_focal(valor):
-    """'18' -> '18 mm', '18,5' -> '18.5 mm', '' -> ''. Antes se quedaba
-    solo con los dígitos, y '18,5' acababa en '185 mm'."""
+    """'18' -> '18 MM', '18,5' -> '18.5 MM', '' -> ''. En mayúsculas
+    porque así están guardadas ('23 MM'): la factura pasa todo a
+    mayúsculas. Antes se quedaba solo con los dígitos, y '18,5' acababa
+    en '185 mm'."""
     m = re.search(r"\d+(?:[.,]\d+)?", str(valor or ""))
     if not m:
         return ""
-    return f"{float(m.group(0).replace(',', '.')):g} mm"
+    return f"{float(m.group(0).replace(',', '.')):g} MM"

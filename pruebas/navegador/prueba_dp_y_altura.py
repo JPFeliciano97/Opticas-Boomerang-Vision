@@ -106,6 +106,11 @@ async def main(url):
         print("\n== Control de Trabajos ==")
         await pg.get_by_role("button", name=re.compile("Control de Trabajos")).first.click()
         await quieta(pg)
+        # Las alturas de la base de prueba están como «18», sin «MM»: abrir
+        # la pantalla no puede dar por cambiada ninguna.
+        ok("ninguna tarjeta saca «Guardar» sin haber tocado nada",
+           await pg.get_by_role("button", name=re.compile("Guardar #")).count() == 0,
+           str(await pg.get_by_role("button", name=re.compile("Guardar #")).count()))
         caja = pg.get_by_label(re.compile("Buscar por N° Factura"))
         await caja.fill(numero)
         await caja.press("Enter")
@@ -115,8 +120,18 @@ async def main(url):
         await quieta(pg)
         venta = next(v for v in datos_actuales()["ventas_facturacion"]
                      if str(v.get("numero_factura")) == numero)
-        ok("la altura se anota después, con su coma", venta.get("altura_focal") == "18.5 mm",
+        ok("la altura se anota después, con su coma", venta.get("altura_focal") == "18.5 MM",
            repr(venta.get("altura_focal")))
+
+        print("\n== La fórmula que se propone es la más reciente ==")
+        # MARIA GOMEZ tiene una historia de 2023 (con DP) y otra de 2019
+        # (sin DP) con un número de registro MAYOR. La factura tiene que
+        # proponer la de 2023.
+        await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
+        await quieta(pg)
+        await escribir(pg, "🔍 Buscar Cédula del Paciente:", "1000000000")
+        ok("propone la historia de 2023, no la de 2019",
+           "la historia clínica no la trae" not in await pg.inner_text("body"))
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)

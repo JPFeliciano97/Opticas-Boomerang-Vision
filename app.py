@@ -589,6 +589,28 @@ st.markdown("""
             color: #ffffff !important;
         }
 
+        /* --- 5a. Botón discreto (type="tertiary") ---
+           La regla general de arriba pinta de rosado TODO botón, así que
+           los que el código marca como discretos (p. ej. «Ocultar» un
+           laboratorio, pensado para no llamar más la atención que
+           «Renombrar») salían igual de rosados que los demás. Ahora se
+           ven como un enlace gris. */
+        .stButton > button[kind="tertiary"] {
+            background-color: transparent !important;
+            border: 1px solid transparent !important;
+            box-shadow: none !important;
+        }
+        .stButton > button[kind="tertiary"]:hover {
+            background-color: #f2f2f2 !important;
+            box-shadow: none !important;
+        }
+        .stButton > button[kind="tertiary"] p {
+            color: #5f6368 !important;
+            font-weight: 500 !important;
+            text-decoration: underline;
+            text-underline-offset: 3px;
+        }
+
         /* --- 5b. Menú lateral: blanco lo que no está abierto ---
            Todos los botones del menú eran del rosado general de la app, y
            de un vistazo costaba ver en qué módulo estabas: el activo era
@@ -5638,7 +5660,17 @@ elif modulo == "🛍️ Óptica y Facturación":
                 res_historias = SimpleNamespace(data=consulta(
                     "historias_clinicas", (("eq", "paciente_documento", search_doc),),
                     orden=("id_consulta", True)))
-                historias_data = res_historias.data or []
+                # La primera es la que se propone como «Fórmula del
+                # Sistema». Por número de registro no siempre era la más
+                # reciente: historias del cuaderno viejo importadas tarde
+                # tienen números más altos que otras posteriores, y a dos
+                # pacientes se les proponía una fórmula de años antes.
+                historias_data = sorted(
+                    res_historias.data or [],
+                    key=lambda h: ((fecha_iso_co(h.get("fecha")).timestamp()
+                                    if fecha_iso_co(h.get("fecha")) else float("-inf")),
+                                   valor_numerico_factura(h.get("id_consulta"))),
+                    reverse=True)
                 
                 if historias_data:
                     with st.expander("👁️ Ver Fórmulas Registradas en el Sistema para este Paciente", expanded=False):
@@ -7890,7 +7922,20 @@ elif modulo == "💵 Caja":
         # confirmar la base del día. Al consultar una fecha pasada no hay
         # registro de aquella jornada, así que se marca con "--:--".
         hora_apertura = hora_base if fecha_consulta == now_co().date() else "--:--"
-        movimientos = [{"Hora": hora_apertura, "Tipo": "BASE", "Detalle": "Apertura de Caja Inicial", "Monto": base_caja_inicial, "Método": "EFECTIVO"}]
+        # Sin confirmar hoy, la fila decía «Apertura de Caja Inicial» con la
+        # hora de la última confirmación (de otro día): parecía que la base
+        # de hoy se había abierto sola. La cifra sigue contando para el
+        # efectivo, como dice el aviso de arriba, pero dicha como es.
+        if fecha_consulta == now_co().date() and not base_confirmada_hoy:
+            _fecha_ult_base = fecha_corta(cfg_base.get("base_caja_confirmada_fecha"))
+            _detalle_base = ("Base sin confirmar hoy (se usa la última"
+                             + (f", del {_fecha_ult_base}" if _fecha_ult_base else "") + ")")
+            hora_apertura = "—"
+        elif fecha_consulta == now_co().date():
+            _detalle_base = "Apertura de Caja Inicial"
+        else:
+            _detalle_base = "Base (la última guardada: la de ese día no quedó registrada)"
+        movimientos = [{"Hora": hora_apertura, "Tipo": "BASE", "Detalle": _detalle_base, "Monto": base_caja_inicial, "Método": "EFECTIVO"}]
         for v in ventas:
             # Mismo criterio que el resumen de arriba: lo que entró ese
             # día, no el abono acumulado a día de hoy. Si no, la lista de
@@ -9672,7 +9717,7 @@ elif modulo == "🔬 Control de Trabajos":
                     _parado_t = trabajo_parado(t, _dias_ab)
                     if _parado_t:
                         _sello_viejo = (
-                            f'<span style="background-color:#fff3e0; color:#e65100;'
+                            f'<span style="background-color:#fff3e0; color:#a84300;'
                             f' padding:4px 12px; border-radius:20px; font-weight:700;'
                             f' font-size:0.8em; letter-spacing:0.6px; margin-left:8px;">'
                             f'⏳ {_dias_ab} DÍAS · {_parado_t[1]}</span>')
@@ -9794,14 +9839,19 @@ elif modulo == "🔬 Control de Trabajos":
 
                         # La altura focal se puede tomar después de facturar:
                         # aquí se anota, antes de mandar el trabajo.
-                        nueva_altura = _alt_act
+                        # Se compara ya normalizada: '18' y '18 MM' son la
+                        # misma altura, y sin esto cada tarjeta con una
+                        # altura escrita de otra forma sacaba un «Guardar»
+                        # sin que nadie hubiera tocado nada.
+                        _alt_act_n = normalizar_altura_focal(_alt_act)
+                        nueva_altura = _alt_act_n
                         if _pide_altura or _alt_act:
                             nueva_altura = normalizar_altura_focal(st.text_input(
                                 "Altura focal:", value=_alt_act, key=f"altura_{fac_id}",
                                 placeholder="p. ej. 18 mm"))
 
                         if (nuevo_est != est_act or nuevo_lab_sel != lab_act
-                                or nuevo_orden_lab != orden_lab_act or nueva_altura != _alt_act):
+                                or nuevo_orden_lab != orden_lab_act or nueva_altura != _alt_act_n):
                             if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary",
                                          disabled=bool(_lab_malo_t)):
                                 _upd_trab = {
@@ -9809,7 +9859,7 @@ elif modulo == "🔬 Control de Trabajos":
                                     "laboratorio": nuevo_lab_sel if nuevo_lab_sel != "NO ASIGNADO" else None,
                                     "numero_orden_lab": nuevo_orden_lab or None,
                                 }
-                                if nueva_altura != _alt_act:
+                                if nueva_altura != _alt_act_n:
                                     _upd_trab["altura_focal"] = nueva_altura or None
                                 supabase.table("ventas_facturacion").update({
                                     **_upd_trab, **sello_auditoria(),

@@ -41,8 +41,8 @@ ok("fórmula a mano sin adición, no", not necesita_altura_focal("Lejos", True, 
 ok("fórmula del sistema en Lejos, no (aunque traiga adición)",
    not necesita_altura_focal("Lejos", False, "+2.00"))
 ok("dos pares del sistema, no", not necesita_altura_focal("Dos Pares", False, "+2.75"))
-ok("«18» -> «18 mm»", normalizar_altura_focal("18") == "18 mm")
-ok("«18,5» -> «18.5 mm», no 185", normalizar_altura_focal("18,5") == "18.5 mm")
+ok("«18» -> «18 MM»", normalizar_altura_focal("18") == "18 MM")
+ok("«18,5» -> «18.5 MM», no 185", normalizar_altura_focal("18,5") == "18.5 MM")
 ok("vacío sigue vacío", normalizar_altura_focal("") == "")
 
 terminar()

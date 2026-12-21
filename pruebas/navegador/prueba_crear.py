@@ -211,7 +211,23 @@ async def main():
         await b.close()
 
 
-with app_corriendo(BASE) as app:
-    URL = app.url
-    asyncio.run(main())
+# La factura propone la historia MÁS RECIENTE del paciente. Para probar
+# que una fórmula en el formato antiguo (+125 / +250) se reescribe al
+# imprimirla, esa historia tiene que ser la última: en la base de prueba
+# es de 2019 y hay otra de 2023, así que en una copia se le pone fecha
+# posterior.
+import tempfile  # noqa: E402
+
+from comun import DATOS  # noqa: E402
+
+with tempfile.TemporaryDirectory() as _carpeta:
+    _db = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
+    for _h in _db["historias_clinicas"]:
+        if _h.get("id_consulta") == 9002:
+            _h["fecha"] = "2026-11-20T10:00:00-05:00"
+    BASE = pathlib.Path(_carpeta) / "formula_antigua_reciente.json"
+    BASE.write_text(json.dumps(_db, ensure_ascii=False), encoding="utf-8")
+    with app_corriendo(BASE) as app:
+        URL = app.url
+        asyncio.run(main())
 terminar()
