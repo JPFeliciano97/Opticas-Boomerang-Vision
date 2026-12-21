@@ -51,6 +51,8 @@ from nucleo.legado import (filtro_busqueda_factura,
                           valor_numerico_factura)
 from nucleo.graduaciones import (_rx_a_numeros,
                                  build_rx_string,
+                                 dnp_de, dp_desde_dnp, falta_dnp,
+                                 necesita_altura_focal, normalizar_altura_focal, problema_dnp,
                                  dnp_por_ojo,
                                  dp_para_imprimir,
                                  format_add,
@@ -585,6 +587,28 @@ st.markdown("""
         [data-testid="stSidebar"] .stButton > button[kind="primary"] div,
         [data-testid="stSidebar"] .stButton > button[kind="primary"] label {
             color: #ffffff !important;
+        }
+
+        /* --- 5a. Botón discreto (type="tertiary") ---
+           La regla general de arriba pinta de rosado TODO botón, así que
+           los que el código marca como discretos (p. ej. «Ocultar» un
+           laboratorio, pensado para no llamar más la atención que
+           «Renombrar») salían igual de rosados que los demás. Ahora se
+           ven como un enlace gris. */
+        .stButton > button[kind="tertiary"] {
+            background-color: transparent !important;
+            border: 1px solid transparent !important;
+            box-shadow: none !important;
+        }
+        .stButton > button[kind="tertiary"]:hover {
+            background-color: #f2f2f2 !important;
+            box-shadow: none !important;
+        }
+        .stButton > button[kind="tertiary"] p {
+            color: #5f6368 !important;
+            font-weight: 500 !important;
+            text-decoration: underline;
+            text-underline-offset: 3px;
         }
 
         /* --- 5b. Menú lateral: blanco lo que no está abierto ---
@@ -3997,8 +4021,7 @@ def on_tipo_descuento_change():
     st.session_state.descuento_input = f"{digits}%" if st.session_state.tipo_descuento_widget == "Porcentaje (%)" else format_currency_co(digits)
 
 def on_altura_focal_change():
-    digits = "".join(c for c in st.session_state.altura_focal_input if c.isdigit())
-    st.session_state.altura_focal_input = f"{digits} mm" if digits else ""
+    st.session_state.altura_focal_input = normalizar_altura_focal(st.session_state.altura_focal_input)
 
 for k in ["subtotal_input", "abono_input", "descuento_input", "altura_focal_input", "monto_rec_input", "monto_gasto_input", "p_compra_input", "p_venta_input", "p_compra_m", "p_venta_m"]:
     if k not in st.session_state: st.session_state[k] = ""
@@ -4908,7 +4931,7 @@ if modulo == "👨‍⚕️ Consultorio":
             cilindro_od = c2.number_input("Cilindro OD", step=0.25, format="%.2f", key="cil_od", on_change=force_negative_cyl, args=("cil_od",))
             # Eje OD: paso 5, rango 0-175
             eje_od = c3.number_input("Eje OD", min_value=-5, max_value=180, step=5, key="eje_od", on_change=wrap_eje, args=("eje_od",))
-            dp_od = c4.text_input("D.P. OD (mm)", key="dp_od_input")
+            dp_od = c4.text_input("D.P. OD (mm)", key="dp_od_input", placeholder="DNP, p. ej. 31")
 
             st.markdown("**Ojo Izquierdo (OI)**")
             c5, c6, c7, c8 = st.columns(4)
@@ -4916,12 +4939,18 @@ if modulo == "👨‍⚕️ Consultorio":
             cilindro_oi = c6.number_input("Cilindro OI", step=0.25, format="%.2f", key="cil_oi", on_change=force_negative_cyl, args=("cil_oi",))
             # Eje OI: paso 5, rango 0-175
             eje_oi = c7.number_input("Eje OI", min_value=-5, max_value=180, step=5, key="eje_oi", on_change=wrap_eje, args=("eje_oi",))
-            dp_oi = c8.text_input("D.P. OI (mm)", key="dp_oi_input")
+            dp_oi = c8.text_input("D.P. OI (mm)", key="dp_oi_input", placeholder="DNP, p. ej. 31")
             
             # Adición del mismo ancho que la Esfera, justo debajo de ella.
             col_add1, _, _, _ = st.columns(4)
             with col_add1:
                 adicion = st.number_input("Adición", min_value=0.00, step=0.25, format="%.2f", key="add_input")
+            # La DP se anota como DNP, la de cada ojo. Una de 65 en un solo
+            # ojo es la de los dos juntos, y así llega mal al laboratorio.
+            for _ojo_dp, _v_dp in (("OD", dp_od), ("OI", dp_oi)):
+                _prob_dp = problema_dnp(_v_dp)
+                if _prob_dp:
+                    st.caption(f"⚠️ D.P. {_ojo_dp}: {_prob_dp}")
 
         st.button("Siguiente: 📝 Diagnóstico y Cierre →", key="consultorio_ir_cierre",
                   use_container_width=True, on_click=_ir_al_paso, args=(TAB_CIERRE,))
@@ -4972,6 +5001,18 @@ if modulo == "👨‍⚕️ Consultorio":
         habeas_data_autorizado = st.toggle("✅ El paciente autoriza el tratamiento de sus datos personales (Habeas Data)", key="habeas_check")
         st.caption("Activa el interruptor una vez el paciente confirme verbalmente.")
         
+        # Una fórmula con graduación y sin DP llega incompleta al
+        # laboratorio: una de cada cinco historias desde agosto se guardó
+        # así, y la venta la copiaba vacía. Se avisa, no se frena: a veces
+        # no se puede medir.
+        _con_graduacion = any(v != 0 for v in (esfera_od, cilindro_od, esfera_oi,
+                                               cilindro_oi, adicion))
+        _dnp_faltan = falta_dnp(dp_od, dp_oi) if _con_graduacion else []
+        if _dnp_faltan:
+            st.warning(f"⚠️ **Falta la D.P. de {' y '.join(_dnp_faltan)}** (en 🔬 Refracción, "
+                       f"la de cada ojo: p. ej. 31/31). Sin ella, la orden del "
+                       f"laboratorio sale incompleta.")
+
         st.markdown("<br>", unsafe_allow_html=True)
         if st.button("💾 Guardar Historia Clínica", type="primary", use_container_width=True):
             if not documento or not nombre or not celular: st.error("⚠️ Documento, Nombre y Celular obligatorios.")
@@ -4981,7 +5022,7 @@ if modulo == "👨‍⚕️ Consultorio":
             elif not habeas_data_autorizado: st.error("⚠️ Debes confirmar el Habeas Data.")
             else:
                 rx_od_final = build_rx_string(esfera_od, cilindro_od, eje_od); rx_oi_final = build_rx_string(esfera_oi, cilindro_oi, eje_oi)
-                dp_combined = f"{dp_od}/{dp_oi}" if dp_od and dp_oi else (dp_od or dp_oi or "")
+                dp_combined = dp_desde_dnp(dp_od, dp_oi)
                 doc_up = str(documento).upper(); nom_up = str(nombre).upper()
                 # Normalizar celular: solo dígitos, sin prefijo 57, exactamente 10 dígitos
                 cel_digits = "".join(filter(str.isdigit, str(celular)))
@@ -5461,6 +5502,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                 if uc2.button("✕", key="cerrar_ultima_venta", help="Ocultar este aviso"):
                     del st.session_state["ultima_venta_pdfs"]
                     st.rerun()
+                if ultima.get("falta_altura"):
+                    st.warning("👓 **Recuerda tomar la altura focal**: esta factura lleva "
+                               "adición y salió sin ella. Anótala en 🔬 Control de Trabajos "
+                               "antes de enviarla al laboratorio.")
                 # Las dos únicas cosas que se hacen con una factura recién
                 # creada, una al lado de la otra y del mismo tamaño:
                 # imprimirla o guardarla. Imprimir va primero porque es lo
@@ -5615,7 +5660,17 @@ elif modulo == "🛍️ Óptica y Facturación":
                 res_historias = SimpleNamespace(data=consulta(
                     "historias_clinicas", (("eq", "paciente_documento", search_doc),),
                     orden=("id_consulta", True)))
-                historias_data = res_historias.data or []
+                # La primera es la que se propone como «Fórmula del
+                # Sistema». Por número de registro no siempre era la más
+                # reciente: historias del cuaderno viejo importadas tarde
+                # tienen números más altos que otras posteriores, y a dos
+                # pacientes se les proponía una fórmula de años antes.
+                historias_data = sorted(
+                    res_historias.data or [],
+                    key=lambda h: ((fecha_iso_co(h.get("fecha")).timestamp()
+                                    if fecha_iso_co(h.get("fecha")) else float("-inf")),
+                                   valor_numerico_factura(h.get("id_consulta"))),
+                    reverse=True)
                 
                 if historias_data:
                     with st.expander("👁️ Ver Fórmulas Registradas en el Sistema para este Paciente", expanded=False):
@@ -5705,6 +5760,23 @@ elif modulo == "🛍️ Óptica y Facturación":
                                    "tiene fórmula guardada. Tal como está, la factura y "
                                    "la orden de laboratorio saldrían sin Rx. Usa "
                                    "«Fórmula Externa» si la tienes en papel.")
+                    elif falta_dnp(*dnp_de(historia.get("dp"))):
+                        # La historia se guardó sin DP: se mide aquí y va en
+                        # la factura y en la orden. La historia no se toca.
+                        _od_h, _oi_h = dnp_de(historia.get("dp"))
+                        _id_h = historia.get("id_consulta") or "h"
+                        st.markdown("**D.P. de esta venta** — la historia clínica no la trae. "
+                                    "Mídela y anótala, la de cada ojo:")
+                        _cdp1, _cdp2, _ = st.columns([1, 1, 2])
+                        _od_v = _cdp1.text_input("DP OD (mm)", value=_od_h, placeholder="p. ej. 31",
+                                                 key=f"dp_od_venta_{_id_h}")
+                        _oi_v = _cdp2.text_input("DP OI (mm)", value=_oi_h, placeholder="p. ej. 31",
+                                                 key=f"dp_oi_venta_{_id_h}")
+                        for _ojo_dp, _v_dp in (("OD", _od_v), ("OI", _oi_v)):
+                            _prob_dp = problema_dnp(_v_dp)
+                            if _prob_dp:
+                                st.caption(f"⚠️ DP {_ojo_dp}: {_prob_dp}")
+                        historia = dict(historia, dp=dp_desde_dnp(_od_v, _oi_v))
                 elif origen_rx == "Fórmula Externa":
                     st.caption("Ingresa cada valor por separado -- se guardan estructurados "
                                "(no como texto libre), para que la receta y las órdenes de "
@@ -5730,12 +5802,17 @@ elif modulo == "🛍️ Óptica y Facturación":
                     av_cerca_oi_ext = ext11.text_input("AV VP OI", key="av_cerca_oi_ext",
                                                        help="Agudeza visual de cerca.").upper()
                     dp_oi_ext = ext12.text_input("DP OI (mm)", key="dp_oi_ext").upper()
+                    for _ojo_dp, _v_dp in (("OD", dp_od_ext), ("OI", dp_oi_ext)):
+                        _prob_dp = problema_dnp(_v_dp)
+                        if _prob_dp:
+                            st.caption(f"⚠️ DP {_ojo_dp}: {_prob_dp}")
 
                     add_ext = st.number_input("Adición (ADD)", min_value=0.00, step=0.25, format="%.2f", key="add_ext")
 
                     rx_od_final_ext = build_rx_string(esf_od_ext, cil_od_ext, eje_od_ext)
                     rx_oi_final_ext = build_rx_string(esf_oi_ext, cil_oi_ext, eje_oi_ext)
-                    dp_ext_combined = f"{dp_od_ext or 'N/A'}/{dp_oi_ext or 'N/A'}"
+                    # Sin DP queda vacía, no «N/A/N/A»: así se guardaban 16.
+                    dp_ext_combined = dp_desde_dnp(dp_od_ext, dp_oi_ext)
                     historia = {
                         "rx_final_od": rx_od_final_ext, "rx_final_oi": rx_oi_final_ext,
                         "adicion": f"{add_ext:+.2f}" if add_ext > 0.0 else "",
@@ -6027,6 +6104,24 @@ elif modulo == "🛍️ Óptica y Facturación":
                              "no necesita fórmula (un traspaso, una montura suelta), "
                              "puedes seguir igual.")
 
+                # Lo que le falta a la orden del laboratorio, dicho justo
+                # encima del botón. No frena la caja.
+                _dnp_faltan_v = (falta_dnp(*dnp_de(historia.get("dp")))
+                                 if tiene_formula(historia) else [])
+                if _dnp_faltan_v:
+                    st.warning(f"⚠️ **Falta la DP de {' y '.join(_dnp_faltan_v)}**: la orden "
+                               f"del laboratorio saldría sin ella.")
+                # La altura focal se puede anotar después (en Control de
+                # Trabajos), así que no frena la factura; pero el aviso sale
+                # siempre, para que no se despida al paciente sin tomarla.
+                _falta_altura = (necesita_altura_focal(tipo_gafas, origen_rx == "Fórmula Externa",
+                                                       historia.get("adicion"))
+                                 and not altura_focal.strip())
+                if _falta_altura:
+                    st.warning("👓 **Recuerda tomar la altura focal**: esta fórmula lleva "
+                               "adición. Si no la anotas ahora, se puede poner después en "
+                               "🔬 Control de Trabajos, antes de enviarla al laboratorio.")
+
                 col_btn1, col_btn2 = st.columns([1, 1])
                 # Sin origen de Rx no se factura: ver el aviso de arriba.
                 btn_generar_paquete = col_btn1.button(
@@ -6237,6 +6332,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                             # se manda por WhatsApp.
                             st.session_state.ultima_venta_pdfs = {
                                 "numero_factura": num_factura, "pdf_bytes": pdf_bytes,
+                                "falta_altura": _falta_altura,
                             }
                             st.session_state.trigger_clear_venta_busqueda = True
                             st.session_state.trigger_clear_factura = True
@@ -7826,7 +7922,20 @@ elif modulo == "💵 Caja":
         # confirmar la base del día. Al consultar una fecha pasada no hay
         # registro de aquella jornada, así que se marca con "--:--".
         hora_apertura = hora_base if fecha_consulta == now_co().date() else "--:--"
-        movimientos = [{"Hora": hora_apertura, "Tipo": "BASE", "Detalle": "Apertura de Caja Inicial", "Monto": base_caja_inicial, "Método": "EFECTIVO"}]
+        # Sin confirmar hoy, la fila decía «Apertura de Caja Inicial» con la
+        # hora de la última confirmación (de otro día): parecía que la base
+        # de hoy se había abierto sola. La cifra sigue contando para el
+        # efectivo, como dice el aviso de arriba, pero dicha como es.
+        if fecha_consulta == now_co().date() and not base_confirmada_hoy:
+            _fecha_ult_base = fecha_corta(cfg_base.get("base_caja_confirmada_fecha"))
+            _detalle_base = ("Base sin confirmar hoy (se usa la última"
+                             + (f", del {_fecha_ult_base}" if _fecha_ult_base else "") + ")")
+            hora_apertura = "—"
+        elif fecha_consulta == now_co().date():
+            _detalle_base = "Apertura de Caja Inicial"
+        else:
+            _detalle_base = "Base (la última guardada: la de ese día no quedó registrada)"
+        movimientos = [{"Hora": hora_apertura, "Tipo": "BASE", "Detalle": _detalle_base, "Monto": base_caja_inicial, "Método": "EFECTIVO"}]
         for v in ventas:
             # Mismo criterio que el resumen de arriba: lo que entró ese
             # día, no el abono acumulado a día de hoy. Si no, la lista de
@@ -9595,13 +9704,20 @@ elif modulo == "🔬 Control de Trabajos":
                     # en HTML plano se renderiza siempre.
                     _dias_ab = dias_abierto(t)
                     _sello_viejo = ""
+                    # La altura focal se puede anotar después de facturar,
+                    # mientras el trabajo no se haya entregado. No se mira
+                    # la adición guardada: una fórmula externa con adición
+                    # impresa en «Cerca» se guarda sin ella, y al facturar
+                    # se dijo que la altura se anotaba aquí.
+                    _alt_act = str(t.get("altura_focal") or "").strip()
+                    _pide_altura = est_act != ESTADO_LAB_ENTREGADO
                     # El sello sigue al recuento: si el migrado no cuenta
                     # arriba, tampoco se marca abajo. Marcarlo sin contarlo
                     # haría ver 98 sellos bajo un aviso que dice 21.
                     _parado_t = trabajo_parado(t, _dias_ab)
                     if _parado_t:
                         _sello_viejo = (
-                            f'<span style="background-color:#fff3e0; color:#e65100;'
+                            f'<span style="background-color:#fff3e0; color:#a84300;'
                             f' padding:4px 12px; border-radius:20px; font-weight:700;'
                             f' font-size:0.8em; letter-spacing:0.6px; margin-left:8px;">'
                             f'⏳ {_dias_ab} DÍAS · {_parado_t[1]}</span>')
@@ -9721,7 +9837,21 @@ elif modulo == "🔬 Control de Trabajos":
                         elif orden_lab_act:
                             st.caption(f"📋 Orden Lab: `{orden_lab_act}`")
 
-                        if nuevo_est != est_act or nuevo_lab_sel != lab_act or nuevo_orden_lab != orden_lab_act:
+                        # La altura focal se puede tomar después de facturar:
+                        # aquí se anota, antes de mandar el trabajo.
+                        # Se compara ya normalizada: '18' y '18 MM' son la
+                        # misma altura, y sin esto cada tarjeta con una
+                        # altura escrita de otra forma sacaba un «Guardar»
+                        # sin que nadie hubiera tocado nada.
+                        _alt_act_n = normalizar_altura_focal(_alt_act)
+                        nueva_altura = _alt_act_n
+                        if _pide_altura or _alt_act:
+                            nueva_altura = normalizar_altura_focal(st.text_input(
+                                "Altura focal:", value=_alt_act, key=f"altura_{fac_id}",
+                                placeholder="p. ej. 18 mm"))
+
+                        if (nuevo_est != est_act or nuevo_lab_sel != lab_act
+                                or nuevo_orden_lab != orden_lab_act or nueva_altura != _alt_act_n):
                             if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary",
                                          disabled=bool(_lab_malo_t)):
                                 _upd_trab = {
@@ -9729,6 +9859,8 @@ elif modulo == "🔬 Control de Trabajos":
                                     "laboratorio": nuevo_lab_sel if nuevo_lab_sel != "NO ASIGNADO" else None,
                                     "numero_orden_lab": nuevo_orden_lab or None,
                                 }
+                                if nueva_altura != _alt_act_n:
+                                    _upd_trab["altura_focal"] = nueva_altura or None
                                 supabase.table("ventas_facturacion").update({
                                     **_upd_trab, **sello_auditoria(),
                                 }).eq("numero_factura", fac_id).execute()
@@ -9737,7 +9869,12 @@ elif modulo == "🔬 Control de Trabajos":
                                 # después, aquí y al registrar su factura.
                                 if nuevo_lab_sel != "NO ASIGNADO":
                                     registrar_laboratorio(nuevo_lab_sel)
-                                st.session_state.global_toast = f"Trabajo actualizado a: {nuevo_est}"
+                                st.session_state.global_toast = (
+                                    f"Trabajo actualizado a: {nuevo_est}"
+                                    if set(_upd_trab) - {"altura_focal"} and (
+                                        nuevo_est != est_act or nuevo_lab_sel != lab_act
+                                        or nuevo_orden_lab != orden_lab_act)
+                                    else f"#{fac_id_display}: altura focal {nueva_altura or 'borrada'}.")
                                 limpiar_cache_datos()
                                 st.rerun()
 

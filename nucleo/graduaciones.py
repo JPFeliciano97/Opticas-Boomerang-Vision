@@ -551,3 +551,100 @@ def dp_para_imprimir(dp_bruta):
     if bruta.upper().replace("/", "").replace("N/A", "").replace("NA", "").strip() == "":
         return ""
     return bruta
+
+
+# ---------------------------------------------------------------------
+# DNP: la DP de cada ojo
+# ---------------------------------------------------------------------
+# En la óptica la DP se anota como DNP, una por ojo: OD/OI, p. ej. 31/31.
+# Una de cada tres gafas vendidas desde agosto de 2026 salió sin ella:
+# el Consultorio dejaba guardar la historia sin DP, la venta la copiaba
+# vacía y la orden llegaba así al laboratorio.
+
+DNP_MIN, DNP_MAX = 20, 40
+
+
+def normalizar_dnp(valor):
+    """'31 mm' -> '31', '31,5' -> '31.5', 'N/A' -> ''. Lo que no es un
+    número se deja tal cual, en mayúsculas, para poder avisarlo."""
+    t = str(valor or "").strip().upper().replace("MM", "").replace(",", ".").strip()
+    if t in ("N/A", "NA", "-", "/"):
+        return ""
+    try:
+        return f"{float(t):g}"
+    except ValueError:
+        return t
+
+
+def problema_dnp(valor):
+    """Qué tiene de raro lo escrito como DNP de un ojo, o None. Vacío no
+    es un problema aquí: de eso se encarga falta_dnp()."""
+    t = normalizar_dnp(valor)
+    if not t:
+        return None
+    try:
+        mm = float(t)
+    except ValueError:
+        return f"«{str(valor).strip()}» no es una medida: escribe solo los milímetros, p. ej. 31."
+    if 50 <= mm <= 80:
+        return (f"{t} mm es la DP de los dos ojos juntos. Aquí va la de este "
+                f"ojo (DNP), más o menos la mitad: p. ej. 31/31.")
+    if not DNP_MIN <= mm <= DNP_MAX:
+        return f"{t} mm no parece una DNP: la de un ojo suele estar entre 25 y 38 mm."
+    return None
+
+
+def dnp_de(dp):
+    """La DP guardada, partida en (OD, OI). '31/31' -> ('31', '31');
+    'N/A/N/A' -> ('', ''); '/30' -> ('', '30')."""
+    t = str(dp or "").strip().upper().replace("N/A", "")
+    od, _, oi = t.partition("/")
+    return normalizar_dnp(od), normalizar_dnp(oi)
+
+
+def dp_desde_dnp(od, oi):
+    """Cómo se guarda: 'OD/OI'. Sin ninguna de las dos, ''; con una sola,
+    la otra queda vacía en su sitio ('31/', '/30') para que no se lea
+    la del OI como si fuera la del OD."""
+    od, oi = normalizar_dnp(od), normalizar_dnp(oi)
+    if not od and not oi:
+        return ""
+    return f"{od}/{oi}"
+
+
+def falta_dnp(od, oi):
+    """Los ojos a los que les falta la DNP: [], ['OD'], ['OI'] o los dos."""
+    return [ojo for ojo, v in (("OD", od), ("OI", oi)) if not normalizar_dnp(v)]
+
+
+# ---------------------------------------------------------------------
+# Altura focal
+# ---------------------------------------------------------------------
+# Un bifocal o un progresivo no se puede montar sin la altura focal. De
+# las 36 ventas así desde agosto de 2026, solo 3 la llevaban. Al facturar
+# se recuerda tomarla en dos casos: cuando se elige el formato
+# bifocal/progresivo, y cuando la fórmula se escribe a mano y trae
+# adición.
+
+def necesita_altura_focal(formato="", formula_externa=False, adicion=0):
+    """¿Hay que recordar la altura focal en esta factura?"""
+    f = str(formato or "").upper()
+    if "BIFOCAL" in f or "PROGRESIV" in f:
+        return True
+    if not formula_externa:
+        return False
+    try:
+        return float(str(adicion or 0).replace("+", "").replace(",", ".")) > 0
+    except ValueError:
+        return False
+
+
+def normalizar_altura_focal(valor):
+    """'18' -> '18 MM', '18,5' -> '18.5 MM', '' -> ''. En mayúsculas
+    porque así están guardadas ('23 MM'): la factura pasa todo a
+    mayúsculas. Antes se quedaba solo con los dígitos, y '18,5' acababa
+    en '185 mm'."""
+    m = re.search(r"\d+(?:[.,]\d+)?", str(valor or ""))
+    if not m:
+        return ""
+    return f"{float(m.group(0).replace(',', '.')):g} MM"

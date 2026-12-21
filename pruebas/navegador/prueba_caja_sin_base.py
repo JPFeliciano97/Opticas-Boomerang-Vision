@@ -53,6 +53,15 @@ def config():
     return {c["clave"]: c["valor"] for c in datos_actuales().get("configuracion", [])}
 
 
+async def movimientos(pg):
+    """El texto de las tablas VISIBLES (st.dataframe dibuja en un lienzo y
+    las de pestañas cerradas siguen en la página con tamaño cero)."""
+    return await pg.evaluate("""() => Array.from(document.querySelectorAll('[data-testid="stDataFrame"]'))
+        .filter(g => g.getBoundingClientRect().height > 10)
+        .flatMap(g => Array.from(g.querySelectorAll('[role="gridcell"],[data-testid="glide-cell"]')))
+        .map(x => x.getAttribute('aria-label') || x.innerText).join(' ')""")
+
+
 async def main(url):
     async with async_playwright() as p:
         nav = await p.chromium.launch(executable_path=exige_navegador())
@@ -70,6 +79,11 @@ async def main(url):
         cuerpo = await pg.inner_text("body")
         ok("el efectivo de hoy avisa que va con la última base",
            "Con la última base guardada" in cuerpo and "$70.000" in cuerpo)
+        # La fila de la base en los movimientos decía «Apertura de Caja
+        # Inicial» con la hora de otro día: parecía que se abría sola.
+        movs = await movimientos(pg)
+        ok("los movimientos no la dan por abierta hoy",
+           "Base sin confirmar hoy" in movs and "Apertura de Caja Inicial" not in movs, movs[:160])
 
         antes = len(datos_actuales()["gastos_caja"])
         await pg.get_by_role("tab", name=re.compile("Registrar Gasto")).click()
@@ -110,6 +124,11 @@ async def main(url):
            len(hist) == 1 and "90.000" in str(hist[0].get("despues")), str(hist))
         ok("y el aviso se va", await pg.locator(".st-key-caja_base_pendiente").count() == 0)
         ok("queda bloqueada", "bloqueada" in await pg.inner_text("body"))
+        await pg.get_by_role("tab", name=re.compile("Resumen")).click()
+        await quieta(pg)
+        movs = await movimientos(pg)
+        ok("confirmada, los movimientos ya dicen «Apertura de Caja Inicial»",
+           "Apertura de Caja Inicial" in movs, movs[:160])
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
