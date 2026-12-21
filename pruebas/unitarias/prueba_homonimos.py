@@ -13,6 +13,8 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
+from nucleo.fichas import (datos_de_la_otra_ficha, grupos_de_fichas_repetidas,  # noqa: E402
+                           proponer_documento)
 from nucleo.nombres import cifras_distintas, homonimos  # noqa: E402
 
 print("== cuánto se parecen dos documentos ==")
@@ -33,5 +35,29 @@ ok("la otra se dice, pero no como parecida", h[1]["documento"] == "52111222" and
 ok("su propia ficha no cuenta", homonimos("CARLOS RUIZ", "1000000001", PACIENTES) == [])
 ok("un nombre de una palabra no dice nada", homonimos("MARIA", "1", PACIENTES) == [])
 ok("otro nombre, nada", homonimos("PEDRO PEREZ", "1000000010", PACIENTES) == [])
+
+print("\n== grupos para unir ==")
+G = grupos_de_fichas_repetidas(PACIENTES + [
+    {"documento": "79111222", "nombre_completo": "CARLOS RUIZ"},
+    {"documento": "1000000010", "nombre_completo": "Maria Gómez", "celular": "3001234560"}])
+ok("un grupo por nombre", [g["nombre"] for g in G] == ["MARIA GOMEZ", "CARLOS RUIZ"], str([g["nombre"] for g in G]))
+ok("el más claro primero (cédula casi igual y mismo celular)", G[0]["parecido"] and G[0]["mismo_celular"])
+ok("con todos sus documentos", G[0]["documentos"] == ["1000000000", "1000000010", "52111222"])
+ok("los marcados como distintos no salen",
+   [g["nombre"] for g in grupos_de_fichas_repetidas(PACIENTES + [
+       {"documento": "79111222", "nombre_completo": "CARLOS RUIZ"}], {"1000000001|79111222"})] == ["MARIA GOMEZ"])
+ok("se propone conservar el de más actividad",
+   proponer_documento(["a", "b"], {"a": (1, "2026-12-01"), "b": (3, "2025-01-01")}) == "b")
+ok("y a igualdad, el más reciente",
+   proponer_documento(["a", "b"], {"a": (2, "2026-12-01"), "b": (2, "2025-01-01")}) == "a")
+_pasa = datos_de_la_otra_ficha({"celular": "", "ocupacion": "DOCENTE", "habeas_data": False},
+                               {"celular": "3001234560", "ocupacion": "OTRA",
+                                "fecha_nacimiento": "1980-03-15", "habeas_data": True,
+                                "habeas_data_fecha": "2026-01-01"})
+ok("se pasa lo que falta, no lo que ya hay",
+   _pasa.get("celular") == "3001234560" and "ocupacion" not in _pasa
+   and _pasa.get("fecha_nacimiento") == "1980-03-15", str(_pasa))
+ok("y el habeas data con su fecha", _pasa.get("habeas_data") is True
+   and _pasa.get("habeas_data_fecha") == "2026-01-01")
 
 terminar()

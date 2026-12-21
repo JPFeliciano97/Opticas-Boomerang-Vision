@@ -11,6 +11,7 @@ import difflib
 import zlib
 import calendar
 import html as _html
+import json
 import pandas as pd
 import altair as alt
 from dotenv import load_dotenv
@@ -99,8 +100,9 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            gastos_vigentes, metodo_de_devolucion,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
-from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha, lo_que_falta,
-                            problema_en_ficha)
+from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
+                            datos_de_la_otra_ficha, grupos_de_fichas_repetidas,
+                            lo_que_falta, problema_en_ficha, proponer_documento)
 from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
@@ -3537,33 +3539,79 @@ def corregir_documento_paciente(doc_viejo, doc_nuevo):
         sello_aud = sello_auditoria()
         supabase.table("pacientes").update({"documento": doc_nuevo, **sello_aud}).eq("documento", doc_viejo).execute()
         supabase.table("historias_clinicas").update({"paciente_documento": doc_nuevo, **sello_aud}).eq("paciente_documento", doc_viejo).execute()
-        supabase.table("ventas_facturacion").update({"paciente_documento": doc_nuevo, "titular_doc": doc_nuevo, **sello_aud}).eq("paciente_documento", doc_viejo).execute()
+        _mover_documento_en_ventas_y_demas(doc_viejo, doc_nuevo, sello_aud)
         return True, f"Documento corregido de '{doc_viejo}' a '{doc_nuevo}' en todos los registros vinculados.", False
     except Exception as e:
         return False, f"Error al corregir el documento: {e}", False
 
 
+def _mover_documento_en_ventas_y_demas(doc_viejo, doc_nuevo, sello_aud):
+    """
+    Pasa las facturas, los cobros y los contactos del CRM de un documento
+    a otro.
+
+    El titular de la factura solo cambia donde ERA esta persona. Antes se
+    le ponía el documento nuevo a todas sus facturas, y si una la había
+    pagado otra persona (un papá, una empresa), su documento se perdía.
+    Los cobros de saldo y los contactos del CRM no se movían: quedaban
+    apuntando a una cédula que ya no existe.
+    """
+    supabase.table("ventas_facturacion").update({"titular_doc": doc_nuevo, **sello_aud}) \
+        .eq("titular_doc", doc_viejo).execute()
+    supabase.table("ventas_facturacion").update({"paciente_documento": doc_nuevo, **sello_aud}) \
+        .eq("paciente_documento", doc_viejo).execute()
+    for _tabla in ("pagos_saldos", "contactos_crm"):
+        if tabla_existe(_tabla):
+            supabase.table(_tabla).update({"paciente_documento": doc_nuevo}) \
+                .eq("paciente_documento", doc_viejo).execute()
+
+
 def fusionar_pacientes(doc_a_eliminar, doc_a_conservar):
     """
-    Fusiona dos fichas de paciente que resultaron ser la MISMA persona
-    duplicada (ej: una vez registrada correctamente, y otra vez con el
-    bug de nombre-en-el-campo-documento). Traslada todo el historial
-    clínico y todas las ventas del documento que se va a eliminar hacia
-    el documento que se conserva, y borra la ficha duplicada. Esto es
-    una acción explícita del operador (nunca automática) porque fusionar
-    a dos personas DISTINTAS por error sería mucho peor que el problema
-    que resuelve -- por eso solo se ofrece cuando el operador ya
-    confirmó visualmente que el nombre/celular coinciden.
+    Une dos fichas que resultaron ser la MISMA persona (una cédula mal
+    tecleada, una tarjeta de identidad que pasó a cédula, un nombre
+    escrito en la casilla del documento). Pasa al documento que se
+    conserva las historias, las facturas, los cobros y los contactos del
+    CRM; le pasa a su ficha lo que no tenía y la otra sí (celular, fecha
+    de nacimiento...); borra la ficha sobrante y deja en el historial de
+    cambios cómo era.
+
+    Siempre a mano y confirmado por alguien: unir a dos personas
+    DISTINTAS sería mucho peor que tenerlas repetidas. Si falla a mitad,
+    se puede repetir: mover de un documento a otro dos veces no hace
+    daño.
     """
-    doc_a_eliminar, doc_a_conservar = str(doc_a_eliminar).strip(), str(doc_a_conservar).strip()
+    doc_e, doc_c = str(doc_a_eliminar).strip(), str(doc_a_conservar).strip()
+    if doc_e == doc_c:
+        return False, "Es el mismo documento: no hay nada que unir."
     try:
+        _fichas = supabase.table("pacientes").select("*").in_("documento", [doc_e, doc_c]).execute().data or []
+        f_e = next((f for f in _fichas if str(f.get("documento") or "").strip() == doc_e), None)
+        f_c = next((f for f in _fichas if str(f.get("documento") or "").strip() == doc_c), None)
         sello_aud = sello_auditoria()
-        supabase.table("historias_clinicas").update({"paciente_documento": doc_a_conservar, **sello_aud}).eq("paciente_documento", doc_a_eliminar).execute()
-        supabase.table("ventas_facturacion").update({"paciente_documento": doc_a_conservar, "titular_doc": doc_a_conservar, **sello_aud}).eq("paciente_documento", doc_a_eliminar).execute()
-        supabase.table("pacientes").delete().eq("documento", doc_a_eliminar).execute()
-        return True, f"Registros fusionados en el documento '{doc_a_conservar}'. La ficha duplicada se eliminó."
+        supabase.table("historias_clinicas").update({"paciente_documento": doc_c, **sello_aud}) \
+            .eq("paciente_documento", doc_e).execute()
+        _mover_documento_en_ventas_y_demas(doc_e, doc_c, sello_aud)
+        if f_e:
+            if f_c:
+                _pasar = datos_de_la_otra_ficha(f_c, f_e)
+                if _pasar:
+                    supabase.table("pacientes").update({**_pasar, **sello_aud}).eq("documento", doc_c).execute()
+                    anotar_cambios("pacientes", doc_c, f_c, _pasar)
+                supabase.table("pacientes").delete().eq("documento", doc_e).execute()
+            else:
+                # El documento que se conserva no tenía ficha: esta pasa a él.
+                supabase.table("pacientes").update({"documento": doc_c, **sello_aud}) \
+                    .eq("documento", doc_e).execute()
+            # La ficha que desaparece, entera, en «Qué se cambió»: si la
+            # unión fue un error, de ahí se puede rehacer.
+            anotar_cambios("pacientes", doc_e,
+                           {"ficha": json.dumps({k: v for k, v in f_e.items() if v not in (None, "")},
+                                                ensure_ascii=False, default=str)},
+                           {"ficha": f"UNIDA A {doc_c}"})
+        return True, f"Registros unidos en el documento '{doc_c}'. La ficha repetida se eliminó."
     except Exception as e:
-        return False, f"Error al fusionar: {e}"
+        return False, f"Error al unir las fichas (se puede volver a intentar): {e}"
 
 # =====================================================================
 # 5. FUNCIONES DE DIBUJO DE PDF (se mantienen igual, solo usan logo.png)
@@ -11403,10 +11451,38 @@ elif modulo == "📅 CRM y Fidelización":
     if _hay_nombres_rev:
         st.session_state.crm_nombres_visto = True
     _hay_nombres_rev = _hay_nombres_rev or st.session_state.get("crm_nombres_visto", False)
-    _tabs_crm = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "💰 Por cobrar", "📞 Directorio"]
-                        + (["🔍 Nombres por revisar"] if _hay_nombres_rev else []))
+
+    # La misma persona con dos documentos (ver «👥 Fichas repetidas»). Los
+    # grupos que alguien ya marcó como personas distintas no vuelven.
+    try:
+        _cfg_fd = consulta("configuracion", (("eq", "clave", "fichas_distintas"),),
+                           columnas="clave,valor")
+        _fichas_distintas = (set(json.loads(_cfg_fd[0]["valor"]))
+                             if _cfg_fd and _cfg_fd[0].get("valor") else set())
+    except Exception:
+        _fichas_distintas = set()
+    try:
+        _grupos_rep = grupos_de_fichas_repetidas(
+            consulta("pacientes", columnas="documento,nombre_completo,celular,fecha_nacimiento",
+                     todas=True), _fichas_distintas)
+    except Exception as _e_gr:
+        _grupos_rep = []
+        reportar_fallo("buscar fichas repetidas", _e_gr, aviso=False)
+    if _grupos_rep:
+        st.session_state.crm_fichas_visto = True
+    _hay_fichas_rep = bool(_grupos_rep) or st.session_state.get("crm_fichas_visto", False)
+
+    _nombres_tabs_crm = ["🔄 Control Anual", "🎂 Cumpleaños", "💰 Por cobrar", "📞 Directorio"]
+    if _hay_nombres_rev:
+        _nombres_tabs_crm.append("🔍 Nombres por revisar")
+    if _hay_fichas_rep:
+        _nombres_tabs_crm.append("👥 Fichas repetidas")
+    _tabs_crm = st.tabs(_nombres_tabs_crm)
     tab_anual, tab_cumple, tab_cobrar, tab_directorio = _tabs_crm[:4]
-    tab_nombres = _tabs_crm[4] if _hay_nombres_rev else None
+    tab_nombres = (_tabs_crm[_nombres_tabs_crm.index("🔍 Nombres por revisar")]
+                   if _hay_nombres_rev else None)
+    tab_fichas_rep = (_tabs_crm[_nombres_tabs_crm.index("👥 Fichas repetidas")]
+                      if _hay_fichas_rep else None)
 
     # «Ya le escribí». El botón de WhatsApp abre WhatsApp y la app no se
     # entera de nada: dos personas podían escribirle al mismo paciente, y
@@ -11993,6 +12069,107 @@ elif modulo == "📅 CRM y Fidelización":
     # Se esconde cuando no queda nada por decidir (hoy 0 de 76): una
     # pestaña que solo dice «no hay nada» es un clic que no sirve. Si
     # mañana aparece algún caso, vuelve a salir sola.
+    # ---------------------------------------------------------------
+    # 👥 Fichas repetidas
+    # ---------------------------------------------------------------
+    # El mismo nombre completo con dos documentos: en diciembre de 2026
+    # había 30, 14 con la cédula cambiada en 1 o 2 cifras. El historial de
+    # esas personas quedó partido. Aquí alguien decide, caso por caso, si
+    # es la misma persona (y con qué documento se queda) o si son dos.
+    if tab_fichas_rep is not None:
+        with tab_fichas_rep:
+            st.caption("Fichas con el mismo nombre completo y distinto documento. Si es la "
+                       "misma persona, «Unir» pasa sus historias, facturas, cobros y contactos "
+                       "al documento que elijas, completa esa ficha con lo que solo tenía la "
+                       "otra y borra la repetida (queda anotada en ⚙️ Configuración › Qué se "
+                       "cambió). Si son dos personas que se llaman igual, «Son distintas» y no "
+                       "vuelven a salir.")
+            if not _grupos_rep:
+                st.success("✅ No queda ninguna ficha repetida por revisar.")
+            else:
+                st.info(f"Quedan **{len(_grupos_rep)}** por revisar. Primero las más claras: "
+                        f"cédulas casi iguales y mismo celular.")
+                _docs_rep = tuple(d for g in _grupos_rep[:10] for d in g["documentos"])
+                _act_rep = {d: {"historias": 0, "facturas": 0, "ultima": ""} for d in _docs_rep}
+                for h in _indice_historias_cacheado():
+                    _d = str(h.get("paciente_documento") or "").strip().upper()
+                    if _d in _act_rep:
+                        _act_rep[_d]["historias"] += 1
+                        _act_rep[_d]["ultima"] = max(_act_rep[_d]["ultima"], str(h.get("fecha") or "")[:10])
+                try:
+                    _v_rep = consulta("ventas_facturacion",
+                                      (("in", "paciente_documento", _docs_rep),
+                                       ("neq", "estado", "ANULADA")),
+                                      columnas="paciente_documento,fecha_venta", todas=True)
+                except Exception:
+                    _v_rep = []
+                for v in _v_rep:
+                    _d = str(v.get("paciente_documento") or "").strip().upper()
+                    if _d in _act_rep:
+                        _act_rep[_d]["facturas"] += 1
+                        _act_rep[_d]["ultima"] = max(_act_rep[_d]["ultima"], str(v.get("fecha_venta") or "")[:10])
+
+                for g in _grupos_rep[:10]:
+                    _k = g["clave"]
+                    with st.container(border=True):
+                        _marcas = ((["🔢 cédulas casi iguales"] if g["parecido"] else [])
+                                   + (["📱 mismo celular"] if g["mismo_celular"] else []))
+                        st.markdown(f"**{g['nombre']}**" + (f"  ·  {' · '.join(_marcas)}" if _marcas else ""))
+                        for f in g["fichas"]:
+                            _d = str(f.get("documento") or "").strip().upper()
+                            _a = _act_rep.get(_d, {"historias": 0, "facturas": 0, "ultima": ""})
+                            _nac = fecha_corta(f.get("fecha_nacimiento")) if f.get("fecha_nacimiento") else ""
+                            st.markdown(
+                                f"- `{_d}` · 📱 {f.get('celular') or 'sin celular'}"
+                                + (f" · 🎂 {_nac}" if _nac else "")
+                                + f" · {_a['historias']}{pl(_a['historias'], ' historia(s)')}, "
+                                  f"{_a['facturas']}{pl(_a['facturas'], ' factura(s)')}"
+                                + (f" · última visita {fecha_corta(_a['ultima'])}" if _a["ultima"] else ""))
+                        _prop = proponer_documento(
+                            g["documentos"],
+                            {d: (_act_rep.get(d, {}).get("historias", 0) + _act_rep.get(d, {}).get("facturas", 0),
+                                 _act_rep.get(d, {}).get("ultima", "")) for d in g["documentos"]})
+                        fr1, fr2 = st.columns([3, 2])
+                        _conservar = fr1.selectbox(
+                            "Si es la misma persona, ¿con qué documento se queda?",
+                            g["documentos"], index=g["documentos"].index(_prop),
+                            key=f"fr_doc_{_k}",
+                            help="Se propone el que tiene más historias y facturas.")
+                        _seguro = fr1.checkbox("Confirmo que es la misma persona",
+                                               key=f"fr_ok_{_k}")
+                        fb1, fb2 = fr2.columns(2)
+                        if fb1.button("🔗 Unir", key=f"fr_unir_{_k}", disabled=not _seguro,
+                                      use_container_width=True,
+                                      help="Primero marca «Confirmo que es la misma persona»."):
+                            _fallos = []
+                            for _d in g["documentos"]:
+                                if _d != _conservar:
+                                    _ok_u, _msg_u = fusionar_pacientes(_d, _conservar)
+                                    if not _ok_u:
+                                        _fallos.append(_msg_u)
+                            limpiar_cache_datos()
+                            if _fallos:
+                                st.error("⚠️ " + " ".join(_fallos))
+                            else:
+                                st.session_state.global_toast = f"Fichas unidas en el documento {_conservar}."
+                                st.rerun()
+                        if fb2.button("👥 Son distintas", key=f"fr_dist_{_k}",
+                                      use_container_width=True,
+                                      help="No se toca nada y este grupo no vuelve a salir."):
+                            try:
+                                supabase.table("configuracion").upsert({
+                                    "clave": "fichas_distintas",
+                                    "valor": json.dumps(sorted(_fichas_distintas | {_k})),
+                                }).execute()
+                            except Exception as _e_fd:
+                                reportar_fallo("guardar que son personas distintas", _e_fd)
+                            else:
+                                st.session_state.global_toast = "Anotado: son personas distintas."
+                                st.rerun()
+                if len(_grupos_rep) > 10:
+                    st.caption(f"Se muestran los 10 primeros de {len(_grupos_rep)}: al "
+                               f"decidir uno, sale el siguiente.")
+
     if tab_nombres is not None:
         with tab_nombres:
             # Hay cédulas bajo las que las historias traen DOS O MÁS nombres
