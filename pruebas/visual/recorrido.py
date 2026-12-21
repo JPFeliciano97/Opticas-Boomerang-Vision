@@ -42,7 +42,12 @@ ATAJOS_FACTURA = ["cobrar", "editar", "reimprimir", "anular"]
 MEDIR = r"""() => {
   const r = {};
   const vis = e => e.offsetParent !== null && e.getBoundingClientRect().width > 0;
-  r.scroll_horizontal = document.documentElement.scrollWidth - window.innerWidth;
+  // Streamlit desplaza dentro de su propio contenedor (stMain), no la
+  // página: el scroll de lado hay que medirlo también ahí dentro.
+  const sc = document.querySelector('[data-testid="stMain"]');
+  r.scroll_horizontal = Math.max(
+    document.documentElement.scrollWidth - window.innerWidth,
+    sc ? sc.scrollWidth - sc.clientWidth : 0);
   r.excepciones = document.querySelectorAll('[data-testid="stException"]').length;
 
   const main = document.querySelector('[data-testid="stMainBlockContainer"]') || document.body;
@@ -80,6 +85,10 @@ MEDIR = r"""() => {
   r.contraste_bajo = [];
   for (const e of document.querySelectorAll('p, span, label, button, h1, h2, h3, h4, a, li, td')) {
     if (!vis(e)) continue;
+    // El número sobre la bolita del slider se pinta encima de la barra
+    // roja, no del fondo que se encuentra subiendo por el árbol: el
+    // cálculo daría un contraste falso.
+    if (e.closest('[data-testid="stSlider"]')) continue;
     const t = [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
     if (!t || vistos.has(t)) continue;
     const s = getComputedStyle(e);
@@ -96,6 +105,23 @@ MEDIR = r"""() => {
     colores[c] = (colores[c] || 0) + 1;
   }
   r.colores_de_botones = colores;
+
+  // Huecos grandes entre un elemento y el siguiente de una misma columna
+  // (suelen ser contenedores escondidos o espaciadores que siguen ocupando
+  // su sitio).
+  r.huecos = [];
+  for (const bloque of document.querySelectorAll('[data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"]')) {
+    if (!vis(bloque)) continue;
+    const hijos = [...bloque.children].filter(h => h.getBoundingClientRect().height > 0);
+    for (let i = 1; i < hijos.length; i++) {
+      const a = hijos[i - 1].getBoundingClientRect(), b = hijos[i].getBoundingClientRect();
+      const hueco = Math.round(b.top - a.bottom);
+      if (hueco > 40 && Math.abs(a.left - b.left) < 5)
+        r.huecos.push({px: hueco, antes: (hijos[i - 1].innerText || '').trim().slice(0, 40),
+                       despues: (hijos[i].innerText || '').trim().slice(0, 40)});
+    }
+    if (r.huecos.length >= 10) break;
+  }
   return r;
 }"""
 
@@ -105,9 +131,47 @@ async def capturar(pg, salida, nombre, modulo, pestana, informe):
     await pg.wait_for_timeout(700)
     slug = re.sub(r"[^a-z0-9]+", "_", f"{nombre}_{modulo}_{pestana}".lower())[:70].strip("_")
     archivo = salida / f"{slug}.png"
-    await pg.screenshot(path=str(archivo), full_page=True)
+    medidas = await pg.evaluate(MEDIR)
+    await captura_completa(pg, archivo)
     informe.append({"pantalla": nombre, "modulo": modulo, "pestana": pestana,
-                    "captura": archivo.name, **await pg.evaluate(MEDIR)})
+                    "captura": archivo.name, **medidas})
+
+
+async def captura_completa(pg, archivo):
+    """
+    Captura de TODO el contenido, no solo de lo que cabe en la ventana.
+
+    full_page=True no basta: Streamlit no deja crecer la página, desplaza
+    dentro de su propio contenedor, y la captura salía cortada a la altura
+    de la ventana (lo de más abajo nunca llegaba a revisarse). Se agranda
+    la ventana hasta la altura del contenido, se captura y se devuelve a
+    su tamaño.
+    """
+    vp = pg.viewport_size
+    alto = await pg.evaluate("""() => {
+        const m = document.querySelector('[data-testid="stMain"]');
+        // Arriba del todo: si quedó desplazado, la captura empieza a media
+        // pantalla y corta el título.
+        if (m) m.scrollTop = 0;
+        window.scrollTo(0, 0);
+        return m ? m.scrollHeight : document.documentElement.scrollHeight;
+    }""")
+    alto = min(max(alto, vp["height"]), 12000)
+    if alto > vp["height"]:
+        await pg.set_viewport_size({"width": vp["width"], "height": alto})
+        await quieta(pg, quietud=500, limite=6000)
+    await pg.screenshot(path=str(archivo), full_page=True)
+    if alto > vp["height"]:
+        await pg.set_viewport_size(vp)
+        await quieta(pg, quietud=400, limite=4000)
+
+
+def modulos_a_recorrer():
+    """Todos, o los que diga RECORRIDO_MODULOS (separados por coma): para
+    mirar una sola pantalla después de un cambio sin recorrerlas todas."""
+    import os
+    pedidos = [m.strip() for m in os.environ.get("RECORRIDO_MODULOS", "").split(",") if m.strip()]
+    return [m for m in MODULOS if not pedidos or any(x.lower() in m.lower() for x in pedidos)]
 
 
 async def recorrer(p, url, salida, nombre, contexto, movil):
@@ -117,7 +181,7 @@ async def recorrer(p, url, salida, nombre, contexto, movil):
     pg.on("pageerror", lambda e: errores.append(str(e)[:200]))
     await entrar(pg, url)
     informe = []
-    for m in MODULOS:
+    for m in modulos_a_recorrer():
         if movil:
             abrir = pg.locator('[data-testid="stExpandSidebarButton"]')
             if await abrir.count():
@@ -166,6 +230,8 @@ async def main(url, salida):
                 raro.append(f"scroll {r['scroll_horizontal']}px")
             if r["botones_chicos"]:
                 raro.append(f"{len(r['botones_chicos'])} botones chicos")
+            if r["huecos"]:
+                raro.append(f"{len(r['huecos'])} huecos grandes")
             if r["contraste_bajo"]:
                 raro.append(f"{len(r['contraste_bajo'])} textos con poco contraste")
             print(f"  {r['modulo']} › {r['pestana']}: {', '.join(raro) or 'ok'}")

@@ -108,7 +108,7 @@ async def main(url):
         await accion(pg, "cobrar", CON_SALDO)
         ok("Cobrar abre debajo «Recaudar Saldo», y solo esa", await panel_visible(pg) == ["cobrar"], str(await panel_visible(pg)))
         ok("con la factura y su saldo",
-           await pg.get_by_label("Ingrese el N° de Factura o Cédula a buscar:", exact=True).input_value() == CON_SALDO
+           await pg.get_by_label("Escribe el N° de Factura o Cédula a buscar:", exact=True).input_value() == CON_SALDO
            and "$300.000" in await pg.inner_text("body"))
 
         await buscar(pg, CON_SALDO)
@@ -126,7 +126,7 @@ async def main(url):
         await accion(pg, "anular", CON_SALDO)
         ok("Anular abre debajo «Anular», y solo esa", await panel_visible(pg) == ["anular"], str(await panel_visible(pg)))
         ok("con el número puesto",
-           await pg.get_by_label("Ingrese el N° de Factura a Anular:", exact=True).input_value() == CON_SALDO)
+           await pg.get_by_label("Escribe el N° de Factura a Anular:", exact=True).input_value() == CON_SALDO)
 
         print("\n== tres pestañas, y los atajos ==")
         t_fac = [(await x.inner_text()).strip() for x in await pg.get_by_role("tab").all()]

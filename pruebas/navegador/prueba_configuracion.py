@@ -48,7 +48,7 @@ async def main(url):
         await pg.get_by_role("tab", name=re.compile("Laboratorios")).click()
         await quieta(pg)
         ok("la lista de laboratorios sale",
-           "Configuración de Laboratorios Externos" in await pg.inner_text("body"))
+           "🧪 Laboratorios externos" in await pg.inner_text("body"))
         await pg.get_by_role("tab", name=re.compile("Plantillas")).click()
         await quieta(pg)
         plantilla = await pg.get_by_role("textbox", name="Plantilla Control Anual").input_value()
@@ -63,7 +63,7 @@ async def main(url):
         await abrir(pg, "Control de Trabajos")
         ok("Control de Trabajos sin «Gestionar Laboratorios»",
            not any("Gestionar" in x for x in await pestanas(pg)), str(await pestanas(pg)))
-        ok("pero con sus trabajos", "Configuración de Laboratorios Externos" not in await pg.inner_text("body"))
+        ok("pero con sus trabajos", "🧪 Laboratorios externos" not in await pg.inner_text("body"))
         # Sin pestañas, la pantalla no puede quedar metida en un recuadro:
         # el CSS de la app le pone borde a todo st.container().
         con_borde = await pg.evaluate("""() => {

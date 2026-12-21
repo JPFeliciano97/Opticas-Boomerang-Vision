@@ -352,3 +352,30 @@ def hace_cuanto(dias):
     if not meses:
         return "hace " + plural(anios, "año", "años")
     return f"hace {plural(anios, 'año', 'años')} y {plural(meses, 'mes', 'meses')}"
+
+
+_MESES_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+             "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+
+
+def fecha_corta(valor, vacio="—"):
+    """Una fecha guardada como 'aaaa-mm-dd...' en dd/mm/aaaa, como se lee
+    en Colombia y como la piden los date_input de la aplicación. Lo que no
+    sea una fecha se devuelve tal cual; un valor vacío, como `vacio`."""
+    t = str(valor or "")[:10]
+    if not t or t in ("None", "nan"):
+        return vacio
+    try:
+        return datetime.strptime(t, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except ValueError:
+        return t
+
+
+def nombre_mes(aaaa_mm):
+    """'2026-03' → 'Marzo 2026'. Un desplegable de meses con «2026-03» se
+    lee peor que con el nombre del mes."""
+    try:
+        a, m = str(aaaa_mm).split("-")[:2]
+        return f"{_MESES_ES[int(m) - 1].capitalize()} {int(a)}"
+    except (ValueError, IndexError):
+        return str(aaaa_mm)

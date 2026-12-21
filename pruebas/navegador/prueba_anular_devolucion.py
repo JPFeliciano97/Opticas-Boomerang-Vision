@@ -85,7 +85,7 @@ async def movimientos(pg):
 
 
 async def buscar_para_anular(pg, numero):
-    caja = pg.get_by_label("Ingrese el N° de Factura a Anular:")
+    caja = pg.get_by_label("Escribe el N° de Factura a Anular:")
     await caja.fill(numero)
     await caja.press("Enter")
     await quieta(pg)
