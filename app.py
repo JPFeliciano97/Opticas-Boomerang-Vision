@@ -16,13 +16,14 @@ import pandas as pd
 import altair as alt
 from dotenv import load_dotenv
 from fpdf import FPDF
-from datetime import datetime, timezone, timedelta, time
+from datetime import date, datetime, timezone, timedelta, time
 import bcrypt
 import hmac
 import time as time_mod
 import hashlib
 import logging
 import contextlib
+import collections
 import functools
 from types import SimpleNamespace
 import sys
@@ -102,6 +103,16 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
 from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
+from nucleo.calidad import (CUMPLE, NO_CUMPLE, PUNTOS_VERIFICADOS, en_el_periodo,
+                            indicadores as indicadores_calidad, problema_control,
+                            ultimo_por_factura)
+from nucleo.direccion import (CAMPOS_AUDITADOS, CAMPOS_FASE_33, ESTADOS_CIVILES,
+                              GRUPOS_DE_EDAD, SEXOS, TIPOS_DOCUMENTO,
+                              TODOS_LOS_DIAGNOSTICOS, completitud, dia,
+                              diagnosticos_de_historia, diagnosticos_desde_rx,
+                              dias_en_laboratorio, entregado_a_tiempo, es_consulta,
+                              grupo_de_edad, leer_diagnostico, pasos_del_trabajo,
+                              tipo_de_consulta, tipo_documento_probable)
 from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
                             datos_de_la_otra_ficha, grupos_de_fichas_repetidas,
                             lo_que_falta, problema_en_ficha, proponer_documento)
@@ -1183,6 +1194,28 @@ def usuarios_de_la_app(con_inactivos=False):
     """{usuario: datos de sesión}. Sin los inactivos, salvo que se pidan."""
     todos = {f["usuario"]: como_sesion(f) for f in (_filas_usuarios() or [])}
     return todos if con_inactivos else {u: d for u, d in todos.items() if d["activo"]}
+
+
+# Quién firma la receta cuando la historia no dice quién atendió, o
+# cuando quien atendió no tiene anotados su nombre completo y su tarjeta
+# profesional (Configuración › Usuarios). Es lo que la receta decía
+# siempre.
+PROFESIONAL_POR_DEFECTO = {"nombre": "MATEO FELIPE FELICIANO", "documento": "1022396649",
+                           "firma": "Mateo F. Feliciano L.", "titulo": "Optómetra U.L.S.",
+                           "tarjeta": "1022396649"}
+
+
+def profesional_de_la_receta(historia):
+    """Nombre, documento, firma y tarjeta profesional de quien atendió."""
+    usuario = str((historia or {}).get("profesional_usuario") or "").strip()
+    fila = next((f for f in (_filas_usuarios() or []) if usuario and f.get("usuario") == usuario),
+                None) or {}
+    nombre = " ".join(str(fila.get("nombre_profesional") or "").split())
+    tarjeta = str(fila.get("tarjeta_profesional") or "").strip()
+    if not nombre or not tarjeta or tarjeta == PROFESIONAL_POR_DEFECTO["tarjeta"]:
+        return dict(PROFESIONAL_POR_DEFECTO)
+    return {"nombre": nombre.upper(), "documento": usuario if usuario.isdigit() else "",
+            "firma": nombre.title(), "titulo": "Optómetra", "tarjeta": tarjeta}
 
 
 def get_image_base64(path):
@@ -2636,7 +2669,10 @@ def _catalogo_laboratorios():
                         # Si la columna todavía no existe (base sin la
                         # migración), todos cuentan como activos.
                         "activo": f.get("activo", True) is not False,
-                        "id": f.get("id")})
+                        "id": f.get("id"),
+                        # Fase 34: uno por laboratorio, para el formato de
+                        # control de calidad.
+                        "registro_sanitario": str(f.get("registro_sanitario") or "").strip()})
     return sorted(out, key=lambda x: x["nombre"])
 
 
@@ -2646,6 +2682,23 @@ def opciones_laboratorios(incluir_ocultos=False):
     estorban en el desplegable."""
     return [l["nombre"] for l in _catalogo_laboratorios()
             if incluir_ocultos or l["activo"]]
+
+
+def registro_sanitario_de(laboratorio):
+    """El registro sanitario anotado para ese laboratorio, o ''."""
+    lab = str(laboratorio or "").strip().upper()
+    return next((l["registro_sanitario"] for l in _catalogo_laboratorios() if l["nombre"] == lab), "")
+
+
+def datos_direccion_cientifica():
+    """Director científico, tarjeta profesional, código REPS y certificado
+    (Dirección Científica › Establecimiento). {} si no se han guardado."""
+    try:
+        filas = consulta("configuracion", (("eq", "clave", "direccion_cientifica"),),
+                         columnas="clave,valor")
+        return json.loads(filas[0]["valor"]) if filas and filas[0].get("valor") else {}
+    except Exception:
+        return {}
 
 
 def registrar_laboratorio(nombre):
@@ -4029,16 +4082,19 @@ def dibujar_prescripcion_clinica(pdf, paciente, historia, detalles_rx, logo_path
     pdf.set_font("helvetica", "I", 8); pdf.cell(45, 3, "Identificación", border="L,R", align="C"); pdf.cell(40, 3, "Tipo", border="L,R", align="C", ln=1)
 
     pdf.set_x(10); pdf.cell(110, 4, "", border=0)
-    pdf.set_font("helvetica", "", 9); pdf.cell(10, 4, "CC", border="L,B", align="C")
+    _tipo_doc_rx = (paciente.get("tipo_documento") or tipo_documento_probable(
+        paciente.get("documento"), paciente.get("fecha_nacimiento"), now_co().date()))
+    _prof_rx = profesional_de_la_receta(historia)
+    pdf.set_font("helvetica", "", 9); pdf.cell(10, 4, _tipo_doc_rx, border="L,B", align="C")
     pdf.cell(35, 4, str(paciente['documento']), border="B,R", align="C"); pdf.cell(40, 4, "PARTICULAR", border="L,B,R", align="C", ln=1)
 
     pdf.set_x(10); pdf.set_font("helvetica", "I", 8)
     pdf.cell(110, 4, "Profesional:", border="L,T,R"); pdf.cell(85, 4, "Identificación", border="L,T,R", align="C", ln=1)
 
     pdf.set_x(10); pdf.set_font("helvetica", "", 10)
-    pdf.cell(110, 6, "MATEO FELIPE FELICIANO", border="L,B,R")
-    pdf.set_font("helvetica", "", 9); pdf.cell(15, 6, "CC", border="L,B", align="C")
-    pdf.cell(70, 6, "1022396649", border="B,R", align="C", ln=1)
+    celda_ajustada(pdf, 110, 6, _prof_rx["nombre"], border="L,B,R")
+    pdf.set_font("helvetica", "", 9); pdf.cell(15, 6, "CC" if _prof_rx["documento"] else "", border="L,B", align="C")
+    pdf.cell(70, 6, _prof_rx["documento"], border="B,R", align="C", ln=1)
 
     pdf.set_x(10); pdf.set_font("helvetica", "", 9)
     pdf.cell(20, 6, "", border="L,T"); pdf.cell(25, 6, "OJO", border=1, align="C")
@@ -4109,12 +4165,286 @@ def dibujar_prescripcion_clinica(pdf, paciente, historia, detalles_rx, logo_path
     
     y_firma = pdf.get_y(); pdf.set_xy(120, max(y_firma, y6+35))
     pdf.set_font("helvetica", "", 8); pdf.set_text_color(100, 100, 100)
-    pdf.cell(75, 4, "Mateo F. Feliciano L.", align="C", ln=1); pdf.set_x(120)
-    pdf.cell(75, 4, "Optómetra U.L.S.", align="C", ln=1); pdf.set_x(120)
-    pdf.cell(75, 4, "T.P. 1022396649", align="C", ln=1); pdf.set_text_color(0, 0, 0)
+    celda_ajustada(pdf, 75, 4, _prof_rx["firma"], align="C", ln=1); pdf.set_x(120)
+    pdf.cell(75, 4, _prof_rx["titulo"], align="C", ln=1); pdf.set_x(120)
+    pdf.cell(75, 4, f"T.P. {_prof_rx['tarjeta']}", align="C", ln=1); pdf.set_text_color(0, 0, 0)
     
     pdf.set_x(10); pdf.cell(195, 1, "", border="T", ln=1)
     pdf.set_font("helvetica", "B", 8); pdf.cell(195, 6, "Nota: NO SE DA GARANTIA POR TRABAJOS EN OTRA OPTICA", ln=1)
+
+def legible_pdf(valor):
+    """Lo escrito a mano, sin lo que la letra de los PDF (helvetica) no
+    tiene: una raya «—», un emoji. Sin esto, el PDF entero no sale."""
+    texto = str(valor or "").replace("—", "-").replace("–", "-")
+    return texto.encode("latin-1", "replace").decode("latin-1")
+
+
+def dibujar_control_calidad(pdf, venta, control, paciente, establecimiento, recibido=None,
+                            logo_path="logo.png"):
+    """
+    El formato de control de calidad de un trabajo, en una hoja. Todo sale
+    de lo guardado: la fórmula y el lente de la factura, el laboratorio y
+    su orden, el registro sanitario y el lote del control, y quién revisó.
+    """
+    legible = legible_pdf
+
+    def fila(etiquetas_valores, alto=6):
+        pdf.set_x(10)
+        for etiqueta, valor, ancho_e, ancho_v in etiquetas_valores:
+            pdf.set_font("helvetica", "B", 8); pdf.set_fill_color(242, 242, 242)
+            pdf.cell(ancho_e, alto, etiqueta, border=1, fill=True)
+            pdf.set_font("helvetica", "", 9)
+            celda_ajustada(pdf, ancho_v, alto, legible(valor), border=1)
+        pdf.ln(alto)
+
+    def titulo(texto):
+        pdf.ln(3); pdf.set_x(10); pdf.set_font("helvetica", "B", 9.5)
+        pdf.set_fill_color(225, 225, 225)
+        pdf.cell(195, 6, texto, border=1, fill=True, ln=1)
+
+    if os.path.exists(logo_path): pdf.image(logo_path, x=10, y=10, w=42)
+    pdf.set_xy(56, 10); pdf.set_font("helvetica", "", 8.5)
+    pdf.cell(65, 4.5, "Boomerang Vision MF · NIT. 1022396649-1", ln=1)
+    pdf.set_x(56); pdf.cell(65, 4.5, "C.C. UNISUR Local 1114 Soacha", ln=1)
+    pdf.set_x(56); pdf.cell(65, 4.5, "Teléfono 6019045922", ln=1)
+    if establecimiento.get("codigo_reps"):
+        pdf.set_x(56); pdf.cell(65, 4.5, f"Código de habilitación {establecimiento['codigo_reps']}", ln=1)
+    pdf.set_xy(122, 11); pdf.set_font("helvetica", "B", 12)
+    pdf.multi_cell(83, 5.5, "FORMATO DE CONTROL DE CALIDAD", align="C")
+    pdf.set_x(122); pdf.set_font("helvetica", "", 8)
+    pdf.multi_cell(83, 4, "Dispositivo médico sobre medida para la salud visual", align="C")
+    pdf.set_y(34)
+
+    _fecha_cc = fecha_iso_co(str(control.get("fecha") or ""))
+    titulo("1. TRABAJO")
+    fila((("Factura N°", formatear_numero_factura_display(venta.get("numero_factura")), 32, 65.5),
+          ("Fecha de venta", (dia(venta.get("fecha_venta")) or "") and dia(venta.get("fecha_venta")).strftime("%d/%m/%Y"), 32, 65.5)))
+    fila((("Laboratorio", control.get("laboratorio") or venta.get("laboratorio"), 32, 65.5),
+          ("Orden del lab.", venta.get("numero_orden_lab"), 32, 65.5)))
+    fila((("Registro sanitario", control.get("registro_sanitario") or "SIN ANOTAR", 32, 65.5),
+          ("Lote", control.get("lote"), 32, 65.5)))
+    fila((("Recibido", recibido.strftime("%d/%m/%Y %H:%M") if recibido else "", 32, 65.5),
+          ("Entrega acordada", formatear_entrega(venta.get("fecha_entrega")), 32, 65.5)))
+
+    titulo("2. PACIENTE")
+    _tipo_cc = (paciente.get("tipo_documento") or tipo_documento_probable(
+        paciente.get("documento"), paciente.get("fecha_nacimiento"), now_co().date()))
+    fila((("Nombre", str(paciente.get("nombre_completo") or venta.get("titular_nombre") or "").upper(), 32, 98),
+          ("Documento", f"{_tipo_cc} {paciente.get('documento') or venta.get('paciente_documento') or ''}", 25, 40)))
+
+    titulo("3. LO QUE SE PIDIÓ")
+    pdf.set_x(10); pdf.set_font("helvetica", "B", 8); pdf.set_fill_color(242, 242, 242)
+    for encab, ancho in (("OJO", 20), ("ESFERA", 30), ("CILINDRO", 30), ("EJE", 25),
+                         ("ADICIÓN", 30), ("DNP", 30), ("ALTURA", 30)):
+        pdf.cell(ancho, 6, encab, border=1, align="C", fill=True)
+    pdf.ln(6)
+    _dnp_od, _dnp_oi = dnp_de(venta.get("dp"))
+    _add_cc = format_add(venta.get("adicion"))
+    for ojo, rx, dnp in (("OD", venta.get("rx_final_od"), _dnp_od), ("OI", venta.get("rx_final_oi"), _dnp_oi)):
+        pdf.set_x(10); pdf.set_font("helvetica", "B", 9); pdf.cell(20, 6, ojo, border=1, align="C")
+        pdf.set_font("helvetica", "", 9)
+        _n = _rx_a_numeros(rx)
+        if _n:
+            esf, cil, eje = _n
+            pdf.cell(30, 6, "NEUTRO" if esf == 0 else f"{esf:+.2f}", border=1, align="C")
+            pdf.cell(30, 6, f"{cil:.2f}" if cil else "", border=1, align="C")
+            pdf.cell(25, 6, f"{int(eje)}°" if cil else "", border=1, align="C")
+        else:
+            celda_ajustada(pdf, 85, 6, legible(format_rx_ui(rx or "")), border=1, align="C")
+        pdf.cell(30, 6, _add_cc, border=1, align="C")
+        pdf.cell(30, 6, str(dnp or ""), border=1, align="C")
+        pdf.cell(30, 6, str(venta.get("altura_focal") or ""), border=1, align="C", ln=1)
+    pdf.set_x(10); pdf.set_font("helvetica", "B", 8); pdf.set_fill_color(242, 242, 242)
+    pdf.cell(32, 6, "Lente y montura", border="L,T,B", fill=True)
+    pdf.set_font("helvetica", "", 9)
+    celda_ajustada(pdf, 163, 6, legible(venta.get("descripcion")).upper(), border=1, ln=1, lineas=2)
+
+    titulo("4. VERIFICACIÓN AL RECIBIR")
+    _cumple = control.get("resultado") == CUMPLE
+    for punto in PUNTOS_VERIFICADOS:
+        pdf.set_x(10); pdf.set_font("helvetica", "", 9)
+        pdf.cell(155, 6, punto, border=1)
+        pdf.set_font("helvetica", "B", 9)
+        # Con guion simple: la letra del PDF (helvetica) no tiene la raya «—».
+        pdf.cell(40, 6, "CUMPLE" if _cumple else "-", border=1, align="C", ln=1)
+    pdf.set_x(10); pdf.set_font("helvetica", "B", 10)
+    if not _cumple:
+        pdf.set_text_color(180, 0, 0)
+    pdf.cell(155, 7, "RESULTADO", border=1)
+    pdf.cell(40, 7, str(control.get("resultado") or ""), border=1, align="C", ln=1)
+    pdf.set_text_color(0, 0, 0)
+    if control.get("motivo"):
+        pdf.set_x(10); pdf.set_font("helvetica", "B", 8); pdf.cell(195, 5, "Qué no cumple:", border="L,R", ln=1)
+        pdf.set_x(10); pdf.set_font("helvetica", "", 9)
+        pdf.multi_cell(195, 5, legible(control["motivo"]).upper(), border="L,R,B")
+
+    pdf.ln(3)
+    fila((("Revisó", control.get("verificado_por"), 32, 65.5),
+          ("Fecha y hora", _fecha_cc.strftime("%d/%m/%Y %H:%M") if _fecha_cc else "", 32, 65.5)))
+    _y_firma = pdf.get_y() + 16
+    pdf.line(15, _y_firma, 95, _y_firma); pdf.line(115, _y_firma, 195, _y_firma)
+    pdf.set_xy(15, _y_firma + 1); pdf.set_font("helvetica", "", 8)
+    pdf.cell(80, 4, "Firma de quien revisó", align="C")
+    pdf.set_xy(115, _y_firma + 1)
+    _dir_cc = establecimiento.get("director") or "MATEO FELIPE FELICIANO LEÓN"
+    _tp_cc = establecimiento.get("tarjeta_profesional") or "1022396649"
+    celda_ajustada(pdf, 80, 4, f"Director científico: {_dir_cc}", align="C", ln=1)
+    pdf.set_x(115); pdf.cell(80, 4, f"T.P. {_tp_cc}", align="C", ln=1)
+
+
+def pdf_control_calidad(pares):
+    """
+    Los formatos de control de calidad de [(venta, control), ...], uno por
+    hoja, en un solo PDF. Busca solo al paciente y la fecha en que el
+    trabajo volvió del laboratorio.
+    """
+    est = datos_direccion_cientifica()
+    docs = tuple(sorted({str(v.get("paciente_documento") or "") for v, _ in pares if v.get("paciente_documento")}))
+    pacientes = {}
+    for i in range(0, len(docs), 100):
+        for p in consulta("pacientes", (("in", "documento", docs[i:i + 100]),)):
+            pacientes[str(p.get("documento"))] = p
+    facs = tuple(sorted({str(v.get("numero_factura")) for v, _ in pares}))
+    cambios = {}
+    if tabla_existe("historial_cambios"):
+        for i in range(0, len(facs), 100):
+            for c in consulta("historial_cambios",
+                              (("eq", "tabla", "ventas_facturacion"), ("eq", "campo", "estado_lab"),
+                               ("in", "registro", facs[i:i + 100])),
+                              columnas="registro,despues,cuando"):
+                cambios.setdefault(str(c.get("registro")), []).append(c)
+    pdf = FPDF(orientation="P", unit="mm", format="Letter")
+    pdf.set_compression(True)
+    for venta, control in pares:
+        pdf.add_page()
+        recibido = pasos_del_trabajo(cambios.get(str(venta.get("numero_factura")))).get("Recibido en Óptica")
+        dibujar_control_calidad(pdf, venta, control,
+                                pacientes.get(str(venta.get("paciente_documento") or ""), {}),
+                                est, recibido.astimezone(TZ_CO) if recibido else None)
+    return bytes(pdf.output())
+
+
+# El listado: una fila por control, los que quepan en una hoja apaisada.
+LISTADO_CC_POR_HOJA = 14
+_COLUMNAS_LISTADO_CC = (("FECHA", 17), ("FACTURA", 15), ("PACIENTE", 46), ("FÓRMULA OD", 26),
+                        ("FÓRMULA OI", 26), ("ADD", 11), ("LABORATORIO", 24),
+                        ("REG. SANITARIO", 31), ("LOTE", 20), ("RESULTADO", 23), ("REVISÓ", 20))
+
+
+def filas_listado_calidad(controles, ventas_conocidas=None):
+    """
+    Una fila por control, en orden de fecha, con lo que va en el listado:
+    el paciente y la fórmula salen de la factura y de la ficha.
+    """
+    ventas = dict(ventas_conocidas or {})
+    faltan = tuple(sorted({str(c.get("numero_factura")) for c in controles} - set(ventas)))
+    for i in range(0, len(faltan), 100):
+        for v in consulta("ventas_facturacion", (("in", "numero_factura", faltan[i:i + 100]),)):
+            ventas[str(v["numero_factura"])] = v
+    docs = tuple(sorted({str(v.get("paciente_documento") or "") for v in ventas.values()} - {""}))
+    pacientes = {}
+    for i in range(0, len(docs), 100):
+        for p in consulta("pacientes", (("in", "documento", docs[i:i + 100]),)):
+            pacientes[str(p.get("documento"))] = p
+    filas = []
+    for c in sorted(controles, key=lambda c: (str(c.get("fecha") or ""), c.get("id") or 0)):
+        v = ventas.get(str(c.get("numero_factura"))) or {}
+        p = pacientes.get(str(v.get("paciente_documento") or "")) or {}
+        doc = str(p.get("documento") or v.get("paciente_documento") or "")
+        tipo = p.get("tipo_documento") or tipo_documento_probable(doc, p.get("fecha_nacimiento"), now_co().date())
+        fecha = fecha_iso_co(str(c.get("fecha") or ""))
+        filas.append((
+            fecha.strftime("%d/%m/%Y %H:%M") if fecha else "",
+            formatear_numero_factura_display(c.get("numero_factura")),
+            str(p.get("nombre_completo") or v.get("titular_nombre") or "").upper(),
+            f"{tipo} {doc}".strip() if doc else "",
+            format_rx_ui(v.get("rx_final_od") or ""), format_rx_ui(v.get("rx_final_oi") or ""),
+            format_add(v.get("adicion")),
+            str(c.get("laboratorio") or v.get("laboratorio") or ""),
+            str(c.get("registro_sanitario") or ""), str(c.get("lote") or ""),
+            str(c.get("resultado") or ""), str(c.get("motivo") or ""),
+            str(c.get("verificado_por") or ""),
+        ))
+    return filas
+
+
+@st.cache_data(ttl=300, show_spinner=False, max_entries=20)
+def pdf_listado_calidad(filas, periodo, establecimiento_json="{}", logo_path="logo.png"):
+    """
+    El listado de control de calidad: los trabajos revisados en una tabla,
+    unos 14 por hoja apaisada, para imprimirlo o archivarlo. Va con su
+    caché: se dibuja de nuevo solo si cambia algo.
+    """
+    est = json.loads(establecimiento_json or "{}")
+    pdf = FPDF(orientation="L", unit="mm", format="Letter")
+    pdf.set_compression(True)
+    pdf.set_auto_page_break(False)
+    hojas = max(1, -(-len(filas) // LISTADO_CC_POR_HOJA))
+    alto = 10
+
+    def cabecera(n):
+        pdf.add_page()
+        if os.path.exists(logo_path): pdf.image(logo_path, x=10, y=8, w=40)
+        pdf.set_xy(54, 8); pdf.set_font("helvetica", "", 8)
+        pdf.cell(70, 4, "Boomerang Vision MF · NIT. 1022396649-1", ln=1)
+        pdf.set_x(54); pdf.cell(70, 4, "C.C. UNISUR Local 1114 Soacha", ln=1)
+        if est.get("codigo_reps"):
+            pdf.set_x(54); pdf.cell(70, 4, f"Código de habilitación {est['codigo_reps']}", ln=1)
+        pdf.set_xy(130, 9); pdf.set_font("helvetica", "B", 13)
+        pdf.cell(110, 6, "LISTADO DE CONTROL DE CALIDAD", align="C", ln=1)
+        pdf.set_x(130); pdf.set_font("helvetica", "", 8.5)
+        pdf.cell(110, 4.5, f"Dispositivos médicos sobre medida para la salud visual · {legible_pdf(periodo)}",
+                 align="C", ln=1)
+        pdf.set_xy(240, 9); pdf.set_font("helvetica", "", 8)
+        pdf.cell(29, 5, f"Hoja {n} de {hojas}", align="R")
+        pdf.set_xy(10, 27); pdf.set_font("helvetica", "B", 7.5); pdf.set_fill_color(225, 225, 225)
+        for nombre, ancho in _COLUMNAS_LISTADO_CC:
+            pdf.cell(ancho, 7, nombre, border=1, align="C", fill=True)
+        pdf.ln(7)
+
+    def celda_doble(x, y, ancho, arriba, abajo="", negrita=False, color=None):
+        pdf.rect(x, y, ancho, alto)
+        if color:
+            pdf.set_text_color(*color)
+        pdf.set_xy(x, y + (0.6 if abajo else 2.5))
+        pdf.set_font("helvetica", "B" if negrita else "", 8)
+        celda_ajustada(pdf, ancho, 4.5, legible_pdf(arriba), min_tam=5)
+        if abajo:
+            pdf.set_xy(x, y + 5)
+            pdf.set_font("helvetica", "", 6.5)
+            celda_ajustada(pdf, ancho, 4.2, legible_pdf(abajo), min_tam=4.5)
+        pdf.set_text_color(0, 0, 0)
+
+    for i in range(hojas):
+        cabecera(i + 1)
+        y = 34
+        for f in filas[i * LISTADO_CC_POR_HOJA:(i + 1) * LISTADO_CC_POR_HOJA]:
+            (fecha, factura, nombre, documento, od, oi, add, lab, rs, lote,
+             resultado, motivo, reviso) = f
+            dia_txt, _, hora_txt = fecha.partition(" ")
+            valores = ((dia_txt, hora_txt), (factura, ""), (nombre, documento), (od, ""), (oi, ""),
+                       (add, ""), (lab, ""), (rs or "SIN ANOTAR", ""), (lote, ""),
+                       (resultado, motivo), (reviso, ""))
+            x = 10
+            for (arriba, abajo), (nombre_col, ancho) in zip(valores, _COLUMNAS_LISTADO_CC):
+                es_res = nombre_col == "RESULTADO"
+                celda_doble(x, y, ancho, arriba, abajo, negrita=es_res,
+                            color=(180, 0, 0) if es_res and resultado != CUMPLE else None)
+                x += ancho
+            y += alto
+        if i == hojas - 1:
+            cumplen = sum(1 for f in filas if f[10] == CUMPLE)
+            pdf.set_xy(10, y + 2); pdf.set_font("helvetica", "", 8.5)
+            pdf.cell(150, 5, f"Total: {len(filas)} control(es) · {cumplen} cumplen · "
+                             f"{len(filas) - cumplen} devuelto(s) al laboratorio")
+        # La firma del director científico al pie de cada hoja.
+        pdf.line(190, 200, 269, 200)
+        pdf.set_xy(190, 201); pdf.set_font("helvetica", "", 7.5)
+        celda_ajustada(pdf, 79, 4, legible_pdf(
+            f"Director científico: {est.get('director') or 'MATEO FELIPE FELICIANO LEÓN'}"), align="C", ln=1)
+        pdf.set_x(190); pdf.cell(79, 4, f"T.P. {est.get('tarjeta_profesional') or '1022396649'}", align="C")
+    return bytes(pdf.output())
+
 
 def get_sidebar_logo_html():
     # Solo usamos logo.png
@@ -4204,6 +4534,12 @@ if "trigger_clear_doc" in st.session_state and st.session_state.trigger_clear_do
     for k in ["doc_input", "nom_input", "cel_input", "dir_input", "ocu_input", "edad_input", "mot_input", "ctrl_input", "dp_od_input", "dp_oi_input", "obs_input"]: st.session_state[k] = ""
     for k in ["esf_od", "cil_od", "eje_od", "esf_oi", "cil_oi", "eje_oi", "add_input"]: st.session_state[k] = 0.0 if "eje" not in k else 0
     st.session_state.fecha_nac_input = None
+    # Lo de la fase 33: identificación, agudeza visual y diagnóstico.
+    for k in ["tipo_doc_input", "sexo_input", "est_civil_input"]: st.session_state[k] = None
+    for k in ["av_sc_od_input", "av_sc_oi_input", "av_cc_od_input", "av_cc_oi_input",
+              "av_vp_od_input", "av_vp_oi_input"]: st.session_state[k] = ""
+    st.session_state.dx_sel = []
+    st.session_state.dx_tocado = False
     # Por seguridad: el habeas data NUNCA debe quedar "encendido" para el
     # siguiente paciente sin su confirmación verbal real.
     st.session_state.habeas_check = False
@@ -4389,7 +4725,12 @@ if user_rol in ["admin", "asesor_limitado"]:
     operaciones_mods.append("📦 Inventario")
 # ⚙️ Configuración junta lo que se toca poco y estaba repartido en
 # tres módulos: laboratorios, plantillas de WhatsApp y el respaldo.
-admin_mods = ["📈 Analítica y Estadísticas", "📅 CRM y Fidelización", "⚙️ Configuración"] if user_rol == "admin" else []
+admin_mods = ["📈 Analítica y Estadísticas", "📅 CRM y Fidelización", "⚕️ Dirección Científica",
+              "⚙️ Configuración"] if user_rol == "admin" else []
+# La dirección científica la ven también los doctores: es lo clínico de
+# la óptica (historias, diagnósticos, trazabilidad de los lentes).
+if user_rol == "doctor_limitado":
+    admin_mods = ["⚕️ Dirección Científica"]
 
 all_mods = clinica_mods + comercial_mods + operaciones_mods + admin_mods
 if "current_module" not in st.session_state or st.session_state.current_module not in all_mods:
@@ -4942,6 +5283,10 @@ if modulo == "👨‍⚕️ Consultorio":
     # historia se vuelve a Admisión para el próximo paciente. Todas las
     # pestañas se siguen dibujando siempre: lo escrito en cada paso no
     # se pierde al pasar al otro.
+    # Lo de la fase 33 (identificación, agudeza visual, diagnóstico y
+    # quién atendió) se pide solo cuando la base ya tiene las columnas.
+    _hay_f33_pac = columna_existe("pacientes", "sexo")
+    _hay_f33_hc = columna_existe("historias_clinicas", "diagnostico")
     TAB_ADM, TAB_REF = "📋 1. Admisión Paciente", "👁️ 2. Refracción (Rx)"
     TAB_CIERRE = "📝 3. Diagnóstico y Cierre"
     if st.session_state.pop("consultorio_a_admision", False):
@@ -4975,6 +5320,12 @@ if modulo == "👨‍⚕️ Consultorio":
                             datetime.strptime(_fn_p, "%Y-%m-%d").date() if _fn_p else None)
                     except ValueError:
                         st.session_state.fecha_nac_input = None
+                    # Solo un valor de la lista: otro haría reventar el desplegable.
+                    st.session_state.tipo_doc_input = (
+                        p.get("tipo_documento") if p.get("tipo_documento") in TIPOS_DOCUMENTO else None)
+                    st.session_state.sexo_input = p.get("sexo") if p.get("sexo") in SEXOS else None
+                    st.session_state.est_civil_input = (
+                        p.get("estado_civil") if p.get("estado_civil") in ESTADOS_CIVILES else None)
                     st.toast("Paciente cargado.", icon="✅", duration=3)
                     st.session_state.doc_autofill_preview = None
                     # Y la graduación de la vez pasada, que es por donde
@@ -5069,7 +5420,23 @@ if modulo == "👨‍⚕️ Consultorio":
             else:
                 edad = col1.text_input("Edad", key="edad_input")
                 col1.caption("Pon la fecha de nacimiento y la edad se calcula sola.")
-            
+
+            # Lo que piden la historia clínica (Res. 1995 de 1999) y los
+            # RIPS. El tipo de documento, si no se elige, se deduce: cédula,
+            # tarjeta de identidad o registro civil según la edad.
+            tipo_documento = sexo = estado_civil = None
+            if _hay_f33_pac:
+                col1, col2, col3 = st.columns(3)
+                _tipo_prob = tipo_documento_probable(documento, fecha_nacimiento, now_co().date())
+                tipo_documento = col1.selectbox(
+                    "Tipo de documento", list(TIPOS_DOCUMENTO), index=None, key="tipo_doc_input",
+                    format_func=lambda c: f"{c} · {TIPOS_DOCUMENTO[c]}",
+                    placeholder=f"{_tipo_prob} · {TIPOS_DOCUMENTO[_tipo_prob]} (deducido)")
+                sexo = col2.selectbox("Sexo", list(SEXOS), index=None, format_func=SEXOS.get,
+                                      key="sexo_input", placeholder="Elegir")
+                estado_civil = col3.selectbox("Estado civil", ESTADOS_CIVILES, index=None,
+                                              key="est_civil_input", placeholder="Elegir")
+
         col_mot, col_ctrl = st.columns([2, 1])
         motivo = col_mot.text_input("Motivo de Consulta", key="mot_input")
         ultimo_control = col_ctrl.text_input("Último Control", key="ctrl_input")
@@ -5127,10 +5494,56 @@ if modulo == "👨‍⚕️ Consultorio":
                 if _prob_dp:
                     st.caption(f"⚠️ D.P. {_ojo_dp}: {_prob_dp}")
 
+        # La agudeza visual es el examen que la historia debe registrar:
+        # sin ella, la fórmula queda sin el dato que la justifica. Va
+        # vacía, no con 20/20: un valor puesto de antemano parecería medido.
+        av_sc_od = av_sc_oi = av_cc_od = av_cc_oi = av_vp_od = av_vp_oi = ""
+        if _hay_f33_hc:
+            with st.container(border=True, key="agudeza_visual"):
+                st.markdown("**Agudeza visual**")
+                a1, a2, a3 = st.columns(3)
+                av_sc_od = a1.text_input("AV sin corrección OD", key="av_sc_od_input",
+                                         placeholder="De lejos, p. ej. 20/80").strip().upper()
+                av_cc_od = a2.text_input("AV con corrección OD", key="av_cc_od_input",
+                                         placeholder="Con la fórmula, p. ej. 20/20").strip().upper()
+                av_vp_od = a3.text_input("AV de cerca OD", key="av_vp_od_input",
+                                         placeholder="P. ej. 0.50M").strip().upper()
+                a4, a5, a6 = st.columns(3)
+                av_sc_oi = a4.text_input("AV sin corrección OI", key="av_sc_oi_input",
+                                         placeholder="De lejos, p. ej. 20/80").strip().upper()
+                av_cc_oi = a5.text_input("AV con corrección OI", key="av_cc_oi_input",
+                                         placeholder="Con la fórmula, p. ej. 20/20").strip().upper()
+                av_vp_oi = a6.text_input("AV de cerca OI", key="av_vp_oi_input",
+                                         placeholder="P. ej. 0.50M").strip().upper()
+
         st.button("Siguiente: 📝 Diagnóstico y Cierre →", key="consultorio_ir_cierre",
                   use_container_width=True, on_click=_ir_al_paso, args=(TAB_CIERRE,))
 
     with tab_cierre:
+        # El diagnóstico se propone solo con la fórmula de la pestaña
+        # anterior y se sigue actualizando mientras no se toque; tocarlo
+        # (quitar o añadir uno) lo deja como lo dejó el optómetra.
+        dx_final = []
+        if _hay_f33_hc:
+            _dx_auto = diagnosticos_desde_rx(
+                build_rx_string(esfera_od, cilindro_od, eje_od),
+                build_rx_string(esfera_oi, cilindro_oi, eje_oi),
+                f"{adicion:+.2f}" if adicion > 0 else "")
+            if not st.session_state.get("dx_tocado") and st.session_state.get("dx_sel") != _dx_auto:
+                st.session_state.dx_sel = _dx_auto
+
+            def _marcar_dx_tocado():
+                st.session_state.dx_tocado = True
+
+            dx_final = st.multiselect(
+                "Diagnóstico (CIE-10)", list(TODOS_LOS_DIAGNOSTICOS), key="dx_sel",
+                format_func=lambda c: f"{c} · {TODOS_LOS_DIAGNOSTICOS[c]}",
+                on_change=_marcar_dx_tocado, placeholder="Elige el diagnóstico")
+            st.caption("Cambiado a mano." if st.session_state.get("dx_tocado") else
+                       "Propuesto según la fórmula: cámbialo si encontraste otra cosa. "
+                       "El primero es el principal.")
+            st.caption(f"🩺 Atiende: **{st.session_state.user_info['nombre']}** "
+                       f"(queda en la historia).")
         obs = st.text_area("Observaciones Clínicas", height=100, key="obs_input")
 
         # Lentes de contacto. Va plegado porque se usa en pocos pacientes,
@@ -5253,6 +5666,15 @@ if modulo == "👨‍⚕️ Consultorio":
                     "fecha_nacimiento": _fecha_nac_txt,
                     "habeas_data": True, "habeas_data_fecha": fecha_habeas_final,
                 }
+                # Igual que lo demás: sin elegir, se queda lo que había.
+                # El tipo de documento deducido no se guarda: se deduce
+                # cada vez, y queda guardado solo el que alguien eligió.
+                if _hay_f33_pac:
+                    _ficha_paciente.update({
+                        "tipo_documento": tipo_documento or _antes_pac.get("tipo_documento"),
+                        "sexo": sexo or _antes_pac.get("sexo"),
+                        "estado_civil": estado_civil or _antes_pac.get("estado_civil"),
+                    })
                 try:
                     supabase.table("pacientes").upsert(_ficha_paciente).execute()
                     if _antes_pac:
@@ -5281,7 +5703,17 @@ if modulo == "👨‍⚕️ Consultorio":
                                 or lc.get("lc_esfera_oi")):
                     _lc_guardar = {k: (v if v != 0 else None) if k != "lc_marca" else (v or None)
                                    for k, v in lc.items()}
-                supabase.table("historias_clinicas").insert({"paciente_documento": doc_up, "motivo_consulta": str(motivo).upper(), "rx_final_od": rx_od_final, "rx_final_oi": rx_oi_final, "dp": dp_combined, "ultimo_control": str(ultimo_control).upper(), "observaciones": str(obs).upper(), "adicion": f"{adicion:+.2f}" if adicion > 0.0 else "", "fecha": now_co().isoformat(), **_lc_guardar}).execute()
+                _f33_guardar = {}
+                if _hay_f33_hc:
+                    _f33_guardar = {
+                        "profesional": st.session_state.user_info.get("nombre"),
+                        "profesional_usuario": st.session_state.user_info.get("id"),
+                        "av_sc_od": av_sc_od or None, "av_sc_oi": av_sc_oi or None,
+                        "av_od": av_cc_od or None, "av_oi": av_cc_oi or None,
+                        "av_cerca_od": av_vp_od or None, "av_cerca_oi": av_vp_oi or None,
+                        "diagnostico": ", ".join(dx_final) or None,
+                    }
+                supabase.table("historias_clinicas").insert({"paciente_documento": doc_up, "motivo_consulta": str(motivo).upper(), "rx_final_od": rx_od_final, "rx_final_oi": rx_oi_final, "dp": dp_combined, "ultimo_control": str(ultimo_control).upper(), "observaciones": str(obs).upper(), "adicion": f"{adicion:+.2f}" if adicion > 0.0 else "", "fecha": now_co().isoformat(), **_lc_guardar, **_f33_guardar}).execute()
 
                 # El paciente acaba de ser reatendido con una historia real:
                 # se resuelven sus pendientes de revisión anteriores, si tenía.
@@ -5395,6 +5827,34 @@ if modulo == "👨‍⚕️ Consultorio":
                     eh_add = st.number_input("Adición (ADD)", min_value=0.00, step=0.25, format="%.2f", value=eh_add_prev)
 
                     eh_ultimo_control = st.text_input("Último Control", value=(hist_e.get("ultimo_control") or "")).upper()
+
+                    # Lo de la fase 33. Una historia de antes no tiene
+                    # diagnóstico anotado: se propone el de su fórmula.
+                    eh_f33 = {}
+                    if _hay_f33_hc:
+                        _id_e = hist_e.get("id_consulta")
+                        st.markdown("**Agudeza visual**")
+                        ha1, ha2, ha3 = st.columns(3)
+                        ha4, ha5, ha6 = st.columns(3)
+                        for _col_av, _campo_av, _etq_av in (
+                                (ha1, "av_sc_od", "AV sin corrección OD"), (ha2, "av_od", "AV con corrección OD"),
+                                (ha3, "av_cerca_od", "AV de cerca OD"), (ha4, "av_sc_oi", "AV sin corrección OI"),
+                                (ha5, "av_oi", "AV con corrección OI"), (ha6, "av_cerca_oi", "AV de cerca OI")):
+                            eh_f33[_campo_av] = _col_av.text_input(
+                                _etq_av, value=str(hist_e.get(_campo_av) or ""),
+                                key=f"eh_{_campo_av}_{_id_e}").strip().upper() or None
+                        _dx_e, _dx_deducido = diagnosticos_de_historia(hist_e)
+                        _dx_e = [c for c in _dx_e if c in TODOS_LOS_DIAGNOSTICOS]
+                        eh_dx = st.multiselect(
+                            "Diagnóstico (CIE-10)", list(TODOS_LOS_DIAGNOSTICOS), default=_dx_e,
+                            format_func=lambda c: f"{c} · {TODOS_LOS_DIAGNOSTICOS[c]}",
+                            key=f"eh_dx_{_id_e}")
+                        if _dx_deducido and _dx_e:
+                            st.caption("No tenía diagnóstico anotado: se propone el de su "
+                                       "fórmula y queda guardado al guardar los cambios.")
+                        eh_f33["diagnostico"] = ", ".join(eh_dx) or None
+                        if hist_e.get("profesional"):
+                            st.caption(f"🩺 Atendió: **{hist_e['profesional']}**")
                     eh_obs = st.text_area("Observaciones", value=(hist_e.get("observaciones") or "")).upper()
 
                     guardar_hist_edit = st.form_submit_button("💾 Guardar Cambios", type="primary", use_container_width=True)
@@ -5410,6 +5870,9 @@ if modulo == "👨‍⚕️ Consultorio":
                         "adicion": f"{eh_add:+.2f}" if eh_add > 0.0 else "",
                         "ultimo_control": eh_ultimo_control,
                         "observaciones": eh_obs,
+                        # Solo lo que cambió: un vacío que ya era vacío no es
+                        # un cambio para el historial.
+                        **{k: v for k, v in eh_f33.items() if v != (hist_e.get(k) or None)},
                         **sello_auditoria(),
                     }
                     # Se apunta por id_consulta, que identifica UNA fila.
@@ -9865,6 +10328,17 @@ elif modulo == "🔬 Control de Trabajos":
         if trabajos_todos:
             st.caption(f"**{total_trab}**{pl(total_trab, ' trabajo(s)')} · Página **{pag_trab}** de **{total_pags_trab}**")
 
+        # Los controles de calidad de los trabajos de esta página (fase 34).
+        _hay_cc = tabla_existe("control_calidad")
+        _cc_por_fac = {}
+        if _hay_cc and trabajos:
+            try:
+                _cc_por_fac = ultimo_por_factura(consulta(
+                    "control_calidad",
+                    (("in", "numero_factura", tuple(str(t["numero_factura"]) for t in trabajos)),)))
+            except Exception as _e_cc:
+                reportar_fallo("leer los controles de calidad de esta página", _e_cc)
+
         if trabajos:
             for t in trabajos:
                 # .get(clave, defecto) devuelve el defecto solo si la clave
@@ -9985,6 +10459,14 @@ elif modulo == "🔬 Control de Trabajos":
                                 st.caption(f"✨ «{nuevo_lab_sel}» es nuevo: al guardar "
                                            f"queda en la lista para la próxima vez.")
 
+                        # El control de calidad va antes de entregar: si
+                        # falta, se dice junto al botón de entregar (no se
+                        # frena: la entrega es cosa de quien atiende).
+                        _cc_t = _cc_por_fac.get(str(fac_id)) or {}
+                        if (_hay_cc and est_act == "Recibido en Óptica"
+                                and _cc_t.get("resultado") != CUMPLE):
+                            st.caption("⚠️ Falta el control de calidad (abajo).")
+
                         # Un toque para el paso siguiente. El desplegable de
                         # abajo sigue para lo demás: volver atrás, cambiar
                         # de laboratorio o anotar el número de orden.
@@ -10070,6 +10552,103 @@ elif modulo == "🔬 Control de Trabajos":
                                 limpiar_cache_datos()
                                 st.rerun()
 
+                    # ---- Control de calidad (fase 34) ----
+                    # Lo único que se escribe es el lote: lo demás está en
+                    # la factura, y el registro sanitario es el del
+                    # laboratorio (Configuración › Laboratorios).
+                    if _hay_cc:
+                        _cc_t = _cc_por_fac.get(str(fac_id)) or {}
+                        _fecha_cc_t = fecha_iso_co(str(_cc_t.get("fecha") or ""))
+                        if _cc_t.get("resultado") == CUMPLE:
+                            qa, qb = st.columns([3, 1], vertical_alignment="center")
+                            qa.caption(
+                                f"✅ **Control de calidad:** cumple · lote **{_cc_t.get('lote')}** · "
+                                f"registro sanitario {_cc_t.get('registro_sanitario') or 'sin anotar'} · "
+                                f"{_cc_t.get('verificado_por') or ''}"
+                                + (f", {_fecha_cc_t:%d/%m/%Y}" if _fecha_cc_t else ""))
+                            qb.download_button(
+                                "📄 Formato", key=f"cc_pdf_{fac_id}", type="tertiary",
+                                data=functools.partial(pdf_control_calidad, [(t, _cc_t)]),
+                                file_name=f"control_calidad_{fac_id_display}.pdf",
+                                mime="application/pdf", use_container_width=True)
+                        elif est_act == "En Laboratorio" and _cc_t.get("resultado") == NO_CUMPLE:
+                            st.caption(f"↩️ Devuelto al laboratorio"
+                                       + (f" el {_fecha_cc_t:%d/%m/%Y}" if _fecha_cc_t else "")
+                                       + f": {_cc_t.get('motivo')}")
+                        elif est_act == "Recibido en Óptica":
+                            _lab_cc = str(t.get("laboratorio") or "").strip().upper()
+                            _rs_cc = registro_sanitario_de(_lab_cc)
+                            with st.container(border=True, key=f"cc_{fac_id}"):
+                                st.markdown("**🔍 Control de calidad antes de entregar**")
+                                qc1, qc2 = st.columns([1, 2])
+                                _lote_cc = qc1.text_input(
+                                    "Lote del lente", key=f"cc_lote_{fac_id}",
+                                    placeholder="El del sobre del lente").strip().upper()
+                                if _rs_cc:
+                                    qc2.caption(f"Registro sanitario de {_lab_cc}: **{_rs_cc}**")
+                                else:
+                                    qc2.caption(f"⚠️ {_lab_cc or 'El trabajo no tiene laboratorio'}"
+                                                f"{' no tiene registro sanitario anotado' if _lab_cc else ''}: "
+                                                f"anótalo en ⚙️ Configuración › Laboratorios. Se puede "
+                                                f"guardar el control igual.")
+                                qc2.caption("Se revisa: " + "; ".join(p.lower() for p in PUNTOS_VERIFICADOS)
+                                            + ". La fórmula, la DP y la altura son las de la factura.")
+
+                                def _guardar_cc(resultado, motivo=None):
+                                    supabase.table("control_calidad").insert({
+                                        "numero_factura": str(fac_id), "laboratorio": _lab_cc or None,
+                                        "registro_sanitario": _rs_cc or None,
+                                        "lote": _lote_cc or None, "resultado": resultado,
+                                        "motivo": (motivo or "").strip().upper() or None,
+                                        "verificado_por": st.session_state.user_info.get("nombre"),
+                                        "fecha": now_co().isoformat()}).execute()
+
+                                qd1, qd2 = st.columns(2)
+                                if qd1.button("✅ Cumple", key=f"cc_cumple_{fac_id}", type="primary",
+                                              use_container_width=True):
+                                    _prob_cc = problema_control(CUMPLE, _lote_cc, None)
+                                    if _prob_cc:
+                                        st.error(f"⚠️ {_prob_cc}")
+                                    else:
+                                        try:
+                                            _guardar_cc(CUMPLE)
+                                        except Exception as _e_cc:
+                                            reportar_fallo(f"guardar el control de calidad de "
+                                                           f"#{fac_id_display}", _e_cc)
+                                        else:
+                                            st.session_state.global_toast = (
+                                                f"#{fac_id_display}: control de calidad guardado.")
+                                            limpiar_cache_datos()
+                                            st.rerun()
+                                with qd2.popover("❌ No cumple", use_container_width=True):
+                                    _motivo_cc = st.text_area(
+                                        "¿Qué no cumple?", key=f"cc_motivo_{fac_id}",
+                                        placeholder="P. ej. el eje del OD está a 20° y se pidió a 10°")
+                                    st.caption("El trabajo vuelve a «En Laboratorio» y el rechazo "
+                                               "queda anotado para el laboratorio.")
+                                    if st.button("↩️ Devolver al laboratorio", key=f"cc_devolver_{fac_id}",
+                                                 use_container_width=True):
+                                        _prob_cc = problema_control(NO_CUMPLE, _lote_cc, _motivo_cc)
+                                        if _prob_cc:
+                                            st.error(f"⚠️ {_prob_cc}")
+                                        else:
+                                            try:
+                                                _guardar_cc(NO_CUMPLE, _motivo_cc)
+                                                _upd_dev = {"estado_lab": "En Laboratorio"}
+                                                supabase.table("ventas_facturacion").update({
+                                                    **_upd_dev, **sello_auditoria(),
+                                                }).eq("numero_factura", fac_id).execute()
+                                                anotar_cambios("ventas_facturacion", fac_id, t, _upd_dev)
+                                            except Exception as _e_cc:
+                                                reportar_fallo(f"devolver #{fac_id_display} al "
+                                                               f"laboratorio", _e_cc)
+                                            else:
+                                                st.session_state.global_toast = (
+                                                    f"#{fac_id_display} devuelto a {_lab_cc or 'el laboratorio'}.")
+                                                limpiar_cache_datos()
+                                                st.rerun()
+
+                    with c3:
                         # Botón WhatsApp — aparece solo cuando el estado es "Recibido en Óptica"
                         if est_act == "Recibido en Óptica":
                             nombre_pac = str(t.get("titular_nombre", "")).split()[0].capitalize()
@@ -11868,6 +12447,16 @@ elif modulo == "📅 CRM y Fidelización":
                                    help="Sin celular registrado")
 
     with tab_directorio:
+        # La ficha entera, y no la lista de Cumpleaños: esa trae solo
+        # cuatro columnas, y con ella el directorio decía «No» al Habeas
+        # Data de todos y la ficha se abría sin dirección ni ocupación.
+        _hay_f33_dir = columna_existe("pacientes", "sexo")
+        todos_pacientes = consulta(
+            "pacientes",
+            columnas="documento,nombre_completo,celular,fecha_nacimiento,direccion,ocupacion,"
+                     "habeas_data,modificado_por,modificado_fecha"
+                     + (",tipo_documento,sexo,estado_civil" if _hay_f33_dir else ""),
+            todas=True)
         # Se detectan pacientes con documento inválido (el mismo tipo de
         # error que se encontró: un nombre tecleado por accidente en el
         # campo Documento) para poder corregirlos aquí mismo, sin depender
@@ -11963,6 +12552,10 @@ elif modulo == "📅 CRM y Fidelización":
             ss[f"ef_cel_{_doc}"] = str(_p.get("celular") or "")
             ss[f"ef_dir_{_doc}"] = str(_p.get("direccion") or "")
             ss[f"ef_ocu_{_doc}"] = str(_p.get("ocupacion") or "")
+            if _hay_f33_dir:
+                ss[f"ef_tdo_{_doc}"] = _p.get("tipo_documento") if _p.get("tipo_documento") in TIPOS_DOCUMENTO else None
+                ss[f"ef_sex_{_doc}"] = _p.get("sexo") if _p.get("sexo") in SEXOS else None
+                ss[f"ef_civ_{_doc}"] = _p.get("estado_civil") if _p.get("estado_civil") in ESTADOS_CIVILES else None
             try:
                 ss[f"ef_nac_{_doc}"] = (datetime.strptime(
                     str(_p.get("fecha_nacimiento"))[:10], "%Y-%m-%d").date()
@@ -12001,7 +12594,8 @@ elif modulo == "📅 CRM y Fidelización":
             # dibujarse: si falta alguno (se volvió de otro módulo), se
             # rellena otra vez desde la ficha en vez de reventar.
             if any(f"ef_{c}_{_doc_ed}" not in st.session_state
-                   for c in ("nom", "cel", "dir", "ocu", "nac")):
+                   for c in ("nom", "cel", "dir", "ocu", "nac")
+                   + (("tdo", "sex", "civ") if _hay_f33_dir else ())):
                 st.session_state.ficha_a_editar = _doc_ed
                 _abrir_ficha()
             with st.container(border=True, key="editor_ficha"):
@@ -12023,14 +12617,30 @@ elif modulo == "📅 CRM y Fidelización":
                 _propuesta = {"nombre_completo": _nom, "celular": _cel,
                               "direccion": _dir, "ocupacion": _ocu,
                               "fecha_nacimiento": _nac}
+                if _hay_f33_dir:
+                    ef6, ef7, ef8 = st.columns(3)
+                    _tipo_prob_f = tipo_documento_probable(_doc_ed, _nac, now_co().date())
+                    _propuesta["tipo_documento"] = ef6.selectbox(
+                        "Tipo de documento", list(TIPOS_DOCUMENTO), index=None,
+                        key=f"ef_tdo_{_doc_ed}", format_func=lambda c: f"{c} · {TIPOS_DOCUMENTO[c]}",
+                        placeholder=f"{_tipo_prob_f} · {TIPOS_DOCUMENTO[_tipo_prob_f]} (deducido)")
+                    _propuesta["sexo"] = ef7.selectbox(
+                        "Sexo", list(SEXOS), index=None, format_func=SEXOS.get,
+                        key=f"ef_sex_{_doc_ed}", placeholder="Sin anotar")
+                    _propuesta["estado_civil"] = ef8.selectbox(
+                        "Estado civil", ESTADOS_CIVILES, index=None,
+                        key=f"ef_civ_{_doc_ed}", placeholder="Sin anotar")
                 _cambios_f = cambios_de_ficha(_p_ed, _propuesta)
                 _etiq = {"nombre_completo": "Nombre", "celular": "Celular",
                          "direccion": "Dirección", "ocupacion": "Ocupación",
-                         "fecha_nacimiento": "Nacimiento"}
+                         "fecha_nacimiento": "Nacimiento", "tipo_documento": "Tipo de documento",
+                         "sexo": "Sexo", "estado_civil": "Estado civil"}
 
                 def _ver(campo, valor):
                     if campo == "fecha_nacimiento" and valor:
                         return datetime.strptime(str(valor)[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+                    if campo == "sexo" and valor in SEXOS:
+                        return SEXOS[valor]
                     return str(valor) if valor not in (None, "") else "(vacío)"
 
                 if _cambios_f:
@@ -13917,6 +14527,425 @@ elif modulo == "📈 Analítica y Estadísticas":
     # =================================================================
     # PESTAÑA: RESPALDO
     # =================================================================
+# ------------------------------------------
+# MÓDULO: DIRECCIÓN CIENTÍFICA
+# ------------------------------------------
+# Lo que responde el director científico ante la Secretaría de Salud
+# (Decreto 1030/2007, Res. 4396/2008, Res. 1995/1999 y 839/2017, Res.
+# 4816/2008, Res. 948/2026), armado solo con lo que la app ya guarda: no
+# hay que llenar nada. Lo que la norma pide y aún no se guarda (sexo,
+# estado civil, agudeza visual y autor en la historia) se dice tal cual.
+elif modulo == "⚕️ Dirección Científica":
+    styled_header("Dirección Científica", "⚕️")
+    _hoy_dc = now_co().date()
+
+    # Lo que se guarda desde la fase 33 (quién atendió, agudeza visual,
+    # diagnóstico anotado, sexo y estado civil) se mira solo si la base ya
+    # tiene las columnas.
+    _hay_f33_dc = (columna_existe("historias_clinicas", "diagnostico")
+                   and columna_existe("pacientes", "sexo"))
+    _hist_dc = consulta(
+        "historias_clinicas",
+        columnas="id_consulta,paciente_documento,fecha,motivo_consulta,rx_final_od,"
+                 "rx_final_oi,adicion,dp,origen"
+                 + (",diagnostico,profesional,av_sc_od,av_sc_oi,av_od,av_oi" if _hay_f33_dc else ""),
+        todas=True)
+    _pac_dc = {str(p.get("documento") or "").strip().upper(): p for p in consulta(
+        "pacientes", columnas="documento,nombre_completo,fecha_nacimiento,habeas_data"
+                              + (",sexo,estado_civil" if _hay_f33_dc else ""),
+        todas=True)}
+    _campos_aud_dc = CAMPOS_AUDITADOS + (CAMPOS_FASE_33 if _hay_f33_dc else ())
+    _tipo_dc = tipo_de_consulta(_hist_dc)
+    _consultas_dc = [h for h in _hist_dc if es_consulta(h) and dia(h.get("fecha"))]
+
+    # El periodo: un mes, desde el primero con consultas hechas en la app.
+    _meses_dc = sorted({dia(h["fecha"]).strftime("%Y-%m") for h in _consultas_dc}
+                       | {_hoy_dc.strftime("%Y-%m")}, reverse=True)
+    _mes_dc = st.selectbox("Mes", _meses_dc, format_func=nombre_mes, key="dc_mes")
+    _ini_dc = date(int(_mes_dc[:4]), int(_mes_dc[5:7]), 1)
+    _fin_dc = (_ini_dc + timedelta(days=32)).replace(day=1)
+    _en_mes = lambda d: d is not None and _ini_dc <= d < _fin_dc
+
+    _del_mes = [h for h in _consultas_dc if _en_mes(dia(h.get("fecha")))]
+    _externas_mes = [h for h in _hist_dc
+                     if str(h.get("motivo_consulta") or "").upper() == "FÓRMULA EXTERNA"
+                     and _en_mes(dia(h.get("fecha")))]
+
+    # Trabajos (gafas) y su paso a paso. Se traen también los de los
+    # cuatro meses anteriores: un trabajo vendido antes puede entregarse
+    # (o volver del laboratorio) en el mes que se mira.
+    _ventas_dc = consulta(
+        "ventas_facturacion",
+        (("eq", "tipo_venta", "GAFAS"), ("neq", "estado", "ANULADA"),
+         ("gte", "fecha_venta", (_ini_dc - timedelta(days=120)).isoformat())),
+        columnas="numero_factura,paciente_documento,titular_nombre,fecha_venta,rx_final_od,"
+                 "rx_final_oi,adicion,dp,origen_rx,laboratorio,numero_orden_lab,estado_lab,"
+                 "fecha_entrega,altura_focal,origen,descripcion",
+        todas=True)
+    _ventas_mes = [v for v in _ventas_dc if _en_mes(dia(v.get("fecha_venta")))]
+    try:
+        _cambios_dc = consulta(
+            "historial_cambios",
+            (("eq", "tabla", "ventas_facturacion"), ("eq", "campo", "estado_lab")),
+            columnas="registro,despues,cuando", todas=True) if tabla_existe("historial_cambios") else []
+    except Exception:
+        _cambios_dc = []
+    _cambios_por_fac = {}
+    for c in _cambios_dc:
+        _cambios_por_fac.setdefault(str(c.get("registro")), []).append(c)
+    _venta_por_fac = {str(v["numero_factura"]): v for v in _ventas_dc}
+    _pasos_dc = {fac: pasos_del_trabajo(cs) for fac, cs in _cambios_por_fac.items()
+                 if fac in _venta_por_fac}
+
+    # Los controles de calidad (fase 34): pocos, se traen todos.
+    _hay_cc_dc = tabla_existe("control_calidad")
+    _controles_dc = []
+    if _hay_cc_dc:
+        try:
+            _controles_dc = consulta("control_calidad", todas=True)
+        except Exception as _e_ccd:
+            reportar_fallo("leer los controles de calidad", _e_ccd)
+    _cc_ultimo_dc = ultimo_por_factura(_controles_dc)
+    _controles_mes = en_el_periodo(_controles_dc, _ini_dc, _fin_dc)
+
+    tab_dc_tab, tab_dc_hist, tab_dc_traz, tab_dc_rep, tab_dc_est = st.tabs(
+        ["📊 Tablero", "🗂️ Historias clínicas", "👓 Trazabilidad", "📤 Reportes",
+         "🏥 Establecimiento"])
+
+    # ---------------- Tablero ----------------
+    with tab_dc_tab:
+        _primeras = sum(1 for h in _del_mes if _tipo_dc.get(h.get("id_consulta")) == "Primera vez")
+        with st.container(key="cifras_dc"):
+            k1, k2, k3, k4 = st.columns(4)
+        k1.metric("🩺 Consultas", len(_del_mes))
+        k2.metric("👤 Pacientes", len({str(h.get("paciente_documento")) for h in _del_mes}))
+        k3.metric("🆕 Primera vez", _primeras,
+                  help="Pacientes sin ninguna historia anterior en la óptica (tampoco del "
+                       "cuaderno viejo). Las demás son de control.")
+        k4.metric("📄 Fórmulas externas", len(_externas_mes),
+                  help="Fórmulas de otro profesional registradas al facturar. No son "
+                       "consultas hechas aquí.")
+
+        st.markdown("#### Diagnósticos (CIE-10)")
+        st.caption("El que anotó el optómetra; si la historia no lo tiene, el que se deduce "
+                   "de la fórmula: miopía o hipermetropía con un equivalente esférico de "
+                   "0,50 D o más, astigmatismo con un cilindro de 0,50 D o más, anisometropía "
+                   "con 2,00 D de diferencia entre ojos y presbicia si lleva adición. Una "
+                   "consulta puede tener varios.")
+        _conteo_dx = collections.Counter()
+        _sin_dx = _deducidos_dx = 0
+        for h in _del_mes:
+            _dx, _deducido = diagnosticos_de_historia(h)
+            if not _dx:
+                _sin_dx += 1
+            elif _deducido:
+                _deducidos_dx += 1
+            _conteo_dx.update(_dx)
+        if _del_mes:
+            st.dataframe(pd.DataFrame([
+                {"CIE-10": cod, "Diagnóstico": TODOS_LOS_DIAGNOSTICOS.get(cod, cod),
+                 "Consultas": n, "% de las consultas": porcentaje(100 * n / len(_del_mes), 0)}
+                for cod, n in sorted(_conteo_dx.items(), key=lambda x: (-x[1], x[0]))]),
+                use_container_width=True, hide_index=True)
+            if _deducidos_dx:
+                st.caption(f"{_deducidos_dx} de {len(_del_mes)}{pl(len(_del_mes), ' consulta(s)')} "
+                           f"sin diagnóstico anotado: se deduce de la fórmula.")
+            if _sin_dx:
+                st.caption(f"⚠️ {_sin_dx}{pl(_sin_dx, ' consulta(s)')} sin diagnóstico ni fórmula "
+                           f"legible.")
+        else:
+            st.info("No hay consultas en este mes.")
+
+        if _hay_f33_dc and _del_mes:
+            st.markdown("#### Quién atendió")
+            _por_prof = collections.Counter(
+                str(h.get("profesional") or "").strip() or "Sin anotar (antes de anotarlo)"
+                for h in _del_mes)
+            st.dataframe(pd.DataFrame([{"Profesional": p, "Consultas": n}
+                                       for p, n in _por_prof.most_common()]),
+                         use_container_width=True, hide_index=True)
+
+        st.markdown("#### Edad de los pacientes")
+        _edades = collections.Counter(
+            grupo_de_edad((_pac_dc.get(str(h.get("paciente_documento") or "").strip().upper()) or {})
+                          .get("fecha_nacimiento"), dia(h.get("fecha"))) or "Sin fecha de nacimiento"
+            for h in _del_mes)
+        if _del_mes:
+            st.dataframe(pd.DataFrame([
+                {"Edad": g, "Consultas": _edades[g]}
+                for g in GRUPOS_DE_EDAD + ("Sin fecha de nacimiento",) if _edades[g]]),
+                use_container_width=True, hide_index=True)
+        if _hay_f33_dc and _del_mes:
+            _sexos = collections.Counter(
+                SEXOS.get((_pac_dc.get(str(h.get("paciente_documento") or "").strip().upper()) or {})
+                          .get("sexo"), "Sin anotar") for h in _del_mes)
+            st.dataframe(pd.DataFrame([{"Sexo": s, "Consultas": _sexos[s]}
+                                       for s in list(SEXOS.values()) + ["Sin anotar"] if _sexos[s]]),
+                         use_container_width=True, hide_index=True)
+
+        st.markdown("#### Dispensación de lentes")
+        _entregados_mes = [f for f, p in _pasos_dc.items() if _en_mes(dia(p.get("Entregado")))]
+        _a_tiempo = [r for r in (entregado_a_tiempo(_pasos_dc[f], entrega_a_fecha(
+            _venta_por_fac[f].get("fecha_entrega"))) for f in _entregados_mes) if r is not None]
+        d1, d2, d3 = st.columns(3)
+        d1.metric("👓 Gafas vendidas", len(_ventas_mes))
+        d2.metric("📦 Entregadas", len(_entregados_mes),
+                  help="Según el paso a paso de cada trabajo, que se guarda desde el 20/12/2026.")
+        d3.metric("⏱️ Entregadas a tiempo",
+                  porcentaje(100 * sum(_a_tiempo) / len(_a_tiempo), 0) if _a_tiempo else "—",
+                  help="De las entregadas en el mes con fecha de entrega acordada.")
+        if _hay_cc_dc:
+            _ind_cc = indicadores_calidad(_controles_dc, _entregados_mes)
+            _devueltos_mes = [c for c in _controles_mes if c.get("resultado") == NO_CUMPLE]
+            with st.container(key="cifras_cc"):
+                e1, e2, _ = st.columns(3)
+            e1.metric("🔍 Entregadas con control de calidad",
+                      f"{_ind_cc['con_control']} de {_ind_cc['entregados']}",
+                      help="Las entregadas en el mes cuyo último control de calidad dice que cumple.")
+            e2.metric("↩️ Devueltas al laboratorio", len(_devueltos_mes),
+                      help="Controles del mes que no cumplieron: el trabajo volvió al laboratorio.")
+            if _ind_cc["sin_control"]:
+                st.caption("⚠️ Entregadas sin control de calidad: " + ", ".join(
+                    formatear_numero_factura_display(f) for f in _ind_cc["sin_control"][:20])
+                    + (" …" if len(_ind_cc["sin_control"]) > 20 else ""))
+            if _devueltos_mes:
+                _rech = {}
+                for c in _devueltos_mes:
+                    _rech.setdefault(str(c.get("laboratorio") or "SIN LABORATORIO"), []).append(
+                        str(c.get("motivo") or ""))
+                st.dataframe(pd.DataFrame([
+                    {"Laboratorio": lab, "Devueltos": len(ms), "Qué no cumplió": " · ".join(ms)}
+                    for lab, ms in sorted(_rech.items(), key=lambda x: -len(x[1]))]),
+                    use_container_width=True, hide_index=True)
+        _por_lab = {}
+        for f, _p in _pasos_dc.items():
+            _d = dias_en_laboratorio(_p)
+            _lab = str(_venta_por_fac[f].get("laboratorio") or "").strip().upper()
+            if _d is not None and _lab and _en_mes(dia(_p.get("Recibido en Óptica"))):
+                _por_lab.setdefault(_lab, []).append(_d)
+        if _por_lab:
+            st.dataframe(pd.DataFrame([
+                {"Laboratorio": lab, "Trabajos": len(ds),
+                 "Días en el laboratorio (promedio)": round(sum(ds) / len(ds), 1)}
+                for lab, ds in sorted(_por_lab.items())]),
+                use_container_width=True, hide_index=True)
+        else:
+            st.caption("El tiempo de cada laboratorio sale cuando haya trabajos que pasaron por "
+                       "«En Laboratorio» y «Recibido en Óptica» desde el 20/12/2026.")
+
+    # ---------------- Historias clínicas ----------------
+    with tab_dc_hist:
+        st.caption("Qué le falta a cada historia del mes. La historia se conserva 15 años "
+                   "desde la última atención (Res. 839 de 2017): aquí no se borra nada.")
+        _filas_aud = []
+        _totales_aud = collections.Counter()
+        for h in _del_mes:
+            _doc = str(h.get("paciente_documento") or "").strip().upper()
+            _c = completitud(h, _pac_dc.get(_doc), con_fase_33=_hay_f33_dc)
+            _totales_aud.update(k for k, ok_ in _c.items() if ok_)
+            _faltan = [nombre for k, nombre in _campos_aud_dc if not _c[k]]
+            if _faltan:
+                _filas_aud.append({
+                    "Fecha": dia(h.get("fecha")).strftime("%d/%m/%Y"),
+                    "Documento": _doc,
+                    "Paciente": str((_pac_dc.get(_doc) or {}).get("nombre_completo") or "—"),
+                    "Le falta": ", ".join(_faltan)})
+        if _del_mes:
+            st.dataframe(pd.DataFrame([
+                {"Dato": nombre, "Completas": f"{_totales_aud[k]} de {len(_del_mes)}",
+                 "%": porcentaje(100 * _totales_aud[k] / len(_del_mes), 0)}
+                for k, nombre in _campos_aud_dc]),
+                use_container_width=True, hide_index=True)
+            if _hay_f33_dc:
+                st.caption("Quién atendió y la agudeza visual se guardan con cada consulta nueva; "
+                           "sexo y estado civil, en la ficha del paciente (Consultorio o "
+                           "Directorio). Las historias de antes no los tienen.")
+            else:
+                st.caption("Aún no se guardan en la historia, y la norma los pide: **sexo**, "
+                           "**estado civil**, **agudeza visual** y **quién hizo la consulta**. "
+                           "Hace falta correr la migración de la fase 33.")
+            if _filas_aud:
+                st.markdown(f"**{len(_filas_aud)}{pl(len(_filas_aud), ' historia(s)')} con algo pendiente**")
+                st.dataframe(pd.DataFrame(_filas_aud), use_container_width=True, hide_index=True)
+            else:
+                st.success("✅ Todas las historias del mes tienen lo que se revisa.")
+        else:
+            st.info("No hay consultas en este mes.")
+
+    # ---------------- Trazabilidad ----------------
+    with tab_dc_traz:
+        st.caption("Cada par de gafas del mes: a quién, con qué fórmula, de qué laboratorio y "
+                   "cuándo pasó por cada paso (el paso a paso se guarda desde el 20/12/2026).")
+        _fmt_dt = lambda x: x.astimezone(TZ_CO).strftime("%d/%m/%Y %H:%M") if x else ""
+        _filas_traz = []
+        for v in sorted(_ventas_mes, key=lambda v: str(v.get("fecha_venta"))):
+            _p = _pasos_dc.get(str(v["numero_factura"]), {})
+            # Primero lo del recorrido del trabajo, que es lo que se busca
+            # aquí; la fórmula y el documento, a la derecha.
+            _filas_traz.append({
+                "Factura": formatear_numero_factura_display(v["numero_factura"]),
+                "Fecha": dia(v.get("fecha_venta")).strftime("%d/%m/%Y"),
+                "Titular": str(v.get("titular_nombre") or ""),
+                "Laboratorio": str(v.get("laboratorio") or ""),
+                "Orden lab.": str(v.get("numero_orden_lab") or ""),
+                **({"Registro sanitario": str(_cc_ultimo_dc.get(str(v["numero_factura"]), {}).get("registro_sanitario") or ""),
+                    "Lote": str(_cc_ultimo_dc.get(str(v["numero_factura"]), {}).get("lote") or ""),
+                    "Control de calidad": str(_cc_ultimo_dc.get(str(v["numero_factura"]), {}).get("resultado") or "")}
+                   if _hay_cc_dc else {}),
+                "Estado": str(v.get("estado_lab") or ""),
+                "Enviado": _fmt_dt(_p.get("En Laboratorio")),
+                "Recibido": _fmt_dt(_p.get("Recibido en Óptica")),
+                "Entregado": _fmt_dt(_p.get("Entregado")),
+                "Entrega acordada": formatear_entrega(v.get("fecha_entrega")),
+                "Fórmula OD": format_rx_ui(v.get("rx_final_od") or ""),
+                "Fórmula OI": format_rx_ui(v.get("rx_final_oi") or ""),
+                "ADD": format_add(v.get("adicion")),
+                "Origen de la fórmula": str(v.get("origen_rx") or ""),
+                "Documento": str(v.get("paciente_documento") or ""),
+            })
+        if _filas_traz:
+            _df_traz = pd.DataFrame(_filas_traz)
+            st.dataframe(_df_traz, use_container_width=True, hide_index=True)
+            st.download_button(
+                "📊 Descargar trazabilidad (.xlsx)",
+                data=functools.partial(convert_df_to_excel, _df_traz, "Trazabilidad"),
+                file_name=f"trazabilidad_{_mes_dc}.xlsx",
+                key="dc_desc_traz")
+        else:
+            st.info("No hay gafas vendidas en este mes.")
+
+    # ---------------- Reportes ----------------
+    with tab_dc_rep:
+        st.markdown("#### Informe del mes")
+        st.caption("Un Excel con los indicadores, la auditoría de historias y la trazabilidad, "
+                   "para tener a mano en una visita de la Secretaría de Salud.")
+
+        def _informe_dc():
+            salida = io.BytesIO()
+            indicadores = pd.DataFrame([
+                {"Indicador": "Consultas", "Valor": len(_del_mes)},
+                {"Indicador": "Pacientes", "Valor": len({str(h.get('paciente_documento')) for h in _del_mes})},
+                {"Indicador": "Primera vez", "Valor": _primeras},
+                {"Indicador": "Fórmulas externas", "Valor": len(_externas_mes)},
+                {"Indicador": "Gafas vendidas", "Valor": len(_ventas_mes)},
+                {"Indicador": "Gafas entregadas", "Valor": len(_entregados_mes)},
+            ] + ([{"Indicador": "Entregadas con control de calidad",
+                   "Valor": indicadores_calidad(_controles_dc, _entregados_mes)["con_control"]},
+                  {"Indicador": "Devueltas al laboratorio",
+                   "Valor": sum(1 for c in _controles_mes if c.get("resultado") == NO_CUMPLE)}]
+                 if _hay_cc_dc else []) + [
+                {"Indicador": f"{cod} {TODOS_LOS_DIAGNOSTICOS.get(cod, cod)}", "Valor": n}
+                 for cod, n in sorted(_conteo_dx.items(), key=lambda x: (-x[1], x[0]))])
+            with pd.ExcelWriter(salida, engine="openpyxl") as w:
+                indicadores.to_excel(w, index=False, sheet_name="Indicadores")
+                pd.DataFrame(_filas_aud or [{"Le falta": "Nada"}]).to_excel(
+                    w, index=False, sheet_name="Historias por completar")
+                pd.DataFrame(_filas_traz or [{"Factura": "Sin gafas en el mes"}]).to_excel(
+                    w, index=False, sheet_name="Trazabilidad")
+                if _hay_cc_dc:
+                    pd.DataFrame([{
+                        "Fecha": (fecha_iso_co(str(c.get("fecha") or "")) or now_co()).strftime("%d/%m/%Y %H:%M"),
+                        "Factura": formatear_numero_factura_display(c.get("numero_factura")),
+                        "Laboratorio": c.get("laboratorio"), "Registro sanitario": c.get("registro_sanitario"),
+                        "Lote": c.get("lote"), "Resultado": c.get("resultado"),
+                        "Qué no cumplió": c.get("motivo"), "Revisó": c.get("verificado_por")}
+                        for c in sorted(_controles_mes, key=lambda c: str(c.get("fecha")))]
+                        or [{"Factura": "Sin controles en el mes"}]).to_excel(
+                        w, index=False, sheet_name="Control de calidad")
+            return salida.getvalue()
+
+        def _formatos_cc_mes():
+            facs = {str(c.get("numero_factura")) for c in _controles_mes}
+            ventas = {f: _venta_por_fac[f] for f in facs if f in _venta_por_fac}
+            faltan = tuple(sorted(facs - set(ventas)))
+            if faltan:
+                for v in consulta("ventas_facturacion", (("in", "numero_factura", faltan),)):
+                    ventas[str(v["numero_factura"])] = v
+            return pdf_control_calidad([
+                (ventas[str(c.get("numero_factura"))], c)
+                for c in sorted(_controles_mes, key=lambda c: str(c.get("fecha")))
+                if str(c.get("numero_factura")) in ventas])
+
+        st.download_button(
+            "📥 Descargar informe del mes (.xlsx)", data=_informe_dc,
+            file_name=f"direccion_cientifica_{_mes_dc}.xlsx",
+            type="primary", use_container_width=True, key="dc_desc_informe")
+        if _hay_cc_dc:
+            st.markdown("#### 🔍 Control de calidad")
+            st.markdown("**📋 Listado del mes**")
+            st.caption(f"Los trabajos revisados en una tabla, {LISTADO_CC_POR_HOJA} por hoja: "
+                       "fecha, factura, paciente, fórmula, laboratorio, registro sanitario, lote, "
+                       "resultado y quién revisó.")
+            if _controles_mes:
+                _pdf_listado = pdf_listado_calidad(
+                    tuple(filas_listado_calidad(_controles_mes, _venta_por_fac)),
+                    nombre_mes(_mes_dc), json.dumps(datos_direccion_cientifica(), sort_keys=True))
+                lc_a, lc_b = st.columns(2)
+                lc_a.download_button(
+                    "📥 Descargar listado (PDF)", data=_pdf_listado,
+                    file_name=f"listado_control_calidad_{_mes_dc}.pdf", mime="application/pdf",
+                    use_container_width=True, key="dc_desc_listado_cc")
+                with lc_b:
+                    panel_impresion(_pdf_listado, "🖨️ Imprimir listado")
+            else:
+                st.caption("No hay controles de calidad en este mes.")
+            st.markdown("**📄 Formato de cada trabajo**")
+            st.download_button(
+                f"📄 Formatos de control de calidad del mes ({len(_controles_mes)}, PDF)",
+                data=_formatos_cc_mes, file_name=f"control_calidad_{_mes_dc}.pdf",
+                mime="application/pdf", use_container_width=True, key="dc_desc_cc",
+                disabled=not _controles_mes)
+        st.caption("Los RIPS (Resolución 948 de 2026) se generarán aquí. Cada consulta ya "
+                   "guarda lo que piden: quién atendió y el diagnóstico; la ficha, el tipo de "
+                   "documento y el sexo." if _hay_f33_dc else
+                   "Los RIPS (Resolución 948 de 2026) se generarán aquí cuando cada consulta "
+                   "guarde los datos que pide el reporte: tipo de documento, sexo y diagnóstico.")
+
+    # ---------------- Establecimiento ----------------
+    with tab_dc_est:
+        st.markdown("#### Datos del establecimiento")
+        st.caption("Quién responde ante la Secretaría de Salud y los registros del "
+                   "establecimiento. Se guardan en la configuración de la app.")
+        _datos_dc = datos_direccion_cientifica()
+        with st.form("form_direccion_cientifica"):
+            e1, e2 = st.columns(2)
+            _dc_nombre = e1.text_input("Director científico",
+                                       value=_datos_dc.get("director", "MATEO FELIPE FELICIANO LEÓN"))
+            _dc_tp = e2.text_input("Tarjeta profesional",
+                                   value=_datos_dc.get("tarjeta_profesional", "1022396649"))
+            e3, e4 = st.columns(2)
+            _dc_reps = e3.text_input("Código de habilitación (REPS)",
+                                     value=_datos_dc.get("codigo_reps", ""))
+            _dc_cert = e4.text_input("Certificado de capacidad de dispensación (número)",
+                                     value=_datos_dc.get("certificado", ""))
+            _dc_vence = st.date_input(
+                "El certificado vence el", format="DD/MM/YYYY",
+                value=date.fromisoformat(_datos_dc["certificado_vence"])
+                if _datos_dc.get("certificado_vence") else None)
+            if st.form_submit_button("💾 Guardar", type="primary", use_container_width=True):
+                _nuevo_dc = {"director": _dc_nombre.strip().upper(),
+                             "tarjeta_profesional": _dc_tp.strip(),
+                             "codigo_reps": _dc_reps.strip(),
+                             "certificado": _dc_cert.strip(),
+                             "certificado_vence": _dc_vence.isoformat() if _dc_vence else None}
+                try:
+                    supabase.table("configuracion").upsert({
+                        "clave": "direccion_cientifica",
+                        "valor": json.dumps(_nuevo_dc, ensure_ascii=False)}).execute()
+                    anotar_cambios("configuracion", "direccion_cientifica",
+                                   {k: _datos_dc.get(k) for k in _nuevo_dc}, _nuevo_dc)
+                except Exception as _e_dc:
+                    reportar_fallo("guardar los datos del establecimiento", _e_dc)
+                else:
+                    st.session_state.global_toast = "Datos del establecimiento guardados."
+                    st.rerun()
+        if _datos_dc.get("certificado_vence"):
+            _faltan_dc = (date.fromisoformat(_datos_dc["certificado_vence"]) - _hoy_dc).days
+            if _faltan_dc < 0:
+                st.error(f"⚠️ El certificado venció hace {-_faltan_dc} días.")
+            elif _faltan_dc <= 60:
+                st.warning(f"⏳ El certificado vence en {_faltan_dc} días.")
+
 elif modulo == "⚙️ Configuración":
     styled_header("Configuración", "⚙️")
     st.caption("Lo que se toca poco: la lista de laboratorios, los mensajes de "
@@ -13969,9 +14998,23 @@ elif modulo == "⚙️ Configuración":
                                           help="Solo cuenta para administradores: ve las "
                                                "historias clínicas.")
                     _act_n = ue3.checkbox("Tiene acceso", value=_d["activo"], key=f"usr_act_{_u}")
+                    _prof_n = {}
+                    # Quien atiende en Consultorio firma la receta con su
+                    # nombre y su tarjeta profesional. Sin ellos, la receta
+                    # sale a nombre del director científico, como antes.
+                    if ((_d["consultorio"] or _d["rol"] == "doctor_limitado")
+                            and columna_existe("usuarios_app", "tarjeta_profesional")):
+                        up1, up2 = st.columns([2, 1])
+                        _prof_n["nombre_profesional"] = " ".join(up1.text_input(
+                            "Nombre completo (para la receta)", value=_d.get("nombre_profesional", ""),
+                            key=f"usr_nprof_{_u}").split()).upper()
+                        _prof_n["tarjeta_profesional"] = up2.text_input(
+                            "Tarjeta profesional", value=_d.get("tarjeta_profesional", ""),
+                            key=f"usr_tp_{_u}").strip()
                     _cambios_u = {k: v for k, v in
-                                  {"rol": _rol_n, "consultorio": _con_n, "activo": _act_n}.items()
-                                  if v != _d[k]}
+                                  {"rol": _rol_n, "consultorio": _con_n, "activo": _act_n,
+                                   **_prof_n}.items()
+                                  if v != _d.get(k)}
                     ub1, ub2 = st.columns(2)
                     if ub1.button("💾 Guardar", type="primary", use_container_width=True,
                                   key=f"usr_guardar_{_u}", disabled=not _cambios_u):
@@ -14105,14 +15148,47 @@ elif modulo == "⚙️ Configuración":
             st.caption("Ocultar NO borra nada: el laboratorio desaparece de los "
                        "desplegables pero su historial de facturas y trabajos "
                        "sigue intacto. Es para los que ya no se usan.")
+            _hay_rs = columna_existe("laboratorios", "registro_sanitario")
             for _l in _cat:
                 _nom, _act, _lid = _l["nombre"], _l["activo"], _l["id"]
                 # La clave de los widgets no puede depender de que la fila
                 # traiga id: dos filas sin id compartirían widget.
                 _k = _lid if _lid is not None else _nom
-                with st.container(border=True):
-                    lc1, lc2, lc3 = st.columns([4, 2, 2])
+                with st.container(border=True, key=f"tarjeta_lab_{_k}"):
+                    if _hay_rs:
+                        lc1, lc2, lc_rs, lc3 = st.columns([3, 2, 2, 2])
+                    else:
+                        lc1, lc2, lc3 = st.columns([4, 2, 2])
                     lc1.markdown(f"🏭 **{_nom}**" + ("" if _act else "  ·  *oculto*"))
+                    # El registro sanitario de sus lentes: sale solo en el
+                    # formato de control de calidad de cada trabajo.
+                    if _hay_rs:
+                        _rs_l = _l.get("registro_sanitario") or ""
+                        lc1.caption(f"Registro sanitario: **{_rs_l}**" if _rs_l
+                                    else "⚠️ Sin registro sanitario")
+                        with lc_rs.popover("📋 Registro sanitario", use_container_width=True):
+                            _rs_n = " ".join(st.text_input(
+                                "Registro sanitario (INVIMA):", value=_rs_l,
+                                key=f"rs_lab_{_k}").split()).upper()
+                            st.caption("El de los lentes de este laboratorio. Sale en el "
+                                       "formato de control de calidad de cada trabajo suyo.")
+                            if st.button("Guardar registro", key=f"btn_rs_{_k}",
+                                         disabled=_rs_n == _rs_l):
+                                try:
+                                    supabase.table("laboratorios").update(
+                                        {"registro_sanitario": _rs_n or None, **sello_auditoria()}
+                                    ).eq(*(("id", _lid) if _lid is not None
+                                           else ("nombre", _nom))).execute()
+                                    anotar_cambios("laboratorios", _nom,
+                                                   {"registro_sanitario": _rs_l or None},
+                                                   {"registro_sanitario": _rs_n or None})
+                                except Exception as _e_rs:
+                                    reportar_fallo(f"guardar el registro sanitario de {_nom}", _e_rs)
+                                else:
+                                    st.session_state.global_toast = (
+                                        f"Registro sanitario de {_nom}: {_rs_n or 'borrado'}.")
+                                    limpiar_cache_datos()
+                                    st.rerun()
 
                     with lc2.popover("✏️ Renombrar", use_container_width=True):
                         _nvo = st.text_input(

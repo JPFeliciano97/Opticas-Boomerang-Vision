@@ -73,4 +73,7 @@ def como_sesion(fila):
     return {"hash": fila["hash"], "nombre": fila.get("nombre") or fila["usuario"],
             "rol": fila.get("rol") or "asesor_limitado", "id": fila["usuario"],
             "consultorio": bool(fila.get("consultorio")),
-            "activo": fila.get("activo", True) is not False}
+            "activo": fila.get("activo", True) is not False,
+            # Para la receta (fase 33): sin ellos, firma el director.
+            "nombre_profesional": fila.get("nombre_profesional") or "",
+            "tarjeta_profesional": fila.get("tarjeta_profesional") or ""}
