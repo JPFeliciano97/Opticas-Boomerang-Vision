@@ -13,7 +13,11 @@ Por módulo se mide:
   · en un clic cualquiera después (lo que se paga una y otra vez);
 y dos acciones de Nueva Venta: escribir la cédula y escribir el subtotal.
 
-    python3 pruebas/visual/tiempos.py [archivo_salida.json]
+    python3 pruebas/visual/tiempos.py [archivo_salida.json] [base.json]
+
+Con la base de prueba (19 ventas) cualquier cálculo parece rápido: para
+medir en serio, pásale una base con el volumen de producción (miles de
+ventas y gastos, con datos inventados).
 
 Escribe además, por consulta repetida, la línea de app.py que la pide.
 """
@@ -100,5 +104,6 @@ if __name__ == "__main__":
     salida = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(
         tempfile.mkdtemp(prefix="bv-tiempos-")) / "tiempos.json"
     registro = pathlib.Path(tempfile.mkdtemp(prefix="bv-consultas-")) / "consultas.tsv"
-    with app_corriendo(entorno_extra={"CONTAR_CONSULTAS": str(registro)}) as app:
+    base = sys.argv[2] if len(sys.argv) > 2 else None
+    with app_corriendo(base, entorno_extra={"CONTAR_CONSULTAS": str(registro)}) as app:
         asyncio.run(main(app.url, registro, salida))

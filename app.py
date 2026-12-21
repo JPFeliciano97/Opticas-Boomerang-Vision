@@ -72,6 +72,7 @@ from nucleo.formato import (ENTREGA_PENDIENTE,
                             dias_en_vitrina,
                             entrega_a_fecha,
                             fecha_corta,
+                            fecha_iso_co,
                             porcentaje,
                             pl,
                             nombre_mes,
@@ -932,10 +933,10 @@ def query_cached(tabla, filtros=None):
     return q.execute().data or []
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def consulta(tabla, filtros=(), columnas="*", orden=None, todas=False):
     """
-    Lectura con caché de 60 s, para lo que cada pantalla vuelve a pedir en
+    Lectura con caché de 5 minutos, para lo que cada pantalla vuelve a pedir en
     CADA clic aunque nada haya cambiado (Streamlit corre el módulo entero,
     con todas sus pestañas, en cada interacción).
 
@@ -945,7 +946,9 @@ def consulta(tabla, filtros=(), columnas="*", orden=None, todas=False):
     todas:   pagina hasta traer todas las filas (más de 1000).
 
     La caché se vacía con cualquier escritura (ver _ClienteQueLimpia):
-    lo que se guarda se ve al instante, también desde otra sesión.
+    lo que se guarda se ve al instante, también desde otra sesión. Los 5
+    minutos solo cuentan para cambios hechos POR FUERA de la app (el
+    panel de Supabase, una migración).
     """
     def _aplicar(q):
         for op, col, val in filtros:
@@ -1076,10 +1079,9 @@ def recaudos_por_factura(numeros):
     # venta saldría de menos.
     _cols = "numero_factura,monto_pagado" + (",estado" if cobros_tienen_estado() else "")
     for i in range(0, len(numeros), 100):
-        for p in cobros_vigentes(supabase.table("pagos_saldos")
-                  .select(_cols)
-                  .in_("numero_factura", numeros[i:i + 100])
-                  .execute().data or []):
+        for p in cobros_vigentes(consulta(
+                "pagos_saldos", (("in", "numero_factura", tuple(numeros[i:i + 100])),),
+                columnas=_cols)):
             nf = p.get("numero_factura")
             acumulado[nf] = acumulado.get(nf, 0) + int(float(p.get("monto_pagado") or 0))
     return acumulado
@@ -3061,10 +3063,15 @@ def grafica(chart):
     dejaba la gráfica en unos 90 px. Y en el eje de abajo, si los nombres
     no caben, se salta alguno en vez de montarlos uno sobre otro.
     """
-    st.altair_chart(chart.configure(locale=LOCALE_GRAFICAS)
-                    .configure_legend(orient="top", columns=1, labelLimit=260)
-                    .configure_axisX(labelOverlap=True),
-                    use_container_width=True)
+    # Sin validar contra el esquema de Vega-Lite: st.altair_chart lo hace en
+    # cada clic y cuesta 12-15 ms por gráfica (Analítica tiene 13, todas
+    # vuelven a dibujarse en cada interacción). Las gráficas de la app son
+    # fijas y ya se comprobaron; la pantalla final es la misma.
+    spec = (chart.configure(locale=LOCALE_GRAFICAS)
+            .configure_legend(orient="top", columns=1, labelLimit=260)
+            .configure_axisX(labelOverlap=True)
+            .to_dict(validate=False))
+    st.vega_lite_chart(spec, use_container_width=True)
 
 
 def styled_header(text, icon="", badge_html=""):
@@ -7703,8 +7710,8 @@ elif modulo == "💵 Caja":
         de red devuelve None, para poder distinguir 'no hay registro' de
         'no se pudo consultar' y no bloquear el módulo por un error de red."""
         try:
-            filas = supabase.table("configuracion").select("clave,valor").in_(
-                "clave", list(CLAVES_BASE)).execute().data or []
+            filas = consulta("configuracion", (("in", "clave", tuple(CLAVES_BASE)),),
+                             columnas="clave,valor")
             return {f["clave"]: f["valor"] for f in filas}
         except Exception:
             return None
@@ -8159,10 +8166,11 @@ elif modulo == "💵 Caja":
         _enlace_desconocido = False
         if _gastos_periodo:
             try:
+                # todas=True: sin paginar, pasadas las 1.000 filas de
+                # pagos a laboratorio los demás no llegaban.
                 _ids_pago_lab = {
-                    str(p.get("id_gasto")) for p in (
-                        supabase.table("pagos_laboratorio").select("id_gasto")
-                        .execute().data or [])
+                    str(p.get("id_gasto")) for p in consulta(
+                        "pagos_laboratorio", columnas="id_gasto", todas=True)
                     if p.get("id_gasto") not in (None, "", "ERROR")}
             except Exception as _e_enl:
                 # Sin saber cuáles están atados a un pago, se bloquea el
@@ -8481,10 +8489,10 @@ elif modulo == "💵 Caja":
                                     if str(v.get("estado") or "").upper() != "ANULADA")
             total_recaudos_mes = sum(
                 int(float(p.get("monto_pagado") or 0))
-                for p in cobros_vigentes(supabase.table("pagos_saldos").select(
-                          "monto_pagado" + (",estado" if cobros_tienen_estado() else ""))
-                          .gte("fecha_pago", inicio_mes).lte("fecha_pago", fin_mes)
-                          .execute().data or []))
+                for p in cobros_vigentes(consulta(
+                    "pagos_saldos",
+                    (("gte", "fecha_pago", inicio_mes), ("lte", "fecha_pago", fin_mes)),
+                    columnas="monto_pagado" + (",estado" if cobros_tienen_estado() else ""))))
             total_ingresos_mes = total_abonos_mes + total_recaudos_mes
         except Exception as _e_ing:
             _fallo_ingresos = True
@@ -12039,12 +12047,10 @@ elif modulo == "📈 Analítica y Estadísticas":
         return c if c in CATS_GRAFICO else CAT_OTROS
 
     def _fecha_gasto_dt(g):
-        """Fecha del gasto como datetime en hora Colombia, o None."""
-        try:
-            dt = datetime.fromisoformat(str(g.get("fecha_gasto")).replace("Z", "+00:00"))
-            return dt.astimezone(TZ_CO) if dt.tzinfo else dt.replace(tzinfo=TZ_CO)
-        except (ValueError, TypeError):
-            return None
+        """Fecha del gasto como datetime en hora Colombia, o None.
+        fecha_iso_co recuerda las ya convertidas: esto se llama sobre los
+        miles de gastos varias veces en cada clic."""
+        return fecha_iso_co(str(g.get("fecha_gasto")))
 
     def _fecha_venta_dt(v):
         """Fecha de una venta como datetime en hora Colombia, o None.
@@ -12052,8 +12058,7 @@ elif modulo == "📈 Analítica y Estadísticas":
         dos fechas tienen que interpretarse igual o el corte por periodo
         dejaría fuera cosas de un lado y no del otro."""
         try:
-            dt = datetime.fromisoformat(str(v.get("fecha_venta")).replace("Z", "+00:00"))
-            return dt.astimezone(TZ_CO) if dt.tzinfo else dt.replace(tzinfo=TZ_CO)
+            return fecha_iso_co(str(v.get("fecha_venta")))
         except Exception:
             return None
 
