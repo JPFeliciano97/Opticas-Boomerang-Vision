@@ -27,6 +27,7 @@ def fabricar_base():
     # La base guardada es de otro día: hoy falta confirmarla.
     db["configuracion"] = [c for c in db.get("configuracion", [])
                            if not str(c.get("clave", "")).startswith("base_caja")]
+    db["historial_cambios"] = []
     db["configuracion"] += [{"clave": "base_caja_inicial", "valor": "70000"},
                             {"clave": "base_caja_confirmada_fecha", "valor": "2020-01-01"}]
     ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-caja-")) / "db.json"
@@ -87,12 +88,26 @@ async def main(url):
            f"{antes} → {len(datos_actuales()['gastos_caja'])}")
 
         print("\n== confirmar la base ==")
+        # La cifra la escribe quien abre la caja: antes venía con la última
+        # base y bastaba pulsar «Confirmar» sin contar (46.100 varios días).
+        campo_base = pg.get_by_label("Base Inicial en Gaveta ($)")
+        ok("el campo de la base arranca vacío", await campo_base.input_value() == "",
+           repr(await campo_base.input_value()))
+        boton_base = pg.get_by_role("button", name=re.compile("Confirmar base de hoy"))
+        ok("y sin escribirla no se puede confirmar", await boton_base.is_disabled())
+        ok("la última base sale solo como referencia", "La última confirmada" in await pg.inner_text("body"))
         await pg.get_by_label("Base Inicial en Gaveta ($)").fill("90000")
+        await pg.get_by_label("Base Inicial en Gaveta ($)").press("Tab")  # el número se confirma al salir del campo
+        await quieta(pg)  # y entonces el botón se enciende
         await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).click()
         await quieta(pg)
         await quieta(pg)
         c = config()
         ok("se guarda", c.get("base_caja_inicial") == "90000" and c.get("base_caja_confirmada_fecha") != "2020-01-01", str(c))
+        hist = [h for h in datos_actuales().get("historial_cambios", [])
+                if h.get("tabla") == "configuracion" and h.get("registro") == "base_caja"]
+        ok("y queda en el historial, con su día y la cifra",
+           len(hist) == 1 and "90.000" in str(hist[0].get("despues")), str(hist))
         ok("y el aviso se va", await pg.locator(".st-key-caja_base_pendiente").count() == 0)
         ok("queda bloqueada", "bloqueada" in await pg.inner_text("body"))
 

@@ -44,7 +44,11 @@ async def main():
         await pg.goto(URL, wait_until="networkidle"); await app_lista(pg)
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click(); await quieta(pg)
         c = pg.get_by_role("button", name=re.compile("Confirmar base de hoy"))
-        if await c.count(): await c.first.click(); await quieta(pg)
+        if await c.count():
+            # La base hay que escribirla: el campo arranca vacío.
+            _b = pg.get_by_label("Base Inicial en Gaveta ($)")
+            await _b.first.fill("50000"); await _b.first.press("Tab"); await quieta(pg)
+            await c.first.click(); await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Registrar Gasto")).click(); await quieta(pg)
 
         await llenar(pg)

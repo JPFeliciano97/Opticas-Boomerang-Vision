@@ -7664,11 +7664,21 @@ elif modulo == "💵 Caja":
                        f"(**${format_currency_co(base_guardada)}**) hasta que la confirmes.")
             st.caption("Se registra una sola vez al día. Queda guardada la hora y el "
                        "usuario que la ingresó, y no vuelve a pedirse aunque entre otra persona.")
+            # VACÍO a propósito. Antes venía con la última base guardada y
+            # bastaba pulsar «Confirmar» sin contar la gaveta: la base se
+            # repetía sola días seguidos (46.100 varios días en diciembre de
+            # 2026). La cifra la tiene que escribir quien abre la caja.
             base_dia_nueva = st.number_input(
                 "Base Inicial en Gaveta ($)", min_value=0,
-                value=base_guardada, step=10000, key="base_caja_dia_input",
+                value=None, step=10000, key="base_caja_dia_input",
+                placeholder="Cuenta la gaveta y escribe la cifra",
             )
-            if st.button("✅ Confirmar base de hoy", type="primary", use_container_width=True):
+            st.caption(f"La última confirmada: ${format_currency_co(base_guardada)}"
+                       + (f" (el {fecha_corta(cfg_base.get('base_caja_confirmada_fecha'))})"
+                          if cfg_base.get("base_caja_confirmada_fecha") else "")
+                       + ". Solo de referencia: escribe la de hoy.")
+            if st.button("✅ Confirmar base de hoy", type="primary", use_container_width=True,
+                         disabled=base_dia_nueva is None):
                 momento = now_co()
                 try:
                     supabase.table("configuracion").upsert([
@@ -7677,6 +7687,15 @@ elif modulo == "💵 Caja":
                         {"clave": "base_caja_confirmada_hora",   "valor": momento.isoformat()},
                         {"clave": "base_caja_confirmada_por",    "valor": st.session_state.get("user_info", {}).get("nombre", "Desconocido")},
                     ]).execute()
+                    # Un renglón por día en el historial (⚙️ Configuración ›
+                    # «Qué se cambió»): configuracion solo guarda la última,
+                    # y sin esto no hay forma de ver qué base se puso cada día.
+                    anotar_cambios(
+                        "configuracion", "base_caja",
+                        {"base_caja": f"{cfg_base.get('base_caja_confirmada_fecha') or '—'} · "
+                                      f"${format_currency_co(base_guardada)}"},
+                        {"base_caja": f"{hoy_str_caja} · "
+                                      f"${format_currency_co(int(base_dia_nueva))}"})
                     st.session_state.base_confirmada_sesion = hoy_str_caja
                     st.session_state.global_toast = (
                         f"Base inicial registrada: ${format_currency_co(int(base_dia_nueva))} "

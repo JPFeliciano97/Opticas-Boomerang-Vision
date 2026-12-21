@@ -53,6 +53,8 @@ async def main():
         _base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await _base.count():
             await _base.first.fill("200000")
+            await _base.first.press("Tab")  # el número se confirma al salir del campo
+            await quieta(pg)  # y entonces el botón se enciende
             await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
             await quieta(pg)
         # El registro de gastos vive en una pestaña dentro del módulo.

@@ -47,8 +47,14 @@ async def main():
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
         await quieta(pg)
         # El módulo pide confirmar la base en gaveta antes de dejar ver nada.
+        # La base hay que escribirla (el campo arranca vacío): la misma
+        # de la base de demo, 50.000.
         conf = pg.get_by_role("button", name=re.compile("Confirmar base de hoy"))
         if await conf.count():
+            campo = pg.get_by_label("Base Inicial en Gaveta ($)")
+            await campo.first.fill("50000")
+            await campo.first.press("Tab")
+            await quieta(pg)
             await conf.first.click()
             await quieta(pg)
 
