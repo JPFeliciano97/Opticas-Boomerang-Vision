@@ -13,9 +13,12 @@ from zoneinfo import ZoneInfo
 BOGOTA = ZoneInfo("America/Bogota")
 MOTIVO_CONTROL = "CONTROL_ANUAL"
 MOTIVO_CUMPLE = "CUMPLEANOS"
+MOTIVO_COBRO = "COBRO"
 # Cuánto tiempo se da por «ya se le escribió» en el control anual: un
 # mes. Pasado eso, si no ha vuelto, toca recordárselo otra vez.
 DIAS_CONTACTO_RECIENTE = 30
+# Un recordatorio de pago se puede repetir antes: a la semana.
+DIAS_COBRO_RECIENTE = 7
 
 
 def dia_co(valor):
@@ -55,6 +58,7 @@ def ya_escrito(fila, motivo, hoy):
     Control anual: si fue en los últimos DIAS_CONTACTO_RECIENTE días.
     Cumpleaños: si fue en este mismo mes y año -- la felicitación es una
     por cumpleaños.
+    Cobro: si fue en los últimos DIAS_COBRO_RECIENTE días.
     """
     if not fila:
         return False
@@ -63,6 +67,8 @@ def ya_escrito(fila, motivo, hoy):
         return False
     if motivo == MOTIVO_CUMPLE:
         return (dia.year, dia.month) == (hoy.year, hoy.month)
+    if motivo == MOTIVO_COBRO:
+        return 0 <= (hoy - dia).days < DIAS_COBRO_RECIENTE
     return 0 <= (hoy - dia).days < DIAS_CONTACTO_RECIENTE
 
 
@@ -87,3 +93,70 @@ def resultado_control(contactos, ultima_visita, desde):
     volvieron = sum(1 for doc, dia in primero.items()
                     if ultima_visita.get(doc) and ultima_visita[doc] > dia)
     return len(primero), volvieron
+
+
+# ---------------------------------------------------------------------
+# Por cobrar
+# ---------------------------------------------------------------------
+# La cartera solo se veía en Analítica, como una cifra: desde el
+# mostrador no había una lista de quién debe para escribirle. En
+# diciembre de 2026 había 3 gafas ENTREGADAS debiendo $1.520.000 (de 32
+# a 106 días) y 5 sin enviar esperando abono.
+
+# Primero lo que más urge: si ya se llevó las gafas, la plata ya salió;
+# si están listas en la óptica, que venga a recogerlas y pague.
+PASOS_COBRO = (
+    ("Entregado", "Ya se llevó las gafas"),
+    ("Recibido en Óptica", "Listas en la óptica: que venga por ellas"),
+    ("En Laboratorio", "En el laboratorio"),
+    ("Pendiente de enviar", "Sin enviar: esperando abono"),
+)
+
+
+def _saldo(valor):
+    try:
+        return int(round(float(valor or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def por_cobrar(ventas, hoy):
+    """
+    Las facturas con saldo, de la más urgente a la menos: por paso
+    (PASOS_COBRO) y, dentro de cada paso, de la más vieja a la más nueva.
+
+    Fuera las anuladas y las del cuaderno viejo: las migradas entraron
+    con su saldo original y sin los pagos posteriores, así que figuran
+    pendientes para siempre (el mismo criterio que la cartera de
+    Analítica).
+    """
+    orden = {paso: i for i, (paso, _) in enumerate(PASOS_COBRO)}
+    textos = dict(PASOS_COBRO)
+    out = []
+    for v in ventas or []:
+        if str(v.get("estado") or "").upper() == "ANULADA":
+            continue
+        numero = str(v.get("numero_factura") or "")
+        if str(v.get("origen") or "").upper() == "LEGADO" or numero.upper().startswith("LEG-"):
+            continue
+        saldo = _saldo(v.get("saldo"))
+        if saldo <= 0:
+            continue
+        paso = str(v.get("estado_lab") or "").strip()
+        if paso not in orden:
+            paso = "Pendiente de enviar"
+        dia = dia_co(v.get("fecha_venta"))
+        out.append({
+            "numero_factura": numero,
+            "documento": str(v.get("paciente_documento") or ""),
+            "nombre": str(v.get("titular_nombre") or "").strip(),
+            "celular": str(v.get("titular_tel") or "").strip(),
+            "saldo": saldo,
+            "total": _saldo(v.get("total")),
+            "dias": (hoy - dia).days if dia else None,
+            "paso": paso,
+            "paso_texto": textos[paso],
+            "orden": orden[paso],
+        })
+    out.sort(key=lambda x: (x["orden"], -(x["dias"] if x["dias"] is not None else -1)))
+    return out

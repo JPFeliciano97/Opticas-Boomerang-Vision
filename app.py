@@ -106,8 +106,8 @@ from nucleo.historial import filas_de_historial
 from nucleo.frecuentes import pagos_frecuentes
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
-from nucleo.crm import (MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co, resultado_control,
-                        ultimo_contacto, ya_escrito)
+from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co,
+                        por_cobrar, resultado_control, ultimo_contacto, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_nombre_laboratorio, trabajo_parado, LIMITE_PARADO,
@@ -11296,10 +11296,10 @@ elif modulo == "📅 CRM y Fidelización":
     if _hay_nombres_rev:
         st.session_state.crm_nombres_visto = True
     _hay_nombres_rev = _hay_nombres_rev or st.session_state.get("crm_nombres_visto", False)
-    _tabs_crm = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio"]
+    _tabs_crm = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "💰 Por cobrar", "📞 Directorio"]
                         + (["🔍 Nombres por revisar"] if _hay_nombres_rev else []))
-    tab_anual, tab_cumple, tab_directorio = _tabs_crm[:3]
-    tab_nombres = _tabs_crm[3] if _hay_nombres_rev else None
+    tab_anual, tab_cumple, tab_cobrar, tab_directorio = _tabs_crm[:4]
+    tab_nombres = _tabs_crm[4] if _hay_nombres_rev else None
 
     # «Ya le escribí». El botón de WhatsApp abre WhatsApp y la app no se
     # entera de nada: dos personas podían escribirle al mismo paciente, y
@@ -11340,14 +11340,15 @@ elif modulo == "📅 CRM y Fidelización":
         return (f"✅ Le escribió {str(fila.get('quien') or 'alguien').split()[0]} "
                 f"el {dia_co(fila.get('cuando')):%d/%m}")
     
-    if "tpl_anual" not in st.session_state:
+    if "tpl_anual" not in st.session_state or "tpl_cobro" not in st.session_state:
         try:
-            tpl_db = supabase.table("configuracion").select("clave,valor").in_("clave", ["tpl_anual","tpl_cumple"]).execute().data or []
+            tpl_db = supabase.table("configuracion").select("clave,valor").in_("clave", ["tpl_anual","tpl_cumple","tpl_cobro"]).execute().data or []
             tpl_map = {r["clave"]: r["valor"] for r in tpl_db}
         except Exception:
             tpl_map = {}
         st.session_state.tpl_anual = tpl_map.get("tpl_anual", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Ha pasado un año desde tu último examen visual y queremos invitarte a tu control anual para cuidar de tu salud visual. ¿Te gustaría agendar una cita?")
         st.session_state.tpl_cumple = tpl_map.get("tpl_cumple", "¡Feliz cumpleaños, [NOMBRE]! 🥳 Te deseamos un día maravilloso de parte de todo el equipo de Boomerang Visión. Queremos regalarte un descuento especial del 20% en tu próximo par de lentes o montura en este mes. ¡Te esperamos!")
+        st.session_state.tpl_cobro = tpl_map.get("tpl_cobro", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Te recordamos que tu factura N° [FACTURA] tiene un saldo pendiente de [SALDO]. Puedes pasar por la óptica cuando quieras. ¡Muchas gracias!")
 
     with tab_anual:
         with st.spinner("Cargando historial de pacientes..."):
@@ -11566,6 +11567,80 @@ elif modulo == "📅 CRM y Fidelización":
                                       on_click=_marcar_escrito,
                                       args=(c["Documento"], MOTIVO_CUMPLE, nombre_corto))
         else: st.info("No hay pacientes registrados con fecha de nacimiento en el mes actual.")
+
+    # ---------------------------------------------------------------
+    # 💰 Por cobrar
+    # ---------------------------------------------------------------
+    # La cartera solo se veía en Analítica, como una cifra. En diciembre
+    # de 2026 había 3 gafas YA ENTREGADAS debiendo $1.520.000 (de 32 a 106
+    # días) y 5 trabajos sin enviar esperando abono, y desde el mostrador
+    # no había una lista de a quién escribirle.
+    with tab_cobrar:
+        try:
+            _con_saldo = consulta(
+                "ventas_facturacion", (("gte", "saldo", 1), ("neq", "estado", "ANULADA")),
+                columnas=("numero_factura,paciente_documento,titular_nombre,titular_tel,"
+                          "saldo,total,fecha_venta,estado_lab,estado,origen"),
+                todas=True)
+        except Exception as _e_pc:
+            _con_saldo = []
+            reportar_fallo("leer las facturas con saldo pendiente", _e_pc)
+        _cobros = por_cobrar(_con_saldo, hoy.date())
+        if not _cobros:
+            st.success("✅ No hay facturas con saldo pendiente.")
+        else:
+            _ult_cobro = ultimo_contacto(_contactos, MOTIVO_COBRO)
+            _entregadas_c = [c for c in _cobros if c["paso"] == "Entregado"]
+            with st.container(key="cifras_cobro"):
+                kc1, kc2, kc3 = st.columns(3)
+            kc1.metric("💰 Por cobrar", f"${format_currency_co(sum(c['saldo'] for c in _cobros))}")
+            kc2.metric("🧾 Facturas con saldo", len(_cobros))
+            kc3.metric("👓 De gafas ya entregadas",
+                       f"${format_currency_co(sum(c['saldo'] for c in _entregadas_c))}",
+                       help="Lo que deben quienes ya se llevaron sus gafas: es lo que "
+                            "más cuesta recuperar.")
+            st.caption("Primero lo que más urge: gafas ya entregadas, luego las que "
+                       "esperan en la óptica, y dentro de cada grupo la deuda más vieja. "
+                       "El pago se registra en 🛍️ Óptica y Facturación › 🔍 Buscar "
+                       "Factura › 💵 Recaudar Saldo. Solo facturas hechas en la app: las "
+                       "del cuaderno viejo no traen sus pagos.")
+            for c in _cobros:
+                _num_c = formatear_numero_factura_display(c["numero_factura"])
+                _cel_c = c["celular"] or (pacientes_idx.get(c["documento"]) or {}).get("celular") or ""
+                _nom_c = c["nombre"] or (pacientes_idx.get(c["documento"]) or {}).get("nombre_completo") or ""
+                _corto_c = (_nom_c.split() or ["cliente"])[0]
+                _msg_c = (st.session_state.tpl_cobro
+                          .replace("[NOMBRE]", _corto_c)
+                          .replace("[FACTURA]", _num_c)
+                          .replace("[SALDO]", f"${format_currency_co(c['saldo'])}"))
+                with st.container(border=True):
+                    pc1, pc2, pc3 = st.columns([3, 2, 2])
+                    pc1.markdown(f"**🧾 Fac N° {_num_c} · {_nom_c.upper() or '—'}**")
+                    _hace_c = ("" if c["dias"] is None else
+                               f" · facturada hace {c['dias']} {'día' if c['dias'] == 1 else 'días'}")
+                    pc1.caption(f"{c['paso_texto']}{_hace_c}")
+                    pc2.markdown(f"Debe **${format_currency_co(c['saldo'])}**")
+                    pc2.caption(f"de ${format_currency_co(c['total'])} · 📱 {_cel_c or '—'}")
+                    if _cel_c:
+                        pc3.link_button("💬 Recordarle por WhatsApp",
+                                        get_whatsapp_link(_cel_c, _msg_c),
+                                        use_container_width=True)
+                        if _hay_contactos and c["documento"]:
+                            _fila_c = _ult_cobro.get(c["documento"])
+                            if ya_escrito(_fila_c, MOTIVO_COBRO, hoy.date()):
+                                pc3.caption(_quien_escribio(_fila_c))
+                            else:
+                                if _fila_c:
+                                    pc3.caption(f"Se le escribió el {dia_co(_fila_c.get('cuando')):%d/%m/%Y}")
+                                pc3.button("✅ Ya le escribí", use_container_width=True,
+                                           key=f"escrito_cobro_{c['numero_factura']}",
+                                           on_click=_marcar_escrito,
+                                           args=(c["documento"], MOTIVO_COBRO, _corto_c))
+                    else:
+                        pc3.button("💬 Recordarle por WhatsApp", disabled=True,
+                                   use_container_width=True,
+                                   key=f"wa_off_cobro_{c['numero_factura']}",
+                                   help="Sin celular registrado")
 
     with tab_directorio:
         # Se detectan pacientes con documento inválido (el mismo tipo de
@@ -13651,14 +13726,15 @@ elif modulo == "⚙️ Configuración":
                                 f"«{_u_n}» y su contraseña.")
                             st.rerun()
 
-    if "tpl_anual" not in st.session_state:
+    if "tpl_anual" not in st.session_state or "tpl_cobro" not in st.session_state:
         try:
-            tpl_db = supabase.table("configuracion").select("clave,valor").in_("clave", ["tpl_anual","tpl_cumple"]).execute().data or []
+            tpl_db = supabase.table("configuracion").select("clave,valor").in_("clave", ["tpl_anual","tpl_cumple","tpl_cobro"]).execute().data or []
             tpl_map = {r["clave"]: r["valor"] for r in tpl_db}
         except Exception:
             tpl_map = {}
         st.session_state.tpl_anual = tpl_map.get("tpl_anual", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Ha pasado un año desde tu último examen visual y queremos invitarte a tu control anual para cuidar de tu salud visual. ¿Te gustaría agendar una cita?")
         st.session_state.tpl_cumple = tpl_map.get("tpl_cumple", "¡Feliz cumpleaños, [NOMBRE]! 🥳 Te deseamos un día maravilloso de parte de todo el equipo de Boomerang Visión. Queremos regalarte un descuento especial del 20% en tu próximo par de lentes o montura en este mes. ¡Te esperamos!")
+        st.session_state.tpl_cobro = tpl_map.get("tpl_cobro", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Te recordamos que tu factura N° [FACTURA] tiene un saldo pendiente de [SALDO]. Puedes pasar por la óptica cuando quieras. ¡Muchas gracias!")
 
     with tab_labs:
         st.markdown("### 🧪 Laboratorios externos")
@@ -13780,10 +13856,15 @@ elif modulo == "⚙️ Configuración":
                    "Sirve para no decirle «ha pasado un año» a quien lleva seis sin "
                    "aparecer. Ejemplo: «Han pasado [TIEMPO] desde tu último examen».")
         st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=150)
+        st.session_state.tpl_cobro = st.text_area(
+            "Plantilla Cobro de saldo", value=st.session_state.tpl_cobro, height=150)
+        st.caption("Para CRM › 💰 Por cobrar. Además de [NOMBRE] puedes usar [FACTURA] "
+                   "(el número) y [SALDO] (lo que debe, con su signo de pesos).")
         if st.button("💾 Guardar Plantillas", type="primary", use_container_width=True):
             try:
                 supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
+                supabase.table("configuracion").upsert({"clave": "tpl_cobro", "valor": st.session_state.tpl_cobro}).execute()
                 st.toast("Plantillas guardadas.", icon="✅", duration=3)
             except Exception as e:
                 # Antes esto mostraba st.success: un mensaje verde para un

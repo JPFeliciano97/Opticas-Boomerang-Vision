@@ -11,8 +11,8 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.crm import (MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co,  # noqa: E402
-                        resultado_control, ultimo_contacto, ya_escrito)
+from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co,  # noqa: E402
+                        por_cobrar, resultado_control, ultimo_contacto, ya_escrito)
 
 HOY = datetime.date(2026, 12, 20)
 
@@ -59,5 +59,33 @@ escritos, volvieron = resultado_control(filas, visitas, datetime.date(2026, 10, 
 ok("cuenta a cada paciente una vez, solo por control, desde la fecha",
    escritos == 3, str(escritos))
 ok("volvió quien tuvo consulta después del primer mensaje", volvieron == 1, str(volvieron))
+
+print("\n== por cobrar ==")
+_ventas = [
+    {"numero_factura": "10", "saldo": 100000, "estado_lab": "Pendiente de enviar",
+     "fecha_venta": "2026-11-01T10:00:00-05:00", "total": 300000},
+    {"numero_factura": "11", "saldo": 50000, "estado_lab": "Entregado",
+     "fecha_venta": "2026-12-01T10:00:00-05:00"},
+    {"numero_factura": "12", "saldo": 80000, "estado_lab": "Entregado",
+     "fecha_venta": "2026-10-01T10:00:00-05:00"},
+    {"numero_factura": "13", "saldo": 70000, "estado_lab": "Recibido en Óptica",
+     "fecha_venta": "2026-12-10T10:00:00-05:00"},
+    {"numero_factura": "LEG-1", "saldo": 50000, "estado_lab": "Entregado", "origen": "LEGADO"},
+    {"numero_factura": "14", "saldo": 0, "estado_lab": "Entregado"},
+    {"numero_factura": "15", "saldo": 9000, "estado": "ANULADA"},
+    {"numero_factura": "16", "saldo": 20000, "estado_lab": None,
+     "fecha_venta": "2026-12-19T10:00:00-05:00"},
+]
+_c = por_cobrar(_ventas, HOY)
+ok("fuera pagadas, anuladas y del cuaderno viejo",
+   [x["numero_factura"] for x in _c] == ["12", "11", "13", "10", "16"],
+   str([x["numero_factura"] for x in _c]))
+ok("primero las entregadas, la más vieja delante", _c[0]["numero_factura"] == "12")
+ok("con sus días", _c[0]["dias"] == 80, str(_c[0]["dias"]))
+ok("sin estado cuenta como sin enviar", _c[-1]["paso"] == "Pendiente de enviar")
+_f = {"cuando": "2026-12-15T10:00:00-05:00", "motivo": MOTIVO_COBRO}
+ok("un recordatorio de pago vale una semana", ya_escrito(_f, MOTIVO_COBRO, HOY))
+ok("a los 8 días se puede recordar otra vez",
+   not ya_escrito({"cuando": "2026-12-12T10:00:00-05:00"}, MOTIVO_COBRO, HOY))
 
 terminar()

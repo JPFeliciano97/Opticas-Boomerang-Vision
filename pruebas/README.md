@@ -157,6 +157,7 @@ Las del navegador (la app de verdad, con clics de verdad):
 | `prueba_cuadre.py` | Que cada movimiento de caja se cuente en su día y por su medio de pago. |
 | `prueba_doble_clic.py` | Que un doble clic no registre el gasto dos veces, y que se pueda registrar dos veces a propósito. |
 | `prueba_arriendo_apto.py` | El gasto de ARRIENDO APTO partido en dos mitades de nómina. |
+| `prueba_por_cobrar_crm.py` | CRM › Por cobrar: cuadra con la cartera, ordena primero las gafas ya entregadas y la deuda más vieja, el WhatsApp lleva factura y saldo, y «Ya le escribí» queda anotado. |
 | `prueba_paciente_rapido.py` | El registro rápido de Nueva Venta guarda la fecha de nacimiento (y la edad) y no la vuelve a pedir. |
 | `prueba_dp_y_altura.py` | La DP (DNP de cada ojo) se avisa si falta en el Consultorio y se puede anotar en la venta; la altura focal se recuerda al facturar con adición y se anota después en Control de Trabajos. |
 | `prueba_estancados.py` | El aviso de trabajos parados: por paso (sin enviar, en el laboratorio, sin recoger), con sus facturas, sin los migrados, y el filtro «⏳ Parados». |
