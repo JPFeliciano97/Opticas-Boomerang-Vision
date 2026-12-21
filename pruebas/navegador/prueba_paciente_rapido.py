@@ -1,0 +1,76 @@
+"""
+Registrar un paciente nuevo desde Nueva Venta, con su fecha de nacimiento.
+
+Quien compra con fórmula de otro lado no pasa por el Consultorio: se
+registra aquí. Sin fecha de nacimiento no sale en Cumpleaños, y en
+diciembre de 2026 así entraron 11 de los 15 pacientes nuevos sin ella.
+
+  · El registro rápido pide la fecha (opcional) y la guarda con la edad.
+  · Con la fecha ya puesta, el recuadro «A esta ficha le falta…» no la
+    vuelve a pedir.
+"""
+import asyncio
+import re
+import pathlib
+import sys
+
+from playwright.async_api import async_playwright
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
+from comun import (app_corriendo, datos_actuales, entrar, exige_navegador,  # noqa: E402
+                   ok, poner_fecha, quieta, terminar)
+
+DOC = "1099888777"
+
+
+async def escribir(pg, etiqueta, valor):
+    c = pg.locator(f'input[aria-label="{etiqueta}"]').first
+    await c.fill(str(valor))
+    await c.press("Tab")
+    await quieta(pg)
+
+
+async def main(url):
+    async with async_playwright() as p:
+        nav = await p.chromium.launch(executable_path=exige_navegador())
+        pg = await nav.new_page(viewport={"width": 1450, "height": 1300})
+        errores = []
+        pg.on("pageerror", lambda e: errores.append(str(e)))
+        await entrar(pg, url)
+
+        await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
+        await quieta(pg)
+        await escribir(pg, "🔍 Buscar Cédula del Paciente:", DOC)
+        ok("un documento nuevo abre el registro rápido",
+           "Registrar Paciente para Alimentar" in await pg.inner_text("body"))
+        ok("y pide la fecha de nacimiento",
+           "Fecha de nacimiento (Opcional)" in await pg.inner_text("body"))
+        await escribir(pg, "Nombre Completo *", "PACIENTE DE PRUEBA")
+        await escribir(pg, "Celular *", "3009998877")
+        await poner_fecha(pg, "15/03/1980")
+        await pg.get_by_role("button", name=re.compile("Guardar y Alimentar")).click()
+        await quieta(pg)
+
+        pac = next((x for x in datos_actuales().get("pacientes", [])
+                    if x.get("documento") == DOC), None)
+        ok("el paciente se guardó", pac is not None)
+        if pac:
+            ok("con su fecha de nacimiento", str(pac.get("fecha_nacimiento"))[:10] == "1980-03-15",
+               repr(pac.get("fecha_nacimiento")))
+            ok("y la edad calculada", str(pac.get("edad")).isdigit() and int(pac["edad"]) >= 46,
+               repr(pac.get("edad")))
+        cuerpo = await pg.inner_text("body")
+        ok("queda encontrado para facturar", "Paciente Encontrado" in cuerpo)
+        ok("y no se le vuelve a pedir la fecha", "fecha de nacimiento" not in cuerpo.split(
+            "Paciente Encontrado")[-1].lower().split("n° de factura")[0])
+
+        ok("ningún error de Streamlit en pantalla",
+           await pg.locator('[data-testid="stException"]').count() == 0)
+        ok("sin errores de javascript", not errores, str(errores[:2]))
+        await nav.close()
+
+
+if __name__ == "__main__":
+    with app_corriendo() as app:
+        asyncio.run(main(app.url))
+    terminar()

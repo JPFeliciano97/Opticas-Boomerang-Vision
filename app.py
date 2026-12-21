@@ -4141,6 +4141,7 @@ if "trigger_clear_producto" in st.session_state and st.session_state.trigger_cle
 if "trigger_clear_paciente_rapido" in st.session_state and st.session_state.trigger_clear_paciente_rapido:
     for k in ["q_nom_nuevo", "q_cel_nuevo", "q_dir_nuevo"]:
         if k in st.session_state: st.session_state[k] = ""
+    st.session_state.q_nac_nuevo = None
     st.session_state.trigger_clear_paciente_rapido = False
 
 if "trigger_clear_editar" in st.session_state and st.session_state.trigger_clear_editar:
@@ -5574,15 +5575,31 @@ elif modulo == "🛍️ Óptica y Facturación":
                     q_nom = st.text_input("Nombre Completo *", value=nombre_sugerido, key="q_nom_nuevo").upper()
                     q_cel = st.text_input("Celular *", value=cel_sugerido, key="q_cel_nuevo").upper()
                     q_dir = st.text_input("Dirección (Opcional)", key="q_dir_nuevo").upper()
+                    # Sin fecha de nacimiento el paciente no sale en
+                    # Cumpleaños. En diciembre de 2026, 11 de los 15
+                    # pacientes nuevos sin ella entraron por aquí (con
+                    # fórmula externa, sin pasar por el Consultorio): se
+                    # pedía después, en un recuadro aparte que se saltaba.
+                    q_nac = st.date_input("Fecha de nacimiento (Opcional)", value=None,
+                                          key="q_nac_nuevo",
+                                          min_value=datetime(1900, 1, 1).date(),
+                                          max_value=now_co().date(), format="DD/MM/YYYY")
                     if st.button("Guardar y Alimentar Base de Datos") and q_nom and q_cel:
                         if not documento_parece_valido(search_doc):
                             st.error(f"⚠️ '{search_doc}' no parece un documento válido -- revisa lo que "
                                      f"buscaste arriba antes de continuar.")
                         else:
-                            supabase.table("pacientes").insert({
+                            _nuevo_pac = {
                                 "documento": search_doc, "nombre_completo": q_nom, "celular": q_cel, 
                                 "direccion": q_dir, "habeas_data": True, "habeas_data_fecha": now_co().isoformat()
-                            }).execute()
+                            }
+                            if q_nac:
+                                _hoy_q = now_co().replace(tzinfo=None).date()
+                                _nuevo_pac["fecha_nacimiento"] = str(q_nac)
+                                _nuevo_pac["edad"] = str(_hoy_q.year - q_nac.year
+                                                         - ((_hoy_q.month, _hoy_q.day)
+                                                            < (q_nac.month, q_nac.day)))
+                            supabase.table("pacientes").insert(_nuevo_pac).execute()
                             # st.success aquí no se llegaba a ver: el rerun de
                             # abajo se lo llevaba. El aviso flotante sí sobrevive.
                             st.session_state.global_toast = f"Paciente {q_nom} guardado."
