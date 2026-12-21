@@ -17,7 +17,8 @@ from comun import ok, terminar  # noqa: E402
 
 from nucleo.trabajos import (EN_LAB, ENTREGADO, PENDIENTE, RECIBIDO,  # noqa: E402
                              agrupar_por_laboratorio, problema_para_avanzar,
-                             siguiente_estado, texto_avanzar)
+                             siguiente_estado, texto_avanzar,
+                             trabajo_parado)
 
 print("== el paso siguiente ==")
 ok("pendiente -> en el laboratorio", siguiente_estado(PENDIENTE) == EN_LAB)
@@ -59,5 +60,18 @@ ok("agrupa por laboratorio, escrito como sea",
 ok("cada laboratorio aparte", [t["numero_factura"] for t in g.get("VISIONLAB", [])] == ["3"])
 ok("sin los que están en otro paso, sin laboratorio, ni los migrados",
    sorted(n["numero_factura"] for ts in g.values() for n in ts) == ["1", "2", "3"])
+
+print("\n== parados, según el paso ==")
+ok("pendiente 7 días: todavía no", trabajo_parado({"estado_lab": PENDIENTE}, 7) is None)
+ok("pendiente 8 días: sin enviar", trabajo_parado({"estado_lab": PENDIENTE}, 8) == (PENDIENTE, "SIN ENVIAR"))
+ok("con saldo y «PENDIENTE ABONO»: esperando abono",
+   trabajo_parado({"estado_lab": PENDIENTE, "saldo": 370000, "fecha_entrega": "PENDIENTE ABONO"}, 63)
+   == (PENDIENTE, "ESPERANDO ABONO"))
+ok("en el laboratorio 15 días: todavía no", trabajo_parado({"estado_lab": EN_LAB}, 15) is None)
+ok("en el laboratorio 16 días: sí", trabajo_parado({"estado_lab": EN_LAB}, 16) == (EN_LAB, "EN EL LABORATORIO"))
+ok("llegado y sin recoger", trabajo_parado({"estado_lab": RECIBIDO}, 32) == (RECIBIDO, "SIN RECOGER"))
+ok("entregado nunca", trabajo_parado({"estado_lab": ENTREGADO}, 400) is None)
+ok("los migrados no cuentan", trabajo_parado({"estado_lab": PENDIENTE, "origen": "LEGADO"}, 900) is None)
+ok("sin fecha de venta, nada", trabajo_parado({"estado_lab": PENDIENTE}, None) is None)
 
 terminar()

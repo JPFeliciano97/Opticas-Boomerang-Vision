@@ -108,7 +108,8 @@ from nucleo.crm import (MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co, resultado_control
                         ultimo_contacto, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
-                             estado_de, problema_para_avanzar, siguiente_estado,
+                             estado_de, problema_nombre_laboratorio, trabajo_parado, LIMITE_PARADO,
+                             problema_para_avanzar, siguiente_estado,
                              texto_avanzar)
 # Los dos filtros de Control de Trabajos que no son un estado.
 TRAB_POR_ENTREGAR, TRAB_TODOS = "Por entregar", "Todos"
@@ -2605,7 +2606,8 @@ def registrar_laboratorio(nombre):
     se pueda ELEGIR en vez de volver a escribirlo. Devuelve True si de
     verdad lo añadió."""
     nombre = str(nombre or "").strip().upper()
-    if not nombre or nombre in opciones_laboratorios(incluir_ocultos=True):
+    if (not nombre or problema_nombre_laboratorio(nombre)
+            or nombre in opciones_laboratorios(incluir_ocultos=True)):
         return False
     try:
         supabase.table("laboratorios").insert({"nombre": nombre}).execute()
@@ -7664,11 +7666,21 @@ elif modulo == "💵 Caja":
                        f"(**${format_currency_co(base_guardada)}**) hasta que la confirmes.")
             st.caption("Se registra una sola vez al día. Queda guardada la hora y el "
                        "usuario que la ingresó, y no vuelve a pedirse aunque entre otra persona.")
+            # VACÍO a propósito. Antes venía con la última base guardada y
+            # bastaba pulsar «Confirmar» sin contar la gaveta: la base se
+            # repetía sola días seguidos (46.100 varios días en diciembre de
+            # 2026). La cifra la tiene que escribir quien abre la caja.
             base_dia_nueva = st.number_input(
                 "Base Inicial en Gaveta ($)", min_value=0,
-                value=base_guardada, step=10000, key="base_caja_dia_input",
+                value=None, step=10000, key="base_caja_dia_input",
+                placeholder="Cuenta la gaveta y escribe la cifra",
             )
-            if st.button("✅ Confirmar base de hoy", type="primary", use_container_width=True):
+            st.caption(f"La última confirmada: ${format_currency_co(base_guardada)}"
+                       + (f" (el {fecha_corta(cfg_base.get('base_caja_confirmada_fecha'))})"
+                          if cfg_base.get("base_caja_confirmada_fecha") else "")
+                       + ". Solo de referencia: escribe la de hoy.")
+            if st.button("✅ Confirmar base de hoy", type="primary", use_container_width=True,
+                         disabled=base_dia_nueva is None):
                 momento = now_co()
                 try:
                     supabase.table("configuracion").upsert([
@@ -7677,6 +7689,15 @@ elif modulo == "💵 Caja":
                         {"clave": "base_caja_confirmada_hora",   "valor": momento.isoformat()},
                         {"clave": "base_caja_confirmada_por",    "valor": st.session_state.get("user_info", {}).get("nombre", "Desconocido")},
                     ]).execute()
+                    # Un renglón por día en el historial (⚙️ Configuración ›
+                    # «Qué se cambió»): configuracion solo guarda la última,
+                    # y sin esto no hay forma de ver qué base se puso cada día.
+                    anotar_cambios(
+                        "configuracion", "base_caja",
+                        {"base_caja": f"{cfg_base.get('base_caja_confirmada_fecha') or '—'} · "
+                                      f"${format_currency_co(base_guardada)}"},
+                        {"base_caja": f"{hoy_str_caja} · "
+                                      f"${format_currency_co(int(base_dia_nueva))}"})
                     st.session_state.base_confirmada_sesion = hoy_str_caja
                     st.session_state.global_toast = (
                         f"Base inicial registrada: ${format_currency_co(int(base_dia_nueva))} "
@@ -9338,7 +9359,7 @@ elif modulo == "🔬 Control de Trabajos":
         # como la de arranque.
         col_b3, col_b4 = st.columns(2)
         FILTROS_ENTREGA = ["Todas", "🔴 Atrasadas", "📅 Se entregan hoy",
-                           "Próximos 7 días", "Sin fecha acordada"]
+                           "Próximos 7 días", "Sin fecha acordada", "⏳ Parados"]
         filtro_entrega = col_b3.selectbox("Filtrar por entrega:", FILTROS_ENTREGA,
                                           key="filtro_entrega_trab")
         orden_trab = col_b4.selectbox(
@@ -9347,6 +9368,11 @@ elif modulo == "🔬 Control de Trabajos":
         col_b3.caption("Los ya entregados no cuentan como atrasados.")
         
         trabajos_todos = list(_trabajos_cacheados(filtro_estado, search_fac_lab))
+        # Lo parado se cuenta antes de filtrar por entrega: el aviso de
+        # arriba no debe cambiar según qué filtro se tenga puesto.
+        _parados = [(t, trabajo_parado(t, dias_abierto(t))) for t in trabajos_todos]
+        _parados = [(t, p) for t, p in _parados if p]
+        _ids_parados = {t.get("numero_factura") for t, _ in _parados}
         # Se ordena en Python por el valor numérico real de la factura
         # (no por fecha_venta como texto, que puede tener inconsistencias
         # de formato entre facturas nuevas y migradas). Como TRABAJOS.xlsx
@@ -9363,6 +9389,8 @@ elif modulo == "🔬 Control de Trabajos":
             def _casa_entrega(t):
                 if str(t.get("estado_lab") or "") == ESTADO_LAB_ENTREGADO:
                     return False
+                if filtro_entrega.endswith("Parados"):
+                    return t.get("numero_factura") in _ids_parados
                 _e, _ = estado_entrega(t.get("fecha_entrega"))
                 if filtro_entrega.endswith("Atrasadas"):
                     return _e == "atrasado"
@@ -9412,20 +9440,42 @@ elif modulo == "🔬 Control de Trabajos":
         def _es_migrado(t):
             return str((t or {}).get("origen") or "").upper() == "LEGADO"
 
-        _estancados = [t for t in trabajos_todos
-                       if (dias_abierto(t) or 0) > DIAS_TRABAJO_ESTANCADO
-                       and not _es_migrado(t)]
         _estancados_migrados = [t for t in trabajos_todos
                                 if (dias_abierto(t) or 0) > DIAS_TRABAJO_ESTANCADO
                                 and _es_migrado(t)]
-        if _estancados:
-            _mas_viejo = max(dias_abierto(t) or 0 for t in _estancados)
+        # Lo parado, por paso y con lo que hay que hacer en cada uno. Un
+        # solo «más de 60 días sin entregar» no distinguía un trabajo que
+        # nadie mandó al laboratorio de uno que el cliente no ha recogido,
+        # y con ese límite, de 10 trabajos parados avisaba de uno.
+        if _parados:
+            _por_paso = {}
+            for _t, (_paso, _) in _parados:
+                _por_paso.setdefault(_paso, []).append(_t)
+            _que_hacer = {
+                TRAB_PENDIENTE: (f"sin enviar al laboratorio (más de "
+                                 f"{LIMITE_PARADO[TRAB_PENDIENTE]} días)"),
+                TRAB_EN_LAB: (f"en el laboratorio hace más de "
+                              f"{LIMITE_PARADO[TRAB_EN_LAB]} días: pregunta cómo van"),
+                TRAB_RECIBIDO: (f"en la óptica hace más de "
+                                f"{LIMITE_PARADO[TRAB_RECIBIDO]} días sin recoger: "
+                                f"llama al cliente"),
+            }
+            _lineas = []
+            for _paso in (TRAB_PENDIENTE, TRAB_EN_LAB, TRAB_RECIBIDO):
+                _ts = sorted(_por_paso.get(_paso, []),
+                             key=lambda x: -(dias_abierto(x) or 0))
+                if not _ts:
+                    continue
+                _nums = ", ".join(
+                    f"#{formatear_numero_factura_display(x.get('numero_factura'))}"
+                    for x in _ts[:8]) + (f" y {len(_ts) - 8} más" if len(_ts) > 8 else "")
+                _lineas.append(f"- **{len(_ts)}** {_que_hacer[_paso]}: {_nums}")
             st.warning(
-                f"⏳ **{len(_estancados)}{pl(len(_estancados), ' trabajo(s)')}** {pl(len(_estancados), 'lleva(n)')} más de "
-                f"{DIAS_TRABAJO_ESTANCADO} días sin darse por entregados "
-                f"(el más antiguo, {_mas_viejo} días). Normalmente es que ya se "
-                f"entregaron y quedó el estado sin cambiar. Van marcados abajo "
-                f"con ⏳."
+                f"⏳ **{len(_parados)}{pl(len(_parados), ' trabajo(s)')} "
+                f"{pl(len(_parados), 'parado(s)')}**, contando desde la venta:\n"
+                + "\n".join(_lineas)
+                + "\n\nSi ya se entregó y quedó el estado sin cambiar, avánzalo. "
+                  "Para verlos solos: «Filtrar por entrega» › ⏳ Parados."
             )
         if _estancados_migrados:
             # No se esconden, se dicen aparte: el dato existe y alguien
@@ -9548,12 +9598,13 @@ elif modulo == "🔬 Control de Trabajos":
                     # El sello sigue al recuento: si el migrado no cuenta
                     # arriba, tampoco se marca abajo. Marcarlo sin contarlo
                     # haría ver 98 sellos bajo un aviso que dice 21.
-                    if (_dias_ab or 0) > DIAS_TRABAJO_ESTANCADO and not _es_migrado(t):
+                    _parado_t = trabajo_parado(t, _dias_ab)
+                    if _parado_t:
                         _sello_viejo = (
                             f'<span style="background-color:#fff3e0; color:#e65100;'
                             f' padding:4px 12px; border-radius:20px; font-weight:700;'
                             f' font-size:0.8em; letter-spacing:0.6px; margin-left:8px;">'
-                            f'⏳ {_dias_ab} DÍAS SIN ENTREGAR</span>')
+                            f'⏳ {_dias_ab} DÍAS · {_parado_t[1]}</span>')
                     st.markdown(
                         f'<div style="height:6px; background:{border_color}; border-radius:3px;'
                         f' margin:0 0 12px 0;"></div>'
@@ -9611,7 +9662,11 @@ elif modulo == "🔬 Control de Trabajos":
                         nuevo_lab_sel = str(nuevo_lab_sel or "NO ASIGNADO").strip().upper()
                         # Si se escribió uno nuevo, se avisa del parecido ANTES
                         # de guardar: es donde se cuelan las erratas.
-                        if nuevo_lab_sel not in _opc_lab_t:
+                        _lab_malo_t = (problema_nombre_laboratorio(nuevo_lab_sel)
+                                       if nuevo_lab_sel not in _opc_lab_t else None)
+                        if _lab_malo_t:
+                            st.warning(f"⚠️ {_lab_malo_t}")
+                        elif nuevo_lab_sel not in _opc_lab_t:
                             _parecido_t = laboratorio_parecido(nuevo_lab_sel)
                             if _parecido_t:
                                 st.warning(f"⚠️ «{nuevo_lab_sel}» se parece mucho a "
@@ -9633,7 +9688,7 @@ elif modulo == "🔬 Control de Trabajos":
                         _t_av = dict(t, laboratorio=_lab_av)
                         _txt_av = texto_avanzar(_t_av)
                         if _txt_av:
-                            _prob_av = problema_para_avanzar(_t_av)
+                            _prob_av = _lab_malo_t or problema_para_avanzar(_t_av)
                             if st.button(_txt_av, key=f"avanzar_{fac_id}",
                                          use_container_width=True, disabled=bool(_prob_av),
                                          help=_prob_av):
@@ -9667,7 +9722,8 @@ elif modulo == "🔬 Control de Trabajos":
                             st.caption(f"📋 Orden Lab: `{orden_lab_act}`")
 
                         if nuevo_est != est_act or nuevo_lab_sel != lab_act or nuevo_orden_lab != orden_lab_act:
-                            if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary"):
+                            if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary",
+                                         disabled=bool(_lab_malo_t)):
                                 _upd_trab = {
                                     "estado_lab": nuevo_est,
                                     "laboratorio": nuevo_lab_sel if nuevo_lab_sel != "NO ASIGNADO" else None,
@@ -10108,7 +10164,11 @@ elif modulo == "🧾 Pagos a Laboratorios":
                 key="lab_nueva_factura_sel",
                 placeholder="Elige el laboratorio, o escribe uno nuevo")
             _lab_final = str(_lab_sel or "").strip().upper()
-            if _lab_final and _lab_final not in _opciones_lab:
+            _lab_malo_f = (problema_nombre_laboratorio(_lab_final)
+                           if _lab_final not in _opciones_lab else None)
+            if _lab_malo_f:
+                st.warning(f"⚠️ {_lab_malo_f}")
+            elif _lab_final and _lab_final not in _opciones_lab:
                 _parecido_f = laboratorio_parecido(_lab_final)
                 if _parecido_f:
                     st.warning(f"⚠️ «{_lab_final}» se parece mucho a **{_parecido_f}**, "
@@ -10151,6 +10211,8 @@ elif modulo == "🧾 Pagos a Laboratorios":
                         and _num_lab]
                 if not _lab_final:
                     st.warning("⚠️ Falta el laboratorio.")
+                elif _lab_malo_f:
+                    st.warning(f"⚠️ {_lab_malo_f}")
                 elif _total_f <= 0:
                     st.warning("⚠️ El total tiene que ser mayor que cero.")
                 elif _dup:
@@ -13460,14 +13522,17 @@ elif modulo == "⚙️ Configuración":
         # El parecido se avisa mientras se escribe: después de guardar ya
         # hay dos laboratorios donde debía haber uno.
         _parecido_nuevo = laboratorio_parecido(nuevo_lab, _nombres_cat) if nuevo_lab else None
+        _lab_malo_c = problema_nombre_laboratorio(nuevo_lab)
         if nuevo_lab and nuevo_lab in _nombres_cat:
             st.info(f"**{nuevo_lab}** ya está en la lista.")
+        elif _lab_malo_c:
+            st.warning(f"⚠️ {_lab_malo_c}")
         elif _parecido_nuevo:
             st.warning(f"⚠️ «{nuevo_lab}» se parece mucho a **{_parecido_nuevo}**, "
                        f"que ya existe. Así fue como entró «CERLENS» cuando ya "
                        f"estaba CERLENTS. Si es el mismo, no lo añadas.")
         if st.button("➕ Añadir Laboratorio", type="primary", use_container_width=True,
-                     disabled=not nuevo_lab or nuevo_lab in _nombres_cat):
+                     disabled=not nuevo_lab or nuevo_lab in _nombres_cat or bool(_lab_malo_c)):
             if registrar_laboratorio(nuevo_lab):
                 st.session_state.global_toast = f"{nuevo_lab} añadido."
                 st.session_state.trigger_clear_laboratorio = True

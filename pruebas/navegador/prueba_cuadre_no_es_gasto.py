@@ -94,6 +94,8 @@ async def main(url):
         base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await base.count():
             await base.first.fill(str(BASE))
+            await base.first.press("Tab")  # el número se confirma al salir del campo
+            await quieta(pg)  # y entonces el botón se enciende
             await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
             await quieta(pg)
         await quieta(pg)

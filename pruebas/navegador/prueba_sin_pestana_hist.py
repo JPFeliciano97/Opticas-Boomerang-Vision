@@ -38,12 +38,10 @@ async def main():
         for modulo, esperadas in [("Consultorio", 4), ("Óptica y Facturación", 3)]:
             print(f"\n== {modulo} ==")
             await pg.get_by_role("button", name=re.compile(modulo)).first.click()
-            # esperar a que el encabezado del modulo cambie de verdad
-            for _ in range(30):
-                await pg.wait_for_timeout(1000)
-                cuerpo = await pg.inner_text("body")
-                if modulo.split()[0].upper() in cuerpo.upper():
-                    break
+            # El nombre del módulo ya está en el menú lateral antes del clic,
+            # así que buscarlo en la página no dice nada: hay que esperar a
+            # que Streamlit termine de pintar el módulo nuevo.
+            await quieta(pg)
             pest = [t.strip() for t in await pg.get_by_role("tab").all_inner_texts()]
             print(f"  {len(pest)} pestañas: {pest}")
             ok(f"{modulo}: sin pestaña Historial",

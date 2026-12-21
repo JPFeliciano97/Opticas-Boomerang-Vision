@@ -41,6 +41,20 @@ def laboratorio_de(trabajo):
     return lab if lab and lab != SIN_LAB else None
 
 
+def problema_nombre_laboratorio(nombre):
+    """Por qué lo escrito no sirve como laboratorio nuevo, o None.
+
+    El desplegable deja escribir uno nuevo, y así entró «0» al catálogo
+    y quedó como el laboratorio de un trabajo. Un nombre de verdad tiene
+    al menos dos letras."""
+    t = str(nombre or "").strip()
+    if not t or t.upper() == SIN_LAB:
+        return None
+    if sum(c.isalpha() for c in t) < 2:
+        return f"«{t}» no parece un laboratorio: escribe su nombre."
+    return None
+
+
 def texto_avanzar(trabajo):
     """Lo que dice el botón: el paso que se va a dar, en palabras."""
     sig = siguiente_estado(estado_de(trabajo))
@@ -87,6 +101,40 @@ def agrupar_por_laboratorio(trabajos, estado):
             continue
         grupos.setdefault(lab, []).append(t)
     return dict(sorted(grupos.items()))
+
+
+# Cuántos días puede llevar un trabajo, contando desde la venta, antes
+# de que se le pregunte por él. Antes había un solo límite, 60 días sin
+# entregar, y en diciembre de 2026 de los 10 trabajos parados de verdad
+# solo avisaba de uno. Cada paso tiene su ritmo: enviarlo al laboratorio
+# es cosa de días; el laboratorio tarda, como mucho, un par de semanas.
+LIMITE_PARADO = {PENDIENTE: 7, EN_LAB: 15, RECIBIDO: 15}
+
+
+def trabajo_parado(trabajo, dias):
+    """
+    Si el trabajo lleva demasiado en su paso, (paso, sello) o None. El
+    sello es la etiqueta corta de la tarjeta: SIN ENVIAR, ESPERANDO
+    ABONO, EN EL LABORATORIO o SIN RECOGER.
+
+    `dias` son los días desde la venta (dias_abierto). Los migrados no
+    cuentan: entraron con el estado del día del volcado y nadie los va a
+    mover uno a uno.
+    """
+    if es_migrado(trabajo) or dias is None:
+        return None
+    paso = estado_de(trabajo)
+    limite = LIMITE_PARADO.get(paso)
+    if limite is None or dias <= limite:
+        return None
+    if paso == PENDIENTE:
+        entrega = str(trabajo.get("fecha_entrega") or "").upper()
+        if _entero(trabajo.get("saldo")) > 0 and "ABONO" in entrega:
+            return paso, "ESPERANDO ABONO"
+        return paso, "SIN ENVIAR"
+    if paso == EN_LAB:
+        return paso, "EN EL LABORATORIO"
+    return paso, "SIN RECOGER"
 
 
 def _entero(valor):
