@@ -222,6 +222,73 @@ st.markdown("""
             border-radius: 4px !important;
         }
 
+        /* Aviso de confirmación («Gasto guardado», «Factura actualizada»...).
+           El toast de Streamlit salía pequeño en la esquina de arriba a la
+           derecha y casi nadie lo veía: editando una factura, había que
+           subir hasta arriba para saber si se había guardado. Aquí: una
+           burbuja verde flotante abajo al centro, cerca del botón que se
+           acaba de tocar, en PC y en el teléfono. Se va sola (3 s). Queda
+           por debajo de la lupa del Historial (bottom 76-86 px), no encima. */
+        [data-testid="stToastContainer"] {
+            left: 50% !important;
+            right: auto !important;
+            top: auto !important;
+            bottom: max(20px, env(safe-area-inset-bottom)) !important;
+            transform: translateX(-50%) !important;
+            width: max-content !important;
+            max-width: calc(100vw - 24px) !important;
+            margin: 0 !important;
+            z-index: 1000002 !important;
+        }
+        /* Streamlit le pone márgenes propios a la lista de avisos: en el
+           teléfono la corrían 16 px a la derecha. */
+        [data-testid="stToastContainer"] ol,
+        [data-testid="stToastContainer"] li {
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        [data-testid="stToast"] {
+            width: auto !important;
+            max-width: calc(100vw - 24px) !important;
+            margin: 0 !important;
+            box-sizing: border-box !important;
+            background: #1e8e5a !important;
+            border: none !important;
+            border-radius: 999px !important;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
+            padding: 12px 22px !important;
+            animation: bv-aviso-entra 0.25s ease-out;
+        }
+        /* Icono y texto en la misma línea, centrados: Streamlit deja el
+           texto con un margen de arriba y en la píldora quedaba más bajo
+           que el ✅ y cortado por abajo. */
+        [data-testid="stToast"] > div {
+            display: flex !important;
+            align-items: center !important;
+            gap: 10px !important;
+        }
+        [data-testid="stToast"] > div > div,
+        [data-testid="stToastText"],
+        [data-testid="stToastText"] [data-testid="stMarkdownContainer"] {
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        [data-testid="stToast"] [data-testid="stToastText"] p {
+            font-size: 1rem !important;
+            font-weight: 600 !important;
+            line-height: 1.35 !important;
+            color: #ffffff !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        /* Sin la ✕: se va sola, y en una píldora la equis estorba. */
+        [data-testid="stToast"] button { display: none !important; }
+        [data-testid="stToastDynamicIcon"] { font-size: 1.25rem !important; }
+        @keyframes bv-aviso-entra {
+            from { opacity: 0; transform: translateY(14px); }
+            to   { opacity: 1; transform: translateY(0); }
+        }
+
         /* --- 3. Tipografía general --- */
         h1, h2, h3, h4, h5, h6 {
             color: #000000 !important;
@@ -4030,7 +4097,10 @@ if "trigger_clear_venta_menor" in st.session_state and st.session_state.trigger_
     st.session_state.trigger_clear_venta_menor = False
 
 if "global_toast" in st.session_state:
-    st.toast(st.session_state.global_toast, icon=st.session_state.get("global_toast_icon", "✅"))
+    # Tres segundos: lo justo para leerlo sin que estorbe (el «short» de
+    # Streamlit son cuatro).
+    st.toast(st.session_state.global_toast, icon=st.session_state.get("global_toast_icon", "✅"),
+             duration=3)
     del st.session_state.global_toast
     if "global_toast_icon" in st.session_state: del st.session_state.global_toast_icon
 
@@ -4666,7 +4736,7 @@ if modulo == "👨‍⚕️ Consultorio":
                             datetime.strptime(_fn_p, "%Y-%m-%d").date() if _fn_p else None)
                     except ValueError:
                         st.session_state.fecha_nac_input = None
-                    st.toast("✅ Paciente cargado.")
+                    st.toast("Paciente cargado.", icon="✅", duration=3)
                     st.session_state.doc_autofill_preview = None
                     # Y la graduación de la vez pasada, que es por donde
                     # empieza un control. Antes esto no se cargaba ni para
@@ -5409,7 +5479,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "documento": search_doc, "nombre_completo": q_nom, "celular": q_cel, 
                                 "direccion": q_dir, "habeas_data": True, "habeas_data_fecha": now_co().isoformat()
                             }).execute()
-                            st.success("¡Paciente guardado exitosamente!")
+                            # st.success aquí no se llegaba a ver: el rerun de
+                            # abajo se lo llevaba. El aviso flotante sí sobrevive.
+                            st.session_state.global_toast = f"Paciente {q_nom} guardado."
                             st.session_state.trigger_clear_paciente_rapido = True
                             limpiar_cache_datos()
                             st.rerun()
@@ -6107,7 +6179,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                     pdf_rx.set_compression(True); pdf_rx.add_page()
                     dibujar_prescripcion_clinica(pdf_rx, paciente, historia, detalles_rx)
                     pdf_bytes_rx = bytes(pdf_rx.output())
-                    st.toast("🎉 ¡Receta Clínica Generada!")
+                    st.toast("¡Receta clínica generada!", icon="🎉", duration=3)
                     st.download_button(
                         label="📥 Descargar Receta Clínica",
                         data=pdf_bytes_rx,
@@ -7880,6 +7952,8 @@ elif modulo == "💵 Caja":
                            use_container_width=True, key="dup_no"):
                 st.session_state.pop("gasto_repetido", None)
                 st.session_state.trigger_clear_gastos = True
+                st.session_state.global_toast = "Listo: el gasto no se guardó otra vez."
+                st.session_state.global_toast_icon = "👍"
                 st.rerun()
             if _rc2.button("Sí, son dos gastos distintos", type="primary",
                            use_container_width=True, key="dup_si"):
@@ -13409,7 +13483,7 @@ elif modulo == "⚙️ Configuración":
             try:
                 supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
-                st.success("¡Plantillas guardadas permanentemente en la base de datos!")
+                st.toast("Plantillas guardadas.", icon="✅", duration=3)
             except Exception as e:
                 # Antes esto mostraba st.success: un mensaje verde para un
                 # guardado que NO ocurrió. La plantilla se perdía al
@@ -13505,6 +13579,7 @@ elif modulo == "⚙️ Configuración":
                     st.session_state.respaldo_bytes = datos
                     st.session_state.respaldo_informe = informe
                     st.session_state.respaldo_hora = now_co()
+                    st.toast("Respaldo listo: ya lo puedes descargar.", icon="✅", duration=3)
                 except Exception as e:
                     # Si el respaldo no se puede armar, hay que decirlo y
                     # no dejar a medias el archivo anterior.
