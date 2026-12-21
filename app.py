@@ -166,7 +166,7 @@ st.markdown("""
            todo el ancho): en el teléfono se apilan y cada una dejaba un
            hueco. Ahí no hacen falta. */
         @media (max-width: 640px) {
-            [data-testid="stColumn"]:not(:has([data-testid="stElementContainer"])) {
+            [data-testid="stColumn"]:not(:has([data-testid="stElementContainer"], [data-testid="stPopover"])) {
                 display: none !important;
             }
         }
