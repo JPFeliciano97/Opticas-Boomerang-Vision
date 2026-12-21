@@ -192,7 +192,7 @@ async def main(url):
         await quieta(pg)
         await pg.wait_for_timeout(2500)
         ok("y dice que la deja fuera, y por qué",
-           "devolución(es) por facturas anuladas" in await pg.inner_text("body"))
+           bool(re.search(r"devoluci(ón|ones) por facturas anuladas", await pg.inner_text("body"))))
 
         ok("sin errores de javascript", not errores, str(errores[:2]))
         await nav.close()

@@ -71,6 +71,8 @@ from nucleo.formato import (ENTREGA_PENDIENTE,
                             dias_en_vitrina,
                             entrega_a_fecha,
                             fecha_corta,
+                            porcentaje,
+                            pl,
                             nombre_mes,
                             estado_entrega,
                             format_currency_co,
@@ -175,6 +177,22 @@ st.markdown("""
            tres renglones nombres como «Pagos a Laboratorios». */
         @media (max-width: 640px) {
             .bv-titulo { font-size: 1.35rem !important; }
+            /* Los títulos de sección, por debajo del de módulo y no por
+               encima; y el contenido empieza bajo la barra de arriba
+               (60 px), que se comía la mitad del título. */
+            [data-testid="stMarkdownContainer"] h3:not(.bv-titulo) { font-size: 1.15rem !important; }
+            [data-testid="stMarkdownContainer"] h4 { font-size: 1.05rem !important; }
+            .block-container { padding-top: 4.5rem !important; }
+        }
+
+        /* Un botón desactivado tiene que verse desactivado: la regla de
+           p y label en negro también pintaba de negro su letra, y quien
+           lo tocaba no entendía por qué no pasaba nada. */
+        button:disabled p, button:disabled div {
+            color: #9e9e9e !important;
+        }
+        button:disabled {
+            cursor: not-allowed !important;
         }
 
         /* Filas de cifras (st.metric) en un contenedor con key «cifras_…»:
@@ -400,6 +418,23 @@ st.markdown("""
             border-color: #d50000 !important;
             box-shadow: 0 0 0 3px rgba(213, 0, 0, 0.18) !important;
             outline: none !important;
+        }
+        /* Desde Streamlit 1.67 la fecha no es un <input> visible: se pinta
+           en stDateInputField (día / mes / año sueltos) y el <input> queda
+           escondido. La regla 4a le quitaba el borde a ese contenedor y la
+           fecha salía como texto suelto, sin recuadro. Mismo aspecto que
+           los demás campos. */
+        .stDateInput [data-testid="stDateInputField"] {
+            background-color: #f2f2f2 !important;
+            border: 1.5px solid #b0b0b0 !important;
+            border-radius: 6px !important;
+            padding: 0 12px !important;
+            box-sizing: border-box !important;
+            transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+        }
+        .stDateInput [data-testid="stDateInputField"]:focus-within {
+            border-color: #d50000 !important;
+            box-shadow: 0 0 0 3px rgba(213, 0, 0, 0.18) !important;
         }
         .stSelectbox [data-baseweb="select"] > div:first-child:focus-within,
         .stMultiSelect [data-baseweb="select"] > div:first-child:focus-within {
@@ -1571,7 +1606,7 @@ def mostrar_trabajos_sueltos(filas):
     """
     if not filas:
         return
-    st.markdown(f"##### 📓 {len(filas)} trabajo(s) del cuaderno con ese número, "
+    st.markdown(f"##### 📓 {len(filas)}{pl(len(filas), ' trabajo(s)')} del cuaderno con ese número, "
                 f"sin nombre anotado")
     st.caption("En el registro antiguo estas filas no tienen cédula, nombre ni "
                "celular: no se puede saber de quién son. Se muestran tal cual "
@@ -1678,7 +1713,7 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
                     cc1.markdown(f"**{info['nombre'] or '—'}**{etiqueta_activo}")
                     cc2.markdown(f"Doc: `{info['documento'] or '—'}` · "
                                  f"Tel: `{info['celular'] or '—'}` · "
-                                 f"{info['n_legado']} registro(s) legado")
+                                 f"{info['n_legado']}{pl(info['n_legado'], ' registro(s)')} legado")
                     if cc3.button("Ver", key=f"{key_prefix}_ver_{k}", use_container_width=True):
                         st.session_state[f"{key_prefix}_sel"] = k
                         st.rerun(scope=ambito)
@@ -1742,7 +1777,7 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
             (o["nombre"] + (f" ({o['cedula']})" if o.get("cedula") else ""))
             for o in _otras[:8])
         st.info(f"📱 Con este mismo celular también aparecen **{len(_otras)}** "
-                f"persona(s) en el registro antiguo: {_lista}"
+                f"{pl(len(_otras), 'persona(s)')} en el registro antiguo: {_lista}"
                 + ("…" if len(_otras) > 8 else "")
                 + "\n\nPuede ser la familia, que dejó un solo número, o la "
                   "cédula arrastrada hacia abajo en el Excel. **Sus trabajos "
@@ -1885,9 +1920,9 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
     if hist_data or _filas_rx:
         _titulo = []
         if hist_data:
-            _titulo.append(f"{len(hist_data)} historia(s) clínica(s)")
+            _titulo.append(f"{len(hist_data)}{pl(len(hist_data), ' historia(s) clínica(s)')}")
         if _n_rx_trabajos:
-            _titulo.append(f"{_n_rx_trabajos} fórmula(s) de sus trabajos")
+            _titulo.append(f"{_n_rx_trabajos}{pl(_n_rx_trabajos, ' fórmula(s)')} de sus trabajos")
         if _n_rx_facturas:
             _titulo.append(f"{_n_rx_facturas} de sus facturas")
         st.markdown("##### 📋 " + " · ".join(_titulo))
@@ -1962,7 +1997,7 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
 
         _con_detalle = [h for h in hist_data if _aporta_algo(h)]
         if _con_detalle:
-            st.caption(f"**Detalle de {len(_con_detalle)} consulta(s)** con motivo, "
+            st.caption(f"**Detalle de {len(_con_detalle)}{pl(len(_con_detalle), ' consulta(s)')}** con motivo, "
                        f"observaciones o lentes de contacto.")
         for h in _con_detalle:
             fecha_fmt = (h.get("fecha") or "")[:10]
@@ -2054,7 +2089,7 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
 
     if eventos:
         n_lc = sum(1 for e in eventos if (e["legado"] or {}).get("es_lente_contacto"))
-        titulo = f"##### 🛍️ {len(eventos)} trabajo(s) y venta(s)"
+        titulo = f"##### 🛍️ {len(eventos)}{pl(len(eventos), ' trabajo(s) y venta(s)')}"
         if n_lc:
             titulo += f" · 👁️ {n_lc} de lentes de contacto"
         st.markdown(titulo)
@@ -2183,7 +2218,7 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
     # delante, para que nadie lea esa fórmula como si fuera la del
     # paciente que tiene en pantalla.
     if legado_ajeno:
-        st.markdown(f"##### ⚠️ {len(legado_ajeno)} registro(s) a nombre de otra persona")
+        st.markdown(f"##### ⚠️ {len(legado_ajeno)}{pl(len(legado_ajeno), ' registro(s)')} a nombre de otra persona")
         st.caption(
             "Llegaron aquí porque comparten la cédula o el celular de esta "
             "ficha, pero el archivo antiguo los tiene a otro nombre. En el "
@@ -2842,8 +2877,17 @@ LOCALE_GRAFICAS = {"number": {"decimal": ",", "thousands": ".", "grouping": [3],
 
 
 def grafica(chart):
-    """st.altair_chart a todo el ancho y con los números a la colombiana."""
-    st.altair_chart(chart.configure(locale=LOCALE_GRAFICAS), use_container_width=True)
+    """
+    st.altair_chart a todo el ancho y con los números a la colombiana.
+
+    La leyenda va arriba y no a la derecha: en el teléfono, a la derecha
+    dejaba la gráfica en unos 90 px. Y en el eje de abajo, si los nombres
+    no caben, se salta alguno en vez de montarlos uno sobre otro.
+    """
+    st.altair_chart(chart.configure(locale=LOCALE_GRAFICAS)
+                    .configure_legend(orient="top")
+                    .configure_axisX(labelOverlap=True),
+                    use_container_width=True)
 
 
 def styled_header(text, icon="", badge_html=""):
@@ -4246,12 +4290,12 @@ with st.sidebar:
             sin_stock  = [p for p in inv_no_montura if cantidad_inv(p.get("cantidad")) == 0]
             bajo_stock = [p for p in inv_no_montura if 0 < cantidad_inv(p.get("cantidad")) <= 2]
             if sin_stock:
-                st.error(f"🚨 **{len(sin_stock)} producto(s) sin stock**")
+                st.error(f"🚨 **{len(sin_stock)}{pl(len(sin_stock), ' producto(s)')} sin stock**")
                 with st.expander("Ver productos sin stock"):
                     for p in sin_stock:
                         st.caption(f"• {p.get('marca','').upper()} — Ref. {p.get('codigo','')}")
             if bajo_stock:
-                st.warning(f"⚠️ **{len(bajo_stock)} producto(s) con stock bajo (≤2)**")
+                st.warning(f"⚠️ **{len(bajo_stock)}{pl(len(bajo_stock), ' producto(s)')} con stock bajo (≤2)**")
                 with st.expander("Ver stock bajo"):
                     for p in bajo_stock:
                         cant = cantidad_inv(p.get("cantidad"))
@@ -4530,11 +4574,11 @@ if modulo == "👨‍⚕️ Consultorio":
     if n_pendientes > 0:
         badge = (f'<span style="background:#fff3e0; color:#a84300; padding:5px 14px; '
                  f'border-radius:20px; font-weight:700; font-size:0.85em;">'
-                 f'⚠️ {n_pendientes} pendiente(s) por revisar</span>')
+                 f'⚠️ {n_pendientes}{pl(n_pendientes, " pendiente(s)")} por revisar</span>')
     styled_header("Recepción y Clínica", "👨‍⚕️", badge)
 
     if n_pendientes > 0:
-        with st.expander(f"⚠️ {n_pendientes} historia(s) clínica(s) pendiente(s) por revisar",
+        with st.expander(f"⚠️ {n_pendientes}{pl(n_pendientes, ' historia(s) clínica(s) pendiente(s)')} por revisar",
                           expanded=st.session_state.get("expander_pendientes_abierto", False)):
             st.caption("Visitas recientes migradas del histórico que no traían fórmula registrada. "
                        "Al hacer clic en 'Revisar' se cargan los datos conocidos del paciente en la "
@@ -4661,7 +4705,7 @@ if modulo == "👨‍⚕️ Consultorio":
                         }
                         sembrar_formula_anterior(doc_autofill)
                         st.info(f"📜 No está registrado como paciente activo, pero encontramos "
-                                f"{len(hc_prev)} historia(s) y {len(vf_prev)} venta(s) en el histórico. "
+                                f"{len(hc_prev)}{pl(len(hc_prev), ' historia(s)')} y {len(vf_prev)}{pl(len(vf_prev), ' venta(s)')} en el histórico. "
                                 f"Nombre y celular sugeridos abajo — verifícalos y completa el registro.")
                     else:
                         st.session_state.doc_autofill_preview = None
@@ -4975,7 +5019,7 @@ if modulo == "👨‍⚕️ Consultorio":
                 if not historias_pac:
                     st.info("Este documento no tiene historias clínicas registradas.")
                 else:
-                    st.markdown(f"##### {len(historias_pac)} historia(s) encontrada(s):")
+                    st.markdown(f"##### {len(historias_pac)}{pl(len(historias_pac), ' historia(s) encontrada(s)')}:")
                     for idx, h in enumerate(historias_pac):
                         with st.container(border=True):
                             hc1, hc2 = st.columns([4, 1])
@@ -6280,7 +6324,7 @@ elif modulo == "🛍️ Óptica y Facturación":
 
         if ventas_menores_hoy:
             total_dia_menor = sum(v.get("total", 0) for v in ventas_menores_hoy)
-            st.caption(f"**{len(ventas_menores_hoy)}** venta(s) menor(es) hoy · Total: **${format_currency_co(total_dia_menor)}**")
+            st.caption(f"**{len(ventas_menores_hoy)}**{pl(len(ventas_menores_hoy), ' venta(s) menor(es)')} hoy · Total: **${format_currency_co(total_dia_menor)}**")
             for vm in ventas_menores_hoy:
                 hora = hora_co(vm.get("fecha_venta"))
                 with st.container(border=True):
@@ -6471,7 +6515,7 @@ elif modulo == "🛍️ Óptica y Facturación":
             st.rerun()
 
         if not _cobros_rec:
-            st.info(f"No hay cobros en los últimos {_dias_cob} día(s).")
+            st.info(f"No hay cobros en los últimos {_dias_cob}{pl(_dias_cob, ' día(s)')}.")
         for _c in _cobros_rec:
             _cid = _c.get("id_pago")
             _num_c = formatear_numero_factura_display(_c.get("numero_factura"))
@@ -7474,7 +7518,8 @@ elif modulo == "💵 Caja":
         with st.container(border=True, key="caja_base_pendiente"):
             st.warning("🔒 Falta confirmar la **Base Inicial en Gaveta** de hoy. Puedes "
                        "consultar y registrar gastos mientras tanto; el efectivo de hoy se "
-                       "calcula con la última base guardada hasta que la confirmes.")
+                       f"calcula con la última base guardada "
+                       f"(**${format_currency_co(base_guardada)}**) hasta que la confirmes.")
             st.caption("Se registra una sola vez al día. Queda guardada la hora y el "
                        "usuario que la ingresó, y no vuelve a pedirse aunque entre otra persona.")
             base_dia_nueva = st.number_input(
@@ -7513,11 +7558,10 @@ elif modulo == "💵 Caja":
     with col_fc1:
         fecha_consulta = st.date_input("Selecciona la fecha a consultar:", now_co().date(), format="DD/MM/YYYY")
     with col_fc2:
-        if not base_confirmada_hoy:
-            st.markdown('<div style="font-size:0.875rem; font-weight:500; color:#000; margin-bottom:4px;">'
-                        'Base Inicial en Gaveta ($)</div>', unsafe_allow_html=True)
-            st.caption(f"Sin confirmar hoy. Se usa la última: **${format_currency_co(base_caja_inicial)}**.")
-        else:
+        # Sin confirmar, aquí no va nada: el recuadro de arriba ya pide la
+        # base y dice cuál se está usando. Repetir el rótulo «Base Inicial
+        # en Gaveta» dos veces seguidas confundía cuál era cuál.
+        if base_confirmada_hoy:
             st.markdown(
                 '<div style="font-size:0.875rem; font-weight:500; color:#000; margin-bottom:4px;">'
                 'Base Inicial en Gaveta ($)</div>'
@@ -7557,8 +7601,8 @@ elif modulo == "💵 Caja":
     with tab_resumen:
         if gastos_mensuales_dia:
             total_men_dia = sum(g.get('monto', 0) for g in gastos_mensuales_dia)
-            st.caption(f"📅 Hoy también se registraron **{len(gastos_mensuales_dia)}** gasto(s) mensual(es) "
-                       f"por ${format_currency_co(total_men_dia)} -- no incluidos en este cuadre diario, "
+            st.caption(f"📅 Hoy también hay **{len(gastos_mensuales_dia)}**{pl(len(gastos_mensuales_dia), ' gasto(s) mensual(es)')} "
+                       f"por ${format_currency_co(total_men_dia)}{pl(len(gastos_mensuales_dia), ', no incluido(s)')} en este cuadre diario: "
                        f"ver pestaña 'Gastos Mensuales'.")
 
         # La columna 'abono' NO se queda en lo que entró el día de la
@@ -7600,7 +7644,8 @@ elif modulo == "💵 Caja":
         total_bancos = abono_bancos + recaudo_bancos
 
         st.markdown("### 💵 Resumen de Caja")
-        col_m1, col_m2, col_m3 = st.columns(3)
+        with st.container(key="cifras_caja"):
+            col_m1, col_m2, col_m3 = st.columns(3)
         col_m1.metric("💵 Efectivo Físico (En Gaveta)", f"${format_currency_co(efectivo_caja)}")
         if not base_confirmada_hoy and fecha_consulta == now_co().date():
             col_m1.caption("⚠️ Con la última base guardada: confirma la de hoy arriba.")
@@ -7641,7 +7686,7 @@ elif modulo == "💵 Caja":
                 if isinstance(val, (int, float)): return f"color: {'#E61B23' if val < 0 else '#00A650'}; font-weight: bold;"
                 return ""
                 
-            st.dataframe(df_mov.style.map(color_mov, subset=['Monto']).format({"Monto": lambda x: f"${format_currency_co(abs(x))}"}), use_container_width=True)
+            st.dataframe(df_mov.style.map(color_mov, subset=['Monto']).format({"Monto": lambda x: f"${format_currency_co(abs(x))}"}), use_container_width=True, hide_index=True)
             st.download_button(label="📊 Descargar Historial a Excel (.xlsx)", data=convert_df_to_excel(df_mov, "Caja"), file_name=f"Movimientos_{fecha_str}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         else:
             st.info("No hay movimientos financieros en la fecha seleccionada.")
@@ -7801,7 +7846,7 @@ elif modulo == "💵 Caja":
             limpiar_cache_datos()
             st.rerun()
 
-        if st.button("💾 Guardar Gasto de Caja", type="primary"):
+        if st.button("💾 Guardar Gasto de Caja", type="primary", use_container_width=True):
             if not desc_gasto or monto_gasto <= 0:
                 st.warning("⚠️ Ingresa una descripción y valor válidos.")
             elif hay_categoria and categoria_gasto == CATEGORIA_SIN_ELEGIR:
@@ -8129,7 +8174,7 @@ elif modulo == "💵 Caja":
                                 st.session_state.global_toast = f"'{g.get('descripcion','')}' → {nueva_cat}"
                                 st.rerun()
         else:
-            st.info(f"No hay gastos registrados en los últimos {dias_reclasificar} día(s).")
+            st.info(f"No hay gastos registrados en los últimos {dias_reclasificar}{pl(dias_reclasificar, ' día(s)')}.")
 
         if _gastos_anulados:
             with st.expander(f"🗑️ Gastos anulados en estos días ({len(_gastos_anulados)})"):
@@ -8232,7 +8277,8 @@ elif modulo == "💵 Caja":
         total_gastos_diarios_mes = sum(g.get("monto", 0) for g in gastos_diarios_mes)
         balance_neto = total_ingresos_mes - total_gastos_mensuales - total_gastos_diarios_mes
 
-        bm1, bm2, bm3, bm4 = st.columns(4)
+        with st.container(key="cifras_gastos_mes"):
+            bm1, bm2, bm3, bm4 = st.columns(4)
         bm1.metric("💰 Ingresos del Mes", f"${format_currency_co(total_ingresos_mes)}")
         bm2.metric("📅 Gastos Mensuales", f"${format_currency_co(total_gastos_mensuales)}")
         bm3.metric("🗓️ Gastos Diarios (suma del mes)", f"${format_currency_co(total_gastos_diarios_mes)}")
@@ -8383,7 +8429,8 @@ elif modulo == "📦 Inventario":
                            "el catálogo ni cuenta en los totales. Puedes "
                            "reactivarlo desde «Editar datos».")
 
-            f1, f2, f3, f4, f5 = st.columns(5)
+            with st.container(key=f"cifras_prod_{id(p)}"):
+                f1, f2, f3, f4, f5 = st.columns(5)
             f1.metric("En stock", s["cant"])
             f2.metric("Costo", f"${format_currency_co(s['compra'])}")
             f3.metric("Precio venta", f"${format_currency_co(s['venta'])}")
@@ -8631,7 +8678,7 @@ elif modulo == "📦 Inventario":
                                      f"Un ajuste con motivo «Corrección de un "
                                      f"error de digitación» los deja iguales.")
                         else:
-                            st.caption(f"{len(_suyos)} movimiento(s). Cuadran con "
+                            st.caption(f"{len(_suyos)}{pl(len(_suyos), ' movimiento(s)')}. Cuadran con "
                                        f"el stock actual.")
 
     # -----------------------------------------------------------------
@@ -8820,7 +8867,8 @@ elif modulo == "📦 Inventario":
                 # Y el nombre honesto: no es la ganancia, es la que habría
                 # si todo se vendiera a precio de lista, sin un descuento.
                 st.divider()
-                c1, c2, c3, c4 = st.columns(4)
+                with st.container(key="cifras_inventario"):
+                    c1, c2, c3, c4 = st.columns(4)
                 c1.metric("Productos", f"{len(_filtrado)}")
                 c2.metric("Unidades en stock", f"{sum(i['Cant.'] for i in tabla_inv)}")
                 c3.metric("Invertido", f"${format_currency_co(inv_total)}")
@@ -8969,7 +9017,7 @@ elif modulo == "📦 Inventario":
                                                           "talla": inv_talla or None})
                                     supabase.table("inventario").insert(_fila_inv).execute()
                                     anotar_movimiento(r, 1, 1, "Ingreso de producto nuevo")
-                                st.session_state.global_toast = f"{inv_cant} montura(s) registrada(s) correctamente."
+                                st.session_state.global_toast = f"{inv_cant}{pl(inv_cant, ' montura(s) registrada(s)')} correctamente."
                                 st.session_state.ultima_cant_monturas = int(inv_cant)
                                 st.session_state.trigger_clear_montura = True
                                 limpiar_cache_datos()
@@ -9094,7 +9142,7 @@ elif modulo == "📦 Inventario":
                 _sin_historia = [p for p in inventario
                                  if str(p.get("codigo") or "").upper() not in _suma]
                 if _descuadres:
-                    st.error(f"⚠️ {len(_descuadres)} producto(s) no cuadran.")
+                    st.error(f"⚠️ {len(_descuadres)}{pl(len(_descuadres), ' producto(s) no cuadra(n)')}.")
                     st.dataframe(pd.DataFrame(_descuadres),
                                  use_container_width=True, hide_index=True)
                     st.caption("Un ajuste con motivo «Corrección de un error "
@@ -9103,7 +9151,7 @@ elif modulo == "📦 Inventario":
                 else:
                     st.success("✅ Todos los productos con historial cuadran.")
                 if _sin_historia:
-                    st.caption(f"{len(_sin_historia)} producto(s) todavía sin "
+                    st.caption(f"{len(_sin_historia)}{pl(len(_sin_historia), ' producto(s)')} todavía sin "
                                f"ningún movimiento: su historia empieza en el "
                                f"próximo cambio.")
 
@@ -9227,7 +9275,7 @@ elif modulo == "🔬 Control de Trabajos":
         if _estancados:
             _mas_viejo = max(dias_abierto(t) or 0 for t in _estancados)
             st.warning(
-                f"⏳ **{len(_estancados)} trabajo(s)** llevan más de "
+                f"⏳ **{len(_estancados)}{pl(len(_estancados), ' trabajo(s)')}** {pl(len(_estancados), 'lleva(n)')} más de "
                 f"{DIAS_TRABAJO_ESTANCADO} días sin darse por entregados "
                 f"(el más antiguo, {_mas_viejo} días). Normalmente es que ya se "
                 f"entregaron y quedó el estado sin cambiar. Van marcados abajo "
@@ -9237,7 +9285,7 @@ elif modulo == "🔬 Control de Trabajos":
             # No se esconden, se dicen aparte: el dato existe y alguien
             # puede querer mirarlo, pero no es una tarea pendiente.
             st.caption(
-                f"No se cuentan aquí {len(_estancados_migrados)} trabajo(s) "
+                f"No se cuentan aquí {len(_estancados_migrados)}{pl(len(_estancados_migrados), ' trabajo(s)')} "
                 f"que vienen del registro antiguo y quedaron sin cerrar en la "
                 f"migración. Siguen en la lista, pero no son algo por hacer.")
 
@@ -9251,12 +9299,16 @@ elif modulo == "🔬 Control de Trabajos":
         # de un laboratorio se mueve aquí de una vez.
         # Cada cambio se anota en el historial con su hora: de ahí saldrá
         # cuánto tarda cada laboratorio.
-        def _avanzar_trabajo(trab, nuevo):
+        def _avanzar_trabajo(trab, nuevo, lab=None):
+            """El paso siguiente; con `lab`, además el laboratorio recién
+            elegido en la tarjeta (se envía y se anota en el mismo toque)."""
+            _cambio = {"estado_lab": nuevo}
+            if lab and lab != (trab.get("laboratorio") or ""):
+                _cambio["laboratorio"] = lab
             supabase.table("ventas_facturacion").update({
-                "estado_lab": nuevo, **sello_auditoria(),
+                **_cambio, **sello_auditoria(),
             }).eq("numero_factura", trab["numero_factura"]).execute()
-            anotar_cambios("ventas_facturacion", trab["numero_factura"], trab,
-                           {"estado_lab": nuevo})
+            anotar_cambios("ventas_facturacion", trab["numero_factura"], trab, _cambio)
 
         _activos_lote = list(_trabajos_cacheados(TRAB_POR_ENTREGAR, ""))
         _lote = {
@@ -9277,7 +9329,7 @@ elif modulo == "🔬 Control de Trabajos":
                 else:
                     _lab_l = st.selectbox(
                         "Laboratorio", list(_grupos), key=f"lote_lab_{_modo}",
-                        format_func=lambda l: f"{l} · {len(_grupos[l])} trabajo(s)")
+                        format_func=lambda l: f"{l} · {len(_grupos[l])}{pl(len(_grupos[l]), ' trabajo(s)')}")
                     _por_num = {x["numero_factura"]: x for x in _grupos[_lab_l]}
                     # La clave lleva qué trabajos hay en la tanda. Streamlit
                     # dibuja esto aunque el desplegable esté cerrado, y con
@@ -9304,17 +9356,17 @@ elif modulo == "🔬 Control de Trabajos":
                                                _e_lote, aviso=False)
                         if _fallidos:
                             reportar_fallo(
-                                f"cambiar el estado de {len(_fallidos)} trabajo(s): "
+                                f"cambiar el estado de {len(_fallidos)}{pl(len(_fallidos), ' trabajo(s)')}: "
                                 f"{', '.join(_fallidos)}. Los demás SÍ quedaron "
                                 f"como {_texto_dest}", Exception("ver el registro"))
                         else:
                             st.session_state.global_toast = (
-                                f"{len(_elegidos)} trabajo(s) de {_lab_l} {_texto_dest}.")
+                                f"{len(_elegidos)}{pl(len(_elegidos), ' trabajo(s)')} de {_lab_l} {_texto_dest}.")
                         limpiar_cache_datos()
                         st.rerun()
 
         if trabajos_todos:
-            st.caption(f"**{total_trab}** trabajo(s) · Página **{pag_trab}** de **{total_pags_trab}**")
+            st.caption(f"**{total_trab}**{pl(total_trab, ' trabajo(s)')} · Página **{pag_trab}** de **{total_pags_trab}**")
 
         if trabajos:
             for t in trabajos:
@@ -9399,32 +9451,6 @@ elif modulo == "🔬 Control de Trabajos":
                         else:
                             st.markdown("**Pagado 100%** ✅")
                     with c3:
-                        # Un toque para el paso siguiente. El desplegable de
-                        # abajo sigue para lo demás: volver atrás, cambiar
-                        # de laboratorio o anotar el número de orden.
-                        _txt_av = texto_avanzar(t)
-                        if _txt_av:
-                            _prob_av = problema_para_avanzar(t)
-                            if st.button(_txt_av, key=f"avanzar_{fac_id}",
-                                         use_container_width=True, disabled=bool(_prob_av),
-                                         help=_prob_av):
-                                _sig = siguiente_estado(estado_de(t))
-                                try:
-                                    _avanzar_trabajo(t, _sig)
-                                except Exception as _e_av:
-                                    reportar_fallo(f"pasar el trabajo {fac_id_display} a «{_sig}». "
-                                                   f"Sigue como estaba", _e_av)
-                                else:
-                                    st.session_state.global_toast = (
-                                        f"#{fac_id_display}: {_sig}.")
-                                    limpiar_cache_datos()
-                                    st.rerun()
-                            if _prob_av:
-                                st.caption(f"↓ {_prob_av}")
-                        posibles = ["Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"]
-                        idx_est = posibles.index(est_act) if est_act in posibles else 0
-                        nuevo_est = st.selectbox("Estado de la Factura", posibles, index=idx_est, key=f"est_{fac_id}")
-
                         # El laboratorio que ya tenía el trabajo se añade a
                         # la lista aunque esté oculto o venga escrito de otra
                         # forma: si no, abrir la tarjeta se lo cambiaría solo.
@@ -9449,6 +9475,38 @@ elif modulo == "🔬 Control de Trabajos":
                             else:
                                 st.caption(f"✨ «{nuevo_lab_sel}» es nuevo: al guardar "
                                            f"queda en la lista para la próxima vez.")
+
+                        # Un toque para el paso siguiente. El desplegable de
+                        # abajo sigue para lo demás: volver atrás, cambiar
+                        # de laboratorio o anotar el número de orden.
+                        # El laboratorio que se acaba de elegir arriba cuenta
+                        # para el botón: antes había que guardarlo primero
+                        # y el botón, encima del desplegable, decía «elige
+                        # primero» señalando hacia abajo.
+                        _lab_av = None if nuevo_lab_sel == "NO ASIGNADO" else nuevo_lab_sel
+                        _t_av = dict(t, laboratorio=_lab_av)
+                        _txt_av = texto_avanzar(_t_av)
+                        if _txt_av:
+                            _prob_av = problema_para_avanzar(_t_av)
+                            if st.button(_txt_av, key=f"avanzar_{fac_id}",
+                                         use_container_width=True, disabled=bool(_prob_av),
+                                         help=_prob_av):
+                                _sig = siguiente_estado(estado_de(t))
+                                try:
+                                    _avanzar_trabajo(t, _sig, lab=_lab_av)
+                                except Exception as _e_av:
+                                    reportar_fallo(f"pasar el trabajo {fac_id_display} a «{_sig}». "
+                                                   f"Sigue como estaba", _e_av)
+                                else:
+                                    st.session_state.global_toast = (
+                                        f"#{fac_id_display}: {_sig}.")
+                                    limpiar_cache_datos()
+                                    st.rerun()
+                            if _prob_av:
+                                st.caption(f"↑ {_prob_av}")
+                        posibles = ["Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"]
+                        idx_est = posibles.index(est_act) if est_act in posibles else 0
+                        nuevo_est = st.selectbox("Estado de la Factura", posibles, index=idx_est, key=f"est_{fac_id}")
 
                         orden_lab_act = t.get("numero_orden_lab") or ""
                         nuevo_orden_lab = orden_lab_act
@@ -9712,7 +9770,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                     # tickCount acotado: sin él, un saldo de $1,2 millones
                     # pinta veinticinco etiquetas de eje.
                     x=alt.X("Saldo:Q", title="Saldo pendiente ($)",
-                            axis=alt.Axis(format="~s", tickCount=6)),
+                            axis=alt.Axis(format=",.0f", tickCount=6)),
                     tooltip=[alt.Tooltip("Laboratorio:N"),
                              alt.Tooltip("Saldo:Q", format=",.0f")],
                     # 45px por banda: medido en el navegador, por debajo de
@@ -9753,7 +9811,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
 
                 if _lab_sel:
                     _suma_sel = sum(_saldo_de(f) for f in _lista_pend)
-                    st.caption(f"**{len(_lista_pend)}** factura(s) de **{_lab_sel}** · "
+                    st.caption(f"**{len(_lista_pend)}**{pl(len(_lista_pend), ' factura(s)')} de **{_lab_sel}** · "
                                f"debes **${format_currency_co(_suma_sel)}**. "
                                f"De la más antigua a la más reciente.")
                 else:
@@ -9774,7 +9832,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                    + (f" · vence el {fecha_corta(f.get('fecha_vencimiento'))}"
                                       if f.get("fecha_vencimiento") else ""))
                         if _venc is not None and _venc > 0:
-                            c1.markdown(f"🔴 **Vencida hace {_venc} día(s)**")
+                            c1.markdown(f"🔴 **Vencida hace {_venc}{pl(_venc, ' día(s)')}**")
                         c2.metric("Saldo", f"${format_currency_co(_saldo)}")
                         c3.caption(f"Total ${format_currency_co(f.get('total'))}")
                         if _ab:
@@ -10122,7 +10180,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
 
                     _falta = sum(_saldo_de(f) for f in _lista if _estado_fac(f) == "Por pagar")
                     st.caption(
-                        f"**{len(_lista)}** factura(s) con ese filtro"
+                        f"**{len(_lista)}**{pl(len(_lista), ' factura(s)')} con ese filtro"
                         + (f" · falta por pagar **${format_currency_co(_falta)}**"
                            if _falta > 0.5 else "")
                         + " — aquí se corrige el laboratorio, el número, las fechas "
@@ -10142,7 +10200,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                             elif (_d or -1) > 0:
                                 _ico = "🔴"
                                 _est = (f"debe ${format_currency_co(_s)} · "
-                                        f"vencida hace {_d} día(s)")
+                                        f"vencida hace {_d}{pl(_d, ' día(s)')}")
                             else:
                                 _ico, _est = "🟡", f"debe ${format_currency_co(_s)}"
                             return (f"{_ico} {str(f.get('laboratorio') or '').upper()} · "
@@ -10170,12 +10228,13 @@ elif modulo == "🧾 Pagos a Laboratorios":
                             # corregir un total: sin ellas no se sabe hasta
                             # dónde se puede bajar.
                             with st.container(border=True):
-                                mc1, mc2, mc3 = st.columns(3)
+                                with st.container(key=f"cifras_corr_{_fid}"):
+                                    mc1, mc2, mc3 = st.columns(3)
                                 mc1.metric("Total de la factura",
                                            f"${format_currency_co(_f.get('total'))}")
                                 mc2.metric("Ya abonado",
                                            f"${format_currency_co(_ab_f)}",
-                                           help=f"{_n_abonos} abono(s)")
+                                           help=f"{_n_abonos}{pl(_n_abonos, ' abono(s)')}")
                                 mc3.metric("Falta por pagar",
                                            f"${format_currency_co(max(_saldo_de(_f), 0))}")
                                 _dv = _dias_vencida(_f)
@@ -10183,7 +10242,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     st.warning("Esta factura está **anulada**: no cuenta "
                                                "como deuda. Puedes reactivarla más abajo.")
                                 elif _saldo_de(_f) > 0.5 and (_dv or -1) > 0:
-                                    st.error(f"🔴 Vencida hace **{_dv} día(s)** "
+                                    st.error(f"🔴 Vencida hace **{_dv}{pl(_dv, ' día(s)')}** "
                                              f"(vencía el {_dmy(_f.get('fecha_vencimiento'))}).")
                                 if _ab_f > 0.5:
                                     st.caption(f"El total no puede quedar por debajo de los "
@@ -10368,7 +10427,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                         _pagos_ord.sort(key=lambda p: str(p.get("fecha_pago") or ""),
                                         reverse=True)
 
-                    st.caption(f"**{len(_pagos_ord)}** abono(s) con ese filtro — aquí se "
+                    st.caption(f"**{len(_pagos_ord)}**{pl(len(_pagos_ord), ' abono(s)')} con ese filtro — aquí se "
                                f"corrige el monto o la forma de pago de un abono ya "
                                f"hecho, o se anula si no debió existir. El gasto que "
                                f"nació con él se mueve igual.")
@@ -10407,7 +10466,8 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                     f"**Factura {_fac_pg.get('numero_factura_lab') or 'sin número'}** "
                                     f"· {str(_fac_pg.get('laboratorio') or '?').upper()} "
                                     f"· {_dmy(_fac_pg.get('fecha_factura'))}")
-                                pm1, pm2, pm3 = st.columns(3)
+                                with st.container(key=f"cifras_pago_{_idx_pago}"):
+                                    pm1, pm2, pm3 = st.columns(3)
                                 pm1.metric("Total de la factura",
                                            f"${format_currency_co(_fac_pg.get('total'))}")
                                 pm2.metric("Abonado en total",
@@ -10704,7 +10764,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                             _df_fm.style.format({c: (lambda x: f"${format_currency_co(x)}")
                                                  for c in ("Total", "Abonado", "Saldo")}),
                             use_container_width=True, hide_index=True)
-                        st.caption(f"{len(_fac_mes)} factura(s) de {_lab_elegido} "
+                        st.caption(f"{len(_fac_mes)}{pl(len(_fac_mes), ' factura(s)')} de {_lab_elegido} "
                                    f"en {_nombre_mes(_mes_elegido).lower()}.")
 
                     st.markdown("#### 🔬 Los trabajos que le mandaste")
@@ -10728,7 +10788,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                             "Estado": v.get("estado_lab") or "Pendiente de enviar",
                         } for v in _trab_mes_ord])
                         st.dataframe(_df_tm, use_container_width=True, hide_index=True)
-                        st.caption(f"{len(_trab_mes)} trabajo(s) con **{_lab_elegido}** "
+                        st.caption(f"{len(_trab_mes)}{pl(len(_trab_mes), ' trabajo(s)')} con **{_lab_elegido}** "
                                    f"anotado como laboratorio.")
 
                     # Las dos cifras NO son comparables y conviene decirlo:
@@ -10811,7 +10871,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                         df_h.style.format({c: (lambda x: f"${format_currency_co(x)}")
                                            for c in ("Total", "Abonado", "Saldo")}),
                         use_container_width=True, hide_index=True)
-                    st.caption(f"{len(df_h)} factura(s) · "
+                    st.caption(f"{len(df_h)}{pl(len(df_h), ' factura(s)')} · "
                                f"total ${format_currency_co(df_h['Total'].sum())} · "
                                f"abonado ${format_currency_co(df_h['Abonado'].sum())} · "
                                f"pendiente ${format_currency_co(df_h['Saldo'].sum())}")
@@ -11001,7 +11061,8 @@ elif modulo == "📅 CRM y Fidelización":
                 _contactos, {d: i["fecha"] for d, i in ultima_visita.items()}, _desde_res)
             if _escritos:
                 st.caption(f"📊 En los últimos 3 meses se le escribió a **{_escritos}** "
-                           f"paciente(s) por su control; **{_volvieron}** ya volvieron a consulta.")
+                           f"{pl(_escritos, 'paciente(s)')} por su control; **{_volvieron}** "
+                           f"{'ya volvió' if _volvieron == 1 else 'ya volvieron'} a consulta.")
             _esconder = st.checkbox(
                 "Esconder a los que ya se les escribió este mes", value=True,
                 key="crm_esconder_escritos",
@@ -11065,7 +11126,7 @@ elif modulo == "📅 CRM y Fidelización":
                                   f"({hace_cuanto(item['Dias'])})")
                     c1.markdown(f"**👤 {str(item['Nombre']).upper()}**{etiqueta_legado}\n\nCédula: {item['Documento']} | {cuando}")
                     if compras:
-                        c1.caption(f"🛍️ {compras['cantidad']} compra(s) -- ${format_currency_co(compras['total'])} en total")
+                        c1.caption(f"🛍️ {compras['cantidad']}{pl(compras['cantidad'], ' compra(s)')} -- ${format_currency_co(compras['total'])} en total")
                     else:
                         c1.caption("🛍️ Sin registro de compras en el sistema")
                     c2.markdown(f"📱 Cel: `{item['Celular'] or '—'}`")
@@ -11143,7 +11204,7 @@ elif modulo == "📅 CRM y Fidelización":
         # de que tengan una factura reciente para usar "Editar Reciente".
         pacientes_doc_invalido = [p for p in todos_pacientes if not documento_parece_valido(p.get("documento"))]
         if pacientes_doc_invalido:
-            with st.expander(f"⚠️ {len(pacientes_doc_invalido)} paciente(s) con documento inválido -- revisar", expanded=True):
+            with st.expander(f"⚠️ {len(pacientes_doc_invalido)}{pl(len(pacientes_doc_invalido), ' paciente(s)')} con documento inválido -- revisar", expanded=True):
                 st.caption("El campo Documento no parece un número de identificación válido "
                            "(probablemente se escribió un nombre por error). Corrígelo aquí.")
                 for p in pacientes_doc_invalido:
@@ -11489,7 +11550,7 @@ elif modulo == "📅 CRM y Fidelización":
                                          else f"{fechas_n[0]} → {fechas_n[-1]}")
                             cels = ", ".join(sorted(d_n["celulares"])) or "sin celular"
                             st.markdown(
-                                f"- **{nom_r}** — {d_n['visitas']} visita(s)"
+                                f"- **{nom_r}** — {d_n['visitas']}{pl(d_n['visitas'], ' visita(s)')}"
                                 + (f" · {rango}" if rango else "")
                                 + f" · {cels}")
 
@@ -11679,7 +11740,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                     "incluye retiros del propietario, cuotas de crédito ni "
                     "impuestos: eso no es costo de operar.")
     km3.metric("⚖️ Resultado del mes", f"${format_currency_co(resultado_mes)}",
-               delta=f"{resultado_mes / total_mes * 100:.0f}% de lo facturado" if total_mes else None,
+               delta=f"{porcentaje(resultado_mes / total_mes * 100, 0)} de lo facturado" if total_mes else None,
                delta_color="off",
                help="Facturado menos el costo de operar.")
     km4.metric("⏳ Por cobrar",        f"${format_currency_co(pendiente_mes)}")
@@ -11705,7 +11766,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                 use_container_width=True, hide_index=True)
     st.caption(f"De lo facturado este mes ya entraron "
                f"**${format_currency_co(recaudado_mes)}**"
-               + (f" — el {recaudado_mes / total_mes * 100:.0f}%." if total_mes else "."))
+               + (f" — el {porcentaje(recaudado_mes / total_mes * 100, 0)}." if total_mes else "."))
     st.markdown("---")
 
     # -----------------------------------------------------------------
@@ -11784,10 +11845,33 @@ elif modulo == "📈 Analítica y Estadísticas":
         return "mes" if (max(fs) - min(fs)).days >= 62 else "semana"
 
     def _etiqueta_periodo(dt, gran):
+        """Clave del periodo («2026-S47», «2026-11»): ordena bien como
+        texto. Para enseñarla, _nombre_periodo."""
         if gran == "semana":
             iso = dt.isocalendar()
             return f"{iso[0]}-S{iso[1]:02d}"
         return dt.strftime("%Y-%m")
+
+    _MES_CORTO = ["ene", "feb", "mar", "abr", "may", "jun",
+                  "jul", "ago", "sep", "oct", "nov", "dic"]
+
+    def _nombre_periodo(clave):
+        """«2026-S47» → «16–22 nov»; «2026-11» → «nov 2026». La clave se
+        sigue usando para agrupar y ordenar; esto es solo lo que se lee."""
+        clave = str(clave)
+        try:
+            if "-S" in clave:
+                _a, _s = clave.split("-S")
+                lun = datetime.fromisocalendar(int(_a), int(_s), 1).date()
+                dom = lun + timedelta(days=6)
+                if lun.month == dom.month:
+                    return f"{lun.day}–{dom.day} {_MES_CORTO[dom.month - 1]}"
+                return (f"{lun.day} {_MES_CORTO[lun.month - 1]}–"
+                        f"{dom.day} {_MES_CORTO[dom.month - 1]}")
+            _a, _m = clave.split("-")[:2]
+            return f"{_MES_CORTO[int(_m) - 1]} {_a}"
+        except (ValueError, IndexError):
+            return clave
 
     def _inicio_periodo(dt, gran):
         d = dt.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -11999,18 +12083,22 @@ elif modulo == "📈 Analítica y Estadísticas":
                     filas_c.append({"Paso": et, "Desde": min(ini, acum), "Hasta": max(ini, acum),
                                     "Valor": val, "Tipo": "Entrada" if val > 0 else "Salida"})
             df_c = pd.DataFrame(filas_c)
-            chart_c = alt.Chart(df_c).mark_bar(size=34).encode(
-                x=alt.X("Paso:N", sort=None, title=None, axis=alt.Axis(labelAngle=-30)),
-                y=alt.Y("Desde:Q", title="Pesos", axis=alt.Axis(format="~s")),
-                y2=alt.Y2("Hasta:Q"),
+            # Barras horizontales: con los pasos en el eje de abajo, en el
+            # teléfono no cabían los nombres y solo quedaban «Facturado» y
+            # «Flujo final»; las cinco barras del medio salían sin nombre.
+            chart_c = alt.Chart(df_c).mark_bar(size=26).encode(
+                y=alt.Y("Paso:N", sort=None, title=None, axis=alt.Axis(labelLimit=220)),
+                x=alt.X("Desde:Q", title="Pesos", axis=alt.Axis(format=",.0f", tickCount=4)),
+                x2=alt.X2("Hasta:Q"),
                 color=alt.Color("Tipo:N", title=None,
                                 scale=alt.Scale(domain=["Entrada", "Salida", "Subtotal"],
                                                 range=["#1baf7a", "#d03b3b", "#2a78d6"]),
-                                legend=alt.Legend(orient="top")),
+                                legend=alt.Legend(orient="top", columns=2)),
                 tooltip=[alt.Tooltip("Paso:N"), alt.Tooltip("Valor:Q", format="+,.0f")],
-            ).properties(height=330)
+            ).properties(height=300)
             grafica(chart_c)
-            c_w1, c_w2, c_w3 = st.columns(3)
+            with st.container(key="cifras_cascada"):
+                c_w1, c_w2, c_w3 = st.columns(3)
             c_w1.metric("📐 Margen bruto", _money(_fact_c - _lab_c),
                         help="Lo facturado menos lo que costó el laboratorio.")
             c_w2.metric("⚙️ Utilidad operativa", _money(_fact_c - _lab_c - _oper_c),
@@ -12036,13 +12124,13 @@ elif modulo == "📈 Analítica y Estadísticas":
         else:
             if _no_contables:
                 _sum_nc = sum(g.get("monto", 0) for g in _no_contables)
-                st.caption(f"Se excluyen {len(_no_contables)} registro(s) marcados "
+                st.caption(f"Se excluyen {len(_no_contables)}{pl(len(_no_contables), ' registro(s) marcado(s)')} "
                            f"como «{CATEGORIA_NO_CONTABLE}» por "
                            f"${format_currency_co(_sum_nc)}. Siguen en la base de "
                            f"datos; simplemente no son dinero que salió.")
             if _devoluciones_anul:
                 _sum_dv = sum(g.get("monto", 0) for g in _devoluciones_anul)
-                st.caption(f"Tampoco cuentan {len(_devoluciones_anul)} devolución(es) por "
+                st.caption(f"Tampoco cuentan {len(_devoluciones_anul)}{pl(len(_devoluciones_anul), ' devolución(es)')} por "
                            f"facturas anuladas (${format_currency_co(_sum_dv)}): esas "
                            f"ventas ya no están en lo facturado.")
             _fechas = [_fecha_gasto_dt(g) for g in gastos_db]
@@ -12056,8 +12144,8 @@ elif modulo == "📈 Analítica y Estadísticas":
             st.markdown(f"### 🔀 Qué cambió esta {_label}")
             if parcial:
                 st.caption(
-                    f"La {_label} en curso lleva **{dias_c} día(s)**, así que se compara "
-                    f"contra los **mismos {dias_c} día(s)** de la anterior "
+                    f"La {_label} en curso lleva **{dias_c}{pl(dias_c, ' día(s)')}**, así que se compara "
+                    f"contra los **mismos {dias_c}{pl(dias_c, ' día(s)')}** de la anterior "
                     f"(desde el {ini_b.strftime('%d/%m')}). Compararla contra "
                     f"{'una semana completa' if _gran == 'semana' else 'un mes completo'} "
                     f"mostraría una caída que no existe.")
@@ -12125,13 +12213,18 @@ elif modulo == "📈 Analítica y Estadísticas":
             if filas_ev:
                 df_ev = (pd.DataFrame(filas_ev).groupby(["Periodo", "Categoría"], as_index=False)
                          .sum().sort_values("Periodo"))
+                # La tabla se arma con la clave (ordena bien) y se traduce
+                # al final; la gráfica, ya traducida y en el orden de la clave.
+                _tabla_ev = (df_ev.pivot(index="Periodo", columns="Categoría", values="Monto")
+                             .rename(index=_nombre_periodo))
+                df_ev = df_ev.assign(Periodo=df_ev["Periodo"].map(_nombre_periodo))
                 orden = [c for c in CATS_GRAFICO + [CAT_OTROS]
                          if c in set(df_ev["Categoría"])]
                 # El borde blanco separa los segmentos apilados: sin él,
                 # dos categorías de tono parecido se leen como una sola.
                 chart_ev = alt.Chart(df_ev).mark_bar(
                     size=26, stroke="white", strokeWidth=1).encode(
-                    x=alt.X("Periodo:N", title=None, axis=alt.Axis(labelAngle=0)),
+                    x=alt.X("Periodo:N", title=None, sort=None, axis=alt.Axis(labelAngle=0)),
                     y=alt.Y("Monto:Q", title="Gasto operativo ($)", stack=True),
                     color=alt.Color("Categoría:N", sort=orden, title="Categoría",
                                     scale=alt.Scale(domain=orden,
@@ -12143,7 +12236,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                 grafica(chart_ev)
                 with st.expander("Ver cifras exactas"):
                     st.dataframe(
-                        df_ev.pivot(index="Periodo", columns="Categoría", values="Monto")
+                        _tabla_ev
                              .fillna(0).reindex(columns=orden)
                              .style.format(lambda x: f"${format_currency_co(x)}"),
                         use_container_width=True)
@@ -12191,8 +12284,9 @@ elif modulo == "📈 Analítica y Estadísticas":
             if filas_dm:
                 df_dm = (pd.DataFrame(filas_dm).groupby(["Periodo", "Tipo"], as_index=False)
                          .sum().sort_values("Periodo"))
+                df_dm = df_dm.assign(Periodo=df_dm["Periodo"].map(_nombre_periodo))
                 chart_dm = alt.Chart(df_dm).mark_line(point=True, strokeWidth=2).encode(
-                    x=alt.X("Periodo:N", title=None, axis=alt.Axis(labelAngle=0)),
+                    x=alt.X("Periodo:N", title=None, sort=None, axis=alt.Axis(labelAngle=0)),
                     y=alt.Y("Monto:Q", title="Gasto ($)"),
                     color=alt.Color("Tipo:N", title=None,
                                     scale=alt.Scale(domain=["Diario (operación)", "Mensual (carga fija)"],
@@ -12247,7 +12341,8 @@ elif modulo == "📈 Analítica y Estadísticas":
                 _oper_m = df_m[~df_m["Categoría"].isin(CATS_NO_OPERATIVAS)]["Monto"].sum()
                 _noop_m = total_periodo - _oper_m
 
-                mm1, mm2, mm3 = st.columns(3)
+                with st.container(key="cifras_cuentas"):
+                    mm1, mm2, mm3 = st.columns(3)
                 mm1.metric("💸 Costo de operar", _money(_oper_m),
                            help="Todo lo que cuesta tener la óptica abierta.")
                 mm2.metric("🏦 Retiros, deuda e impuestos", _money(_noop_m),
@@ -12287,9 +12382,13 @@ elif modulo == "📈 Analítica y Estadísticas":
                     # de ceros esconde las cifras que sí importan.
                     def _celda(x):
                         return "" if not x else f"${format_currency_co(x)}"
-                    fmt = {c: _celda for c in list(meses_orden) + ["TOTAL"]}
-                    fmt["% del gasto"] = "{:.1f}%"
-                    st.dataframe(piv.style.format(fmt), use_container_width=True)
+                    # Las columnas, con el nombre del mes («nov 2026») y no
+                    # «2026-11»; el orden ya viene de la clave.
+                    _vista = piv.rename(columns={m: _nombre_periodo(m) for m in meses_orden})
+                    fmt = {_nombre_periodo(c): _celda for c in meses_orden}
+                    fmt["TOTAL"] = _celda
+                    fmt["% del gasto"] = porcentaje
+                    st.dataframe(_vista.style.format(fmt), use_container_width=True)
                     return piv.loc["TOTAL", "TOTAL"]
 
                 _cats_oper = [c for c in df_m["Categoría"].unique()
@@ -12330,7 +12429,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                         y=alt.Y("Categoría:N", sort=orden_mes, title=None,
                                 scale=alt.Scale(paddingInner=0.3)),
                         x=alt.X("Monto:Q", title="Gasto del mes ($)",
-                                axis=alt.Axis(format="~s")),
+                                axis=alt.Axis(format=",.0f", tickCount=5)),
                         tooltip=[alt.Tooltip("Categoría:N"),
                                  alt.Tooltip("Monto:Q", format=",.0f")],
                     ).properties(height=max(160, 38 * len(df_mes)))
@@ -12339,7 +12438,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                     _tot_mes = df_mes["Monto"].sum()
                     st.caption(f"El mayor gasto de {nombre_mes(mes_sel).lower()} fue **{_top['Categoría']}** "
                                f"con {_money_md(_top['Monto'])}, el "
-                               f"**{_top['Monto'] / _tot_mes * 100:.1f}%** de "
+                               f"**{porcentaje(_top['Monto'] / _tot_mes * 100)}** de "
                                f"{_money_md(_tot_mes)}.")
 
                     _sin_clas = df_mes[df_mes["Categoría"] == CATEGORIA_POR_DEFECTO]
@@ -12463,9 +12562,11 @@ elif modulo == "📈 Analítica y Estadísticas":
                 piv_p.loc["TOTAL"] = _ft
                 def _celda_p(x):
                     return "" if not x else f"${format_currency_co(x)}"
-                _fmt_p = {c: _celda_p for c in list(meses_p) + ["TOTAL"]}
-                _fmt_p["% del personal"] = "{:.1f}%"
-                st.dataframe(piv_p.style.format(_fmt_p), use_container_width=True)
+                _fmt_p = {_nombre_periodo(c): _celda_p for c in meses_p}
+                _fmt_p["TOTAL"] = _celda_p
+                _fmt_p["% del personal"] = porcentaje
+                st.dataframe(piv_p.rename(columns={m: _nombre_periodo(m) for m in meses_p})
+                             .style.format(_fmt_p), use_container_width=True)
 
                 _fijo = df_p[df_p["Categoría"] == "NOMINA"]["Monto"].sum()
                 _var = total_p - _fijo
@@ -12509,6 +12610,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                     lambda x: x if x in _top6 else "OTROS")
                 df_eq = (df_eq.groupby(["Mes", "Serie"], as_index=False)["Monto"].sum()
                          .rename(columns={"Monto": "Pagado"}).sort_values("Mes"))
+                df_eq["Mes"] = df_eq["Mes"].map(_nombre_periodo)
                 _dom = _top6 + (["OTROS"] if _hay_otros else [])
                 _rango = COLORES_SERIE[:len(_dom)]
                 if len(meses_p) > 1:
@@ -12519,7 +12621,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                         x=alt.X("Mes:N", title=None, sort=None,
                                 axis=alt.Axis(labelAngle=-45)),
                         y=alt.Y("Pagado:Q", title="Pagado ($)",
-                                axis=alt.Axis(format="~s")),
+                                axis=alt.Axis(format=",.0f", tickCount=5)),
                         color=alt.Color("Serie:N", title=None,
                                         scale=alt.Scale(domain=_dom, range=_rango),
                                         legend=alt.Legend(orient="top", columns=3)),
@@ -12538,7 +12640,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                         x=alt.X("Serie:N", sort=_dom, title=None,
                                 axis=alt.Axis(labelAngle=-30)),
                         y=alt.Y("Pagado:Q", title="Pagado ($)",
-                                axis=alt.Axis(format="~s")),
+                                axis=alt.Axis(format=",.0f", tickCount=5)),
                         color=alt.Color("Serie:N", sort=_dom, legend=None,
                                         scale=alt.Scale(domain=_dom, range=_rango)),
                         tooltip=[alt.Tooltip("Serie:N", title="Persona"),
@@ -12558,7 +12660,8 @@ elif modulo == "📈 Analítica y Estadísticas":
                 df_uno = df_p[df_p["Persona"] == persona_sel]
                 _tot_uno = df_uno["Monto"].sum()
 
-                pu1, pu2, pu3 = st.columns(3)
+                with st.container(key="cifras_persona"):
+                    pu1, pu2, pu3 = st.columns(3)
                 pu1.metric("💰 Total", _money(_tot_uno))
                 pu2.metric("🧾 Pagos", f"{len(df_uno)}")
                 pu3.metric("📅 Promedio por mes",
@@ -12566,6 +12669,7 @@ elif modulo == "📈 Analítica y Estadísticas":
 
                 df_uno_mes = (df_uno.groupby("Mes", as_index=False)["Monto"].sum()
                                     .sort_values("Mes"))
+                df_uno_mes["Mes"] = df_uno_mes["Mes"].map(_nombre_periodo)
                 if len(df_uno_mes) > 1:
                     # Una sola serie: un color, sin leyenda. El título ya
                     # dice de quién es.
@@ -12576,7 +12680,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                         x=alt.X("Mes:N", title=None, sort=None,
                                 axis=alt.Axis(labelAngle=0)),
                         y=alt.Y("Monto:Q", title="Pagado ($)",
-                                axis=alt.Axis(format="~s")),
+                                axis=alt.Axis(format=",.0f", tickCount=5)),
                         tooltip=[alt.Tooltip("Mes:N"),
                                  alt.Tooltip("Monto:Q", format=",.0f")],
                     ).properties(height=240)
@@ -12608,7 +12712,7 @@ elif modulo == "📈 Analítica y Estadísticas":
         filas_antes = len(df_dash)
         df_dash = df_dash.dropna(subset=['fecha_venta'])
         if len(df_dash) < filas_antes:
-            st.caption(f"⚠️ Se omitieron {filas_antes - len(df_dash)} registro(s) "
+            st.caption(f"⚠️ Se omitieron {filas_antes - len(df_dash)}{pl(filas_antes - len(df_dash), ' registro(s)')} "
                        f"con fecha inválida en el análisis.")
         # Se convierte explícitamente a hora Colombia antes de extraer
         # mes/día: Postgres normaliza timestamptz a UTC al devolverlo, así
@@ -12640,7 +12744,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                 f"{r['numero_factura']} ({r['fecha_venta'].strftime('%d/%m/%Y')})"
                 for _, r in _futuras.head(3).iterrows())
             st.warning(
-                f"⚠️ **{len(_futuras)} factura(s) con fecha futura** quedaron fuera del análisis "
+                f"⚠️ **{len(_futuras)}{pl(len(_futuras), ' factura(s)')} con fecha futura** {'quedó' if len(_futuras) == 1 else 'quedaron'} fuera del análisis "
                 f"por valor de ${format_currency_co(int(_futuras['total'].sum()))}. "
                 f"Una venta no puede ser de un día que no ha llegado: son datos corruptos "
                 f"heredados de la migración y conviene corregirlos en la base. "
@@ -12686,7 +12790,8 @@ elif modulo == "📈 Analítica y Estadísticas":
             total_cobrado_m = df_filtered['abono'].sum()
 
             st.markdown(f"### 🎯 Ventas de {nombre_mes(mes_sel)}")
-            m1, m2, m3 = st.columns(3)
+            with st.container(key="cifras_ventas_mes"):
+                m1, m2, m3 = st.columns(3)
             m1.metric("🧾 Facturado", f"${format_currency_co(total_facturado_m)}")
             m2.metric("✅ Recaudado", f"${format_currency_co(total_cobrado_m)}")
             m3.metric("⏳ Por cobrar del mes",
@@ -12696,13 +12801,14 @@ elif modulo == "📈 Analítica y Estadísticas":
             # progresivas de $900.000 promediados no informan de nada.
             df_gafas = df_filtered[~df_filtered['numero_factura'].apply(_es_venta_menor)]
             df_menor = df_filtered[df_filtered['numero_factura'].apply(_es_venta_menor)]
-            t1, t2, t3 = st.columns(3)
+            with st.container(key="cifras_ventas_mes2"):
+                t1, t2, t3 = st.columns(3)
             t1.metric("👓 Ticket promedio gafas",
                       f"${format_currency_co(df_gafas['total'].mean() if len(df_gafas) else 0)}",
-                      help=f"{len(df_gafas)} factura(s) de gafas en el mes.")
+                      help=f"{len(df_gafas)}{pl(len(df_gafas), ' factura(s)')} de gafas en el mes.")
             t2.metric("🧦 Ticket promedio venta menor",
                       f"${format_currency_co(df_menor['total'].mean() if len(df_menor) else 0)}",
-                      help=f"{len(df_menor)} venta(s) menor(es) en el mes.")
+                      help=f"{len(df_menor)}{pl(len(df_menor), ' venta(s) menor(es)')} en el mes.")
             t3.metric("🧮 N° de facturas", f"{len(df_filtered)}")
 
             st.divider()
@@ -12720,7 +12826,8 @@ elif modulo == "📈 Analítica y Estadísticas":
             total_cobrado = df_anual['abono'].sum()
             total_facturas = len(df_anual)
             st.markdown("### 📆 Los últimos 12 meses")
-            m1, m2, m3, m4 = st.columns(4)
+            with st.container(key="cifras_ventas_tot"):
+                m1, m2, m3, m4 = st.columns(4)
             m1.metric("🧾 Facturado", f"${format_currency_co(total_facturado)}")
             m2.metric("✅ Recaudado", f"${format_currency_co(total_cobrado)}")
             m3.metric("⏳ Cartera", _money(total_cartera_pendiente),
@@ -12729,7 +12836,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                            "los pagos posteriores.")
             m4.metric("🧮 N° de facturas", f"{total_facturas}")
             if total_facturado:
-                st.caption(f"Recaudas el **{total_cobrado / total_facturado * 100:.1f}%** de lo "
+                st.caption(f"Recaudas el **{porcentaje(total_cobrado / total_facturado * 100)}** de lo "
                            f"que facturas. El resto financia al cliente con tu propio flujo.")
             if _cartera_migrada:
                 st.caption(f"Aparte hay {_money_md(_cartera_migrada)} de saldo en facturas "
@@ -12764,6 +12871,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                        "lo que vendiste pero todavía no entró en caja.")
             _fr = (df_12.groupby('_periodo')[['total', 'abono']].sum()
                    .reset_index().sort_values('_periodo'))
+            _fr['_periodo'] = _fr['_periodo'].map(_nombre_periodo)
             df_fr = (_fr.rename(columns={'_periodo': 'Periodo', 'total': 'Facturado',
                                          'abono': 'Recaudado'})
                      .melt(id_vars='Periodo', var_name='Concepto', value_name='Monto'))
@@ -12773,7 +12881,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                 x=alt.X("Periodo:N", title=None, sort=None,
                         axis=alt.Axis(labelAngle=-45)),
                 y=alt.Y("Monto:Q", title="Pesos",
-                        axis=alt.Axis(format="~s")),
+                        axis=alt.Axis(format=",.0f", tickCount=5)),
                 color=alt.Color("Concepto:N", title=None,
                                 scale=alt.Scale(domain=["Facturado", "Recaudado"],
                                                 range=["#2a78d6", "#1baf7a"]),
@@ -12832,7 +12940,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                     x=alt.X("Antiguedad:N", sort=_ORDEN_TRAMO, title=None,
                             axis=alt.Axis(labelAngle=0)),
                     y=alt.Y("Saldo:Q", title="Saldo pendiente ($)",
-                            axis=alt.Axis(format="~s")),
+                            axis=alt.Axis(format=",.0f", tickCount=5)),
                     color=alt.Color("Antiguedad:N", sort=_ORDEN_TRAMO, legend=None,
                                     scale=alt.Scale(domain=_ORDEN_TRAMO,
                                                     range=["#bcd9f5", "#7fb3e8",
@@ -12846,12 +12954,13 @@ elif modulo == "📈 Analítica y Estadísticas":
                 ).encode(
                     x=alt.X("Antiguedad:N", sort=_ORDEN_TRAMO),
                     y=alt.Y("Saldo:Q"),
-                    text=alt.Text("Saldo:Q", format=".3~s"),
+                    text=alt.Text("Saldo:Q", format="$,.0f"),
                 )
                 grafica(chart_ag + etiq_ag)
                 _viejo = df_ag[df_ag['Antiguedad'].isin(
                     ["61–90 días", "Más de 90 días"])]['Saldo'].sum()
-                ac1, ac2, ac3 = st.columns(3)
+                with st.container(key="cifras_cartera"):
+                    ac1, ac2, ac3 = st.columns(3)
                 ac1.metric("💵 Cartera total",
                            f"${format_currency_co(df_deuda['saldo'].sum())}")
                 ac2.metric("🧾 Facturas con saldo", f"{len(df_deuda)}")
@@ -12884,13 +12993,14 @@ elif modulo == "📈 Analítica y Estadísticas":
                       .agg(Facturado=('total', 'sum'), Facturas=('total', 'size'))
                       .rename(columns={'_periodo': 'Periodo', '_tipo': 'Tipo'})
                       .sort_values('Periodo'))
+            df_mix['Periodo'] = df_mix['Periodo'].map(_nombre_periodo)
             chart_mix = alt.Chart(df_mix).mark_bar(
                 size=26, stroke="#ffffff", strokeWidth=1
             ).encode(
                 x=alt.X("Periodo:N", title=None, sort=None,
                         axis=alt.Axis(labelAngle=-45)),
                 y=alt.Y("Facturado:Q", title="Facturado ($)", stack=True,
-                        axis=alt.Axis(format="~s")),
+                        axis=alt.Axis(format=",.0f", tickCount=5)),
                 color=alt.Color("Tipo:N", title=None,
                                 scale=alt.Scale(domain=["Gafas", "Venta menor"],
                                                 range=["#2a78d6", "#eb6834"]),
@@ -12906,7 +13016,7 @@ elif modulo == "📈 Analítica y Estadísticas":
             _tot12 = df_12['total'].sum()
             if _tot12:
                 st.caption(f"Las ventas menores son **{_n_men} de {len(df_12)}** facturas "
-                           f"pero solo el **{_p_men / _tot12 * 100:.1f}%** del dinero. "
+                           f"pero solo el **{porcentaje(_p_men / _tot12 * 100)}** del dinero. "
                            "Son dos negocios distintos y conviene leerlos por separado.")
 
             st.divider()
@@ -12942,7 +13052,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                     y=alt.Y('Método:N', sort=_orden_mp, title=None,
                             scale=alt.Scale(paddingInner=0.3)),
                     x=alt.X('Monto:Q', title='Facturado ($)',
-                            axis=alt.Axis(format="~s")),
+                            axis=alt.Axis(format=",.0f", tickCount=5)),
                     tooltip=[alt.Tooltip('Método:N'),
                              alt.Tooltip('Monto:Q', format=",.0f"),
                              alt.Tooltip('Facturas:Q', title='N° de facturas')],
@@ -12953,13 +13063,13 @@ elif modulo == "📈 Analítica y Estadísticas":
                 _tot_mp = df_mp['Monto'].sum()
                 if len(_con_recargo) and _tot_mp:
                     _mr = _con_recargo['Monto'].sum()
-                    st.caption(f"{_money_md(_mr)} — el **{_mr / _tot_mp * 100:.0f}%** de lo "
+                    st.caption(f"{_money_md(_mr)} — el **{porcentaje(_mr / _tot_mp * 100, 0)}** de lo "
                                f"facturado — entró por medios que te cobran comisión "
                                f"({', '.join(_con_recargo['Método'])}). Ese porcentaje no "
                                f"lo ves en el precio, pero sale de tu margen.")
                 if len(_sin_metodo):
                     st.caption(f"Quedan fuera {_money_md(_sin_metodo['total'].sum())} en "
-                               f"{len(_sin_metodo)} factura(s) sin método de pago: son "
+                               f"{len(_sin_metodo)}{pl(len(_sin_metodo), ' factura(s)')} sin método de pago: son "
                                f"de la migración. Las que se facturan por la app "
                                f"siempre lo llevan.")
 
@@ -13004,15 +13114,15 @@ elif modulo == "📈 Analítica y Estadísticas":
                     st.caption(f"**{_top_lab['laboratorio']}** se lleva "
                                f"{int(_top_lab['count'])} de los {int(labs_count['count'].sum())} "
                                f"trabajos asignados — el "
-                               f"{_top_lab['count'] / labs_count['count'].sum() * 100:.0f}%. "
+                               f"{porcentaje(_top_lab['count'] / labs_count['count'].sum() * 100, 0)}. "
                                f"Cuenta trabajos, no dinero: lo que le pagas a cada uno "
                                f"está en **Gastos → A qué proveedores les pagas más**.")
                     st.caption(f"Solo mira las **{len(_asignadas)} de {len(_gafas_lab)}** "
                                f"facturas de gafas que tienen laboratorio asignado "
-                               f"(**{_cob:.0f}%**): el resto no aparece aquí.")
+                               f"(**{porcentaje(_cob, 0)}**): el resto no aparece aquí.")
                     _multi = {k: v for k, v in _variantes.items() if len(v) > 1}
                     if _multi:
-                        with st.expander(f"Se agruparon {len(_multi)} nombre(s) escritos de varias formas"):
+                        with st.expander(f"Se agruparon {len(_multi)}{pl(len(_multi), ' nombre(s) escrito(s)')} de varias formas"):
                             st.caption("El campo es texto libre, así que el mismo "
                                        "laboratorio entra escrito de maneras distintas. "
                                        "Aquí se cuentan como uno solo.")
@@ -13022,6 +13132,9 @@ elif modulo == "📈 Analítica y Estadísticas":
                                 use_container_width=True, hide_index=True)
                 else:
                     st.info("Aún no has asignado facturas a laboratorios externos.")
+            else:
+                # Sin la columna, el título quedaba solo, sin nada debajo.
+                st.info("Todavía no hay trabajos con laboratorio asignado.")
 
             # El "Top 5 de ventas más altas" se retira: iba sobre todo el
             # histórico, así que mostraba las mismas cinco facturas para
@@ -13199,7 +13312,7 @@ elif modulo == "⚙️ Configuración":
             st.warning(f"⚠️ «{nuevo_lab}» se parece mucho a **{_parecido_nuevo}**, "
                        f"que ya existe. Así fue como entró «CERLENS» cuando ya "
                        f"estaba CERLENTS. Si es el mismo, no lo añadas.")
-        if st.button("➕ Añadir Laboratorio", type="primary",
+        if st.button("➕ Añadir Laboratorio", type="primary", use_container_width=True,
                      disabled=not nuevo_lab or nuevo_lab in _nombres_cat):
             if registrar_laboratorio(nuevo_lab):
                 st.session_state.global_toast = f"{nuevo_lab} añadido."
@@ -13292,7 +13405,7 @@ elif modulo == "⚙️ Configuración":
                    "Sirve para no decirle «ha pasado un año» a quien lleva seis sin "
                    "aparecer. Ejemplo: «Han pasado [TIEMPO] desde tu último examen».")
         st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=100)
-        if st.button("💾 Guardar Plantillas", type="primary"):
+        if st.button("💾 Guardar Plantillas", type="primary", use_container_width=True):
             try:
                 supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
@@ -13357,7 +13470,7 @@ elif modulo == "⚙️ Configuración":
             if not _filas_h:
                 st.info("No hay cambios anotados en ese periodo.")
             else:
-                st.caption(f"{len(_filas_h)} cambio(s), del más reciente al más antiguo.")
+                st.caption(f"{len(_filas_h)}{pl(len(_filas_h), ' cambio(s)')}, del más reciente al más antiguo.")
                 st.dataframe(pd.DataFrame([{
                     "Cuándo": hora_co(h.get("cuando"), "%d/%m/%Y %H:%M"),
                     "Quién": h.get("quien") or "—",
@@ -13384,7 +13497,7 @@ elif modulo == "⚙️ Configuración":
                    "y lo que se les paga, el cuaderno viejo entero y el "
                    "histórico del Excel.")
 
-        if st.button("📥 Generar Respaldo Completo en Excel", type="primary",
+        if st.button("📥 Generar Respaldo Completo en Excel", type="primary", use_container_width=True,
                      key="btn_generar_respaldo"):
             with st.spinner(f"Leyendo {len(TABLAS_RESPALDO)} tablas..."):
                 try:

@@ -91,6 +91,24 @@ async def main(url):
         ok("el botón está apagado", await b.is_disabled())
         ok("y dice por qué", "Elige primero a qué laboratorio va" in await pg.inner_text("body"))
 
+        print("\n== el laboratorio se elige en la misma tarjeta ==")
+        # El desplegable va encima del botón, y elegirlo basta: antes había
+        # que guardar el laboratorio y volver a buscar el botón.
+        await pg.locator(".st-key-lab_F2704 input").first.click()
+        await pg.get_by_role("option", name="ZEISS", exact=True).first.click()
+        await quieta(pg)
+        b = await boton(pg, "F2704")
+        ok("al elegirlo, el botón se enciende", not await b.is_disabled())
+        ok("y dice a dónde va", (await b.inner_text()).strip() == "→ Enviar a ZEISS",
+           repr((await b.inner_text()).strip()))
+        await b.click()
+        await pg.wait_for_timeout(3000)
+        await quieta(pg)
+        _f = next(v for v in datos_actuales()["ventas_facturacion"] if v["numero_factura"] == "F2704")
+        ok("el toque lo envía y guarda el laboratorio",
+           (_f.get("estado_lab"), _f.get("laboratorio")) == ("En Laboratorio", "ZEISS"),
+           repr((_f.get("estado_lab"), _f.get("laboratorio"))))
+
         print("\n== un toque ==")
         await buscar(pg, "F2700")
         await (await boton(pg, "F2700")).click()
@@ -112,7 +130,7 @@ async def main(url):
         # del desplegable cerrado solo trae su etiqueta.
         _lab = await pg.get_by_role("combobox", name="Laboratorio", exact=True).input_value()
         ok("ofrece CERLENS con sus 3 trabajos en el laboratorio",
-           _lab == "CERLENS · 3 trabajo(s)", repr(_lab))
+           _lab == "CERLENS · 3 trabajos", repr(_lab))
         # Uno no llegó: se quita de la lista antes de marcar.
         # El clic va directo al elemento: con la página desplazada, la
         # etiqueta cae debajo de la pastilla flotante de «Historial», que

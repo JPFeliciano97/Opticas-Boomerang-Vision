@@ -379,3 +379,31 @@ def nombre_mes(aaaa_mm):
         return f"{_MESES_ES[int(m) - 1].capitalize()} {int(a)}"
     except (ValueError, IndexError):
         return str(aaaa_mm)
+
+
+def porcentaje(valor, decimales=1):
+    """66.25 → '66,3%'. Con coma decimal, como el resto de cifras de la
+    aplicación ('66.3%' se lee a la inglesa)."""
+    try:
+        return f"{float(valor):.{decimales}f}%".replace(".", ",")
+    except (TypeError, ValueError):
+        return ""
+
+
+def pl(n, texto):
+    """
+    Resuelve los «(s)» y «(es)» de un texto según la cantidad:
+    pl(1, " trabajo(s) listo(s)") → " trabajo listo";
+    pl(3, " venta(s) menor(es)") → " ventas menores".
+    «7 día(s)» en pantalla se lee a medio hacer. «(n)» es para el verbo
+    que concuerda: pl(1, " producto(s) no cuadra(n)") → " producto no cuadra".
+    """
+    try:
+        uno = abs(float(n)) == 1
+    except (TypeError, ValueError):
+        uno = False
+    if uno:
+        return re.sub(r"\((?:e?s|n)\)", "", texto)
+    # devolución(es) → devoluciones: el plural pierde la tilde.
+    texto = re.sub(r"ión\(es\)", "iones", texto)
+    return re.sub(r"\((e?s|n)\)", r"\1", texto)

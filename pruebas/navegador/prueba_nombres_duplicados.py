@@ -53,7 +53,7 @@ async def main(url):
         ok("muestra los dos nombres del segundo caso",
            "ANA RUIZ" in cuerpo and "CARLOS SOTO" in cuerpo)
         ok("y para cada nombre dice cuántas visitas tiene",
-           "visita(s)" in cuerpo, cuerpo[:0])
+           bool(re.search(r"\d+ visitas?\b", cuerpo)), cuerpo[:0])
         ok("y enseña el celular, que es lo que delata si son la misma",
            "3001112222" in cuerpo)
 

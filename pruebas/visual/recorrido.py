@@ -38,6 +38,7 @@ from playwright.async_api import async_playwright  # noqa: E402
 MODULOS = ["Consultorio", "Óptica y Facturación", "Caja", "Control de Trabajos",
            "Pagos a Laboratorios", "Inventario", "Analítica", "CRM", "Configuración"]
 ATAJOS_FACTURA = ["cobrar", "editar", "reimprimir", "anular"]
+PACIENTE_DE_PRUEBA = "1000000000"   # paciente ficticio de db_demo.json
 
 MEDIR = r"""() => {
   const r = {};
@@ -63,7 +64,7 @@ MEDIR = r"""() => {
   }).length;
 
   r.botones_chicos = [...document.querySelectorAll('button')].filter(b => {
-    if (!vis(b) || b.closest('[data-testid="stToolbar"],[data-testid="stHeader"]')) return false;
+    if (!vis(b) || b.closest('[data-testid="stToolbar"],[data-testid="stHeader"],[data-testid="stSidebarCollapseButton"]')) return false;
     const h = b.getBoundingClientRect().height;
     return h > 0 && h < 32 && (b.innerText || '').trim();
   }).map(b => (b.innerText || '').trim().slice(0, 40)).slice(0, 15);
@@ -89,6 +90,9 @@ MEDIR = r"""() => {
     // roja, no del fondo que se encuentra subiendo por el árbol: el
     // cálculo daría un contraste falso.
     if (e.closest('[data-testid="stSlider"]')) continue;
+    // Un botón desactivado va en gris a propósito: las pautas de
+    // contraste no aplican a controles desactivados.
+    if (e.closest('button:disabled')) continue;
     const t = [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
     if (!t || vistos.has(t)) continue;
     const s = getComputedStyle(e);
@@ -204,6 +208,18 @@ async def recorrer(p, url, salida, nombre, contexto, movil):
         for i, t in enumerate(pestanas):
             await pg.get_by_role("tab").nth(i).click()
             await capturar(pg, salida, nombre, m, t, informe)
+            if "Nueva Venta" in t:
+                # La pantalla más usada, pero vacía no se ve casi nada: se
+                # carga un paciente (ficticio, de la base de prueba) para
+                # ver el formulario de venta completo.
+                caja = pg.get_by_label("🔍 Buscar Cédula del Paciente:")
+                if await caja.count():
+                    await caja.fill(PACIENTE_DE_PRUEBA)
+                    await caja.press("Enter")
+                    await capturar(pg, salida, nombre, m, f"{t} > con paciente", informe)
+                    await caja.fill("")
+                    await caja.press("Enter")
+                    await quieta(pg)
             if "Buscar Factura" in t:
                 for a in ATAJOS_FACTURA:
                     atajo = pg.locator(f".st-key-bf_ir_{a} button")

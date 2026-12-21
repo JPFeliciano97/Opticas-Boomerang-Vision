@@ -77,7 +77,7 @@ async def main():
         ok("arranca mostrando las que faltan por pagar", _v_estado == "Por pagar",
            f"el filtro Estado vale {_v_estado!r}")
         ok("dice cuántas hay y cuánto falta",
-           bool(re.search(r"\d+ factura\(s\) con ese filtro", cuerpo))
+           bool(re.search(r"\d+\** facturas? con ese filtro", cuerpo))
            and "falta por pagar" in cuerpo)
 
         print("\n== el orden por lo que falta por pagar ORDENA ==")
@@ -128,7 +128,7 @@ async def main():
         ok("tiene su propio filtro y orden",
            "Ordenar por" in cuerpo3 and "Ver anulados" in cuerpo3)
         ok("dice cuántos abonos hay",
-           bool(re.search(r"\d+ abono\(s\) con ese filtro", cuerpo3)))
+           bool(re.search(r"\d+\** abonos? con ese filtro", cuerpo3)))
         # Quitar los anulados: con ellos en la lista el primero era uno
         # anulado, que a proposito no muestra el "quedaria" -- la prueba
         # medía el caso equivocado.
