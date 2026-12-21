@@ -157,7 +157,7 @@ Las del navegador (la app de verdad, con clics de verdad):
 | `prueba_cuadre.py` | Que cada movimiento de caja se cuente en su día y por su medio de pago. |
 | `prueba_doble_clic.py` | Que un doble clic no registre el gasto dos veces, y que se pueda registrar dos veces a propósito. |
 | `prueba_arriendo_apto.py` | El gasto de ARRIENDO APTO partido en dos mitades de nómina. |
-| `prueba_estancados.py` | Que el conteo de trabajos sin entregar cuente solo desde que se usa el sistema. |
+| `prueba_estancados.py` | El aviso de trabajos parados: por paso (sin enviar, en el laboratorio, sin recoger), con sus facturas, sin los migrados, y el filtro «⏳ Parados». |
 | `prueba_trabajos_sueltos.py` | Los trabajos del cuaderno viejo que no tienen dueño. |
 | `prueba_corregir_lab.py` | La pantalla de corregir facturas y abonos de laboratorio. |
 | `prueba_hist_lab.py` | El historial de pagos a laboratorio, filtrado y ordenado por el abono más reciente. |
