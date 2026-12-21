@@ -45,6 +45,7 @@ TABLAS_RESPALDO = (
     ("inventario",                "Inventario",              "Negocio"),
     ("movimientos_inventario",    "MovimientosInventario",   "Negocio"),
     ("laboratorios",              "Laboratorios",            "Negocio"),
+    ("control_calidad",           "ControlCalidad",          "Negocio"),
     ("facturas_laboratorio",      "FacturasLaboratorio",     "Negocio"),
     ("pagos_laboratorio",         "PagosLaboratorio",        "Negocio"),
     ("registro_legado",           "RegistroLegado",          "Negocio"),
