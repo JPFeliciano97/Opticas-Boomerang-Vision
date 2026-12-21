@@ -21,6 +21,7 @@ import hmac
 import hashlib
 import logging
 import contextlib
+import functools
 from types import SimpleNamespace
 import sys
 
@@ -140,8 +141,12 @@ st.markdown("""
         /* --- 1. Estructura base --- */
         #MainMenu {visibility: hidden;}
         footer {visibility: hidden;}
+        /* 4.5rem arriba: en Streamlit Cloud la barra de arriba (Share, la
+           estrella, el lápiz...) es blanca y mide unos 60 px, y con 2rem
+           tapaba la mitad del título de cada módulo. En local esa barra es
+           más baja y transparente, por eso no se veía al probar. */
         .block-container {
-            padding-top: 2rem;
+            padding-top: 4.5rem !important;
             padding-bottom: 2rem;
         }
         .stApp {
@@ -192,7 +197,6 @@ st.markdown("""
             [data-testid="stElementContainer"]:has([data-testid="stDataFrame"]) {
                 margin-top: 2.25rem !important;
             }
-            .block-container { padding-top: 4.5rem !important; }
         }
 
         /* Los títulos de sección, un escalón por debajo del título del
@@ -1030,7 +1034,9 @@ def _gastos_cacheados():
     return traer_todas_las_filas("gastos_caja")
 
 
-@st.cache_data(ttl=45, show_spinner=False)
+# 5 minutos: cualquier factura nueva vacía la caché al guardarse (ver
+# _ClienteQueLimpia), así que el plazo solo cuenta para cambios por fuera.
+@st.cache_data(ttl=300, show_spinner=False)
 def _max_numero_factura_real():
     """El número de factura más alto que no viene de la migración.
 
@@ -2944,6 +2950,10 @@ def get_whatsapp_link(celular, mensaje):
     encoded_msg = urllib.parse.quote(mensaje)
     return f"https://wa.me/{digits}?text={encoded_msg}"
 
+# Los botones de descarga reciben functools.partial(convert_df_to_excel, ...)
+# y no el archivo ya hecho: así el Excel se arma solo cuando alguien pulsa
+# el botón. Antes se armaba en CADA clic de la pantalla, pulsara nadie o no
+# (el del Directorio, con los 2.909 pacientes, eran ~200 ms por clic).
 def convert_df_to_excel(df, sheet_name="Reporte"):
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine='openpyxl') as writer: df.to_excel(writer, index=False, sheet_name=sheet_name)
@@ -7823,7 +7833,7 @@ elif modulo == "💵 Caja":
                 return ""
                 
             st.dataframe(df_mov.style.map(color_mov, subset=['Monto']).format({"Monto": lambda x: f"${format_currency_co(abs(x))}"}), use_container_width=True, hide_index=True)
-            st.download_button(label="📊 Descargar Historial a Excel (.xlsx)", data=convert_df_to_excel(df_mov, "Caja"), file_name=f"Movimientos_{fecha_str}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            st.download_button(label="📊 Descargar Historial a Excel (.xlsx)", data=functools.partial(convert_df_to_excel, df_mov, "Caja"), file_name=f"Movimientos_{fecha_str}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         else:
             st.info("No hay movimientos financieros en la fecha seleccionada.")
 
@@ -9024,7 +9034,7 @@ elif modulo == "📦 Inventario":
 
                 st.download_button(
                     label="📊 Exportar lo que estás viendo",
-                    data=convert_df_to_excel(df_inv, "Bodega"),
+                    data=functools.partial(convert_df_to_excel, df_inv, "Bodega"),
                     file_name="Inventario.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
@@ -11059,9 +11069,9 @@ elif modulo == "📅 CRM y Fidelización":
     
     # Las plantillas de WhatsApp se editan en ⚙️ Configuración; aquí se usan.
     try:
-        _hay_nombres_rev = bool(
-            supabase.table("revision_nombres_duplicados").select("documento")
-            .eq("decision", "por_decidir").limit(1).execute().data)
+        _hay_nombres_rev = bool(consulta(
+            "revision_nombres_duplicados", (("eq", "decision", "por_decidir"),),
+            columnas="documento"))
     except Exception:
         # Si no se puede saber, se enseña: dentro dirá qué falló.
         _hay_nombres_rev = True
@@ -11084,9 +11094,13 @@ elif modulo == "📅 CRM y Fidelización":
     _contactos = []
     if _hay_contactos:
         try:
-            _contactos = (supabase.table("contactos_crm").select("*")
-                          .gte("cuando", (hoy - timedelta(days=400)).isoformat())
-                          .order("cuando", desc=True).limit(5000).execute().data or [])
+            # A la hora en punto, para que la clave de la caché no cambie
+            # en cada clic; todas=True en vez del tope de 5.000.
+            _contactos = consulta(
+                "contactos_crm",
+                (("gte", "cuando", (hoy - timedelta(days=400)).replace(
+                    minute=0, second=0, microsecond=0).isoformat()),),
+                orden=("cuando", True), todas=True)
         except Exception as _e_ct:
             reportar_fallo("leer a quién se le escribió desde el CRM", _e_ct, aviso=False)
     _ult_control = ultimo_contacto(_contactos, MOTIVO_CONTROL)
@@ -11575,7 +11589,7 @@ elif modulo == "📅 CRM y Fidelización":
                     st.session_state.dir_pagina = total_pags; st.rerun()
 
             df_full = pd.DataFrame(tabla_dir)
-            st.download_button("📊 Descargar Directorio completo (.xlsx)", convert_df_to_excel(df_full, "Pacientes"), "Directorio.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            st.download_button("📊 Descargar Directorio completo (.xlsx)", functools.partial(convert_df_to_excel, df_full, "Pacientes"), "Directorio.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         else:
             st.info("No hay registros que coincidan.")
     # Se esconde cuando no queda nada por decidir (hoy 0 de 76): una
