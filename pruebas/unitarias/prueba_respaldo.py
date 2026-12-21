@@ -16,7 +16,7 @@ import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import fuente_app, funciones_de_app, ok, terminar  # noqa: E402
+from comun import archivos_de_la_app, funciones_de_app, ok, terminar  # noqa: E402
 
 f = funciones_de_app(["TABLAS_RESPALDO", "TABLAS_FUERA_DEL_RESPALDO", "_celda_para_excel"])
 FUERA = f["TABLAS_FUERA_DEL_RESPALDO"]
@@ -29,9 +29,11 @@ hojas = [h for _t, h, _grupo in TABLAS_RESPALDO]
 print(f"== la lista del respaldo tiene {len(TABLAS_RESPALDO)} tablas ==")
 
 # Lo que la aplicación lee o escribe de verdad, sacado del código.
-src = fuente_app()
+src = "\n".join(f.read_text(encoding="utf-8") for f in archivos_de_la_app())
 usadas = set(re.findall(r'table\("([a-z_0-9]+)"\)', src))
 usadas |= set(re.findall(r'traer_todas_las_filas\(\s*"([a-z_0-9]+)"', src))
+# Las lecturas con caché: consulta("tabla", ...).
+usadas |= set(re.findall(r'consulta\(\s*"([a-z_0-9]+)"', src))
 print(f"   la aplicación toca {len(usadas)} tablas: {', '.join(sorted(usadas))}")
 
 faltan = sorted(usadas - set(tablas) - set(FUERA))

@@ -22,11 +22,12 @@ S = carpeta_salida()
 
 
 def tablas_esperadas():
-    """Las de TABLAS_RESPALDO, leídas del propio app.py."""
-    src = fuente_app()
+    """Las de TABLAS_RESPALDO, leídas de nucleo/respaldo.py (la usan el
+    botón de la app y el respaldo automático de GitHub)."""
+    src = (pathlib.Path(__file__).resolve().parents[2] / "nucleo" / "respaldo.py").read_text(encoding="utf-8")
     bloque = re.search(r"TABLAS_RESPALDO = \((.*?)\n\)", src, re.S)
     if not bloque:
-        no_se_pudo("no se encontró TABLAS_RESPALDO en app.py")
+        no_se_pudo("no se encontró TABLAS_RESPALDO en nucleo/respaldo.py")
     return re.findall(r'\(\s*"([a-z_0-9]+)",\s*"([A-Za-z0-9]+)"', bloque.group(1))
 
 

@@ -318,7 +318,7 @@ una función con `@st.cache_data` nueva, súmala a la lista de
 Streamlit corre el módulo entero, con TODAS sus pestañas, en cada interacción:
 una lectura suelta se paga en cada número que se escribe. `consulta(tabla,
 filtros=(("eq", col, v), ("gte", col, v), ...), columnas=, orden=(col, desc),
-todas=True)` lee con 60 s de caché. Mídelo con `pruebas/visual/tiempos.py`
+todas=True)` lee con 5 min de caché (solo cuentan para cambios hechos por fuera de la app). Mídelo con `pruebas/visual/tiempos.py`
 (cuenta consultas por clic; los ms locales no son los de producción, el número de
 idas a la base sí). Dos cuidados:
 - Una clave con `now_co()` y segundos cambia en cada clic y la caché no sirve:

@@ -13,6 +13,7 @@ Dos cosas que parecen detalles y no lo son:
     base pone una venta de las 8 de la noche del 31 de julio en agosto.
     Para eso están now_co() y hora_co().
 """
+import functools
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -31,6 +32,25 @@ def now_co():
     """Retorna datetime actual en hora Colombia (GMT-5)."""
     return datetime.now(TZ_CO)
 
+@functools.lru_cache(maxsize=60000)
+def fecha_iso_co(texto):
+    """
+    Un timestamp ISO de la base (texto) como datetime en hora Colombia, o
+    None si no se puede leer. Sin zona, se toma como hora Colombia.
+
+    Con memoria: Streamlit vuelve a correr la pantalla en cada clic y
+    Analítica convertía las mismas ~11.000 fechas (ventas y gastos) varias
+    veces por clic. La misma fecha da siempre el mismo resultado, así que
+    se convierte una sola vez por servidor. El datetime es inmutable: se
+    puede compartir sin copiarlo.
+    """
+    try:
+        dt = datetime.fromisoformat(str(texto).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    return dt.astimezone(TZ_CO) if dt.tzinfo else dt.replace(tzinfo=TZ_CO)
+
+
 def hora_co(fecha_iso_str, formato="%H:%M"):
     """
     Extrae la hora de un timestamp ISO guardado en la BD, garantizando
@@ -44,13 +64,8 @@ def hora_co(fecha_iso_str, formato="%H:%M"):
     """
     if not fecha_iso_str:
         return "--:--"
-    try:
-        dt = datetime.fromisoformat(str(fecha_iso_str).replace("Z", "+00:00"))
-        if dt.tzinfo is not None:
-            dt = dt.astimezone(timezone(timedelta(hours=-5)))
-        return dt.strftime(formato)
-    except (ValueError, TypeError):
-        return "--:--"
+    dt = fecha_iso_co(str(fecha_iso_str))
+    return dt.strftime(formato) if dt else "--:--"
 
 
 # ---------------------------------------------------------------------

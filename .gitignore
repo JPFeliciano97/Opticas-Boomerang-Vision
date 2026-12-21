@@ -19,3 +19,6 @@ Thumbs.db
 # Salidas temporales
 *.pdf
 *.log
+
+# El respaldo automático deja aquí el .zip cifrado; nunca al repositorio.
+respaldo/salida/

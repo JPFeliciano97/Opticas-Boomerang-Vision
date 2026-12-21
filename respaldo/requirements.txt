@@ -1,0 +1,5 @@
+# Lo que necesita el respaldo automático (además de requirements.txt, de
+# donde salen supabase, pandas y openpyxl con las mismas versiones que la
+# app). pyzipper cifra el .zip con AES-256.
+-r ../requirements.txt
+pyzipper==0.4.0
