@@ -5,11 +5,13 @@
 # main se corren las unitarias (unos 15 segundos) y, si algo se rompe,
 # el PR lo dice antes de que llegue a producción.
 #
-# Las del navegador NO corren aquí en cada PR a propósito: necesitan
-# Chromium y tardan unos 8 minutos, y los minutos de Actions en un
-# repositorio privado son limitados. Van en su propio trabajo, que se
-# lanza a mano cuando hace falta ("Run workflow" en la pestaña Actions)
-# y una vez por semana por si acaso.
+# Las del navegador también corren en cada PR. Antes no, porque
+# tardaban unos 25 minutos; desde que esperan a que Streamlit termine en
+# vez de esperas fijas tardan unos 7 (aquí, con menos núcleos, algo
+# más). El repositorio es público, así que los minutos de Actions no
+# cuestan. Siguen además el repaso semanal y el botón "Run workflow".
+#
+# En el push a main no se repiten: lo que llega a main ya pasó por su PR.
 name: Pruebas
 
 on:
@@ -20,6 +22,12 @@ on:
     # Lunes a las 9:12 UTC (4:12 de la mañana en Colombia).
     - cron: "12 9 * * 1"
   workflow_dispatch:
+
+# Si llega otro push al mismo PR, la corrida anterior ya no sirve: se
+# cancela y corre la nueva.
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   unitarias:
@@ -46,8 +54,7 @@ jobs:
 
   navegador:
     name: Navegador (completas)
-    # Solo a mano o en el repaso semanal: tardan unos 8 minutos.
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -68,7 +75,7 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends poppler-utils
 
       - name: Correr todas las pruebas
-        run: python3 pruebas/ejecutar.py --a-la-vez 2 --callado
+        run: python3 pruebas/ejecutar.py --a-la-vez 3 --callado
 
       # Si algo falla, las capturas de pantalla explican el fallo mucho
       # mejor que el texto.
