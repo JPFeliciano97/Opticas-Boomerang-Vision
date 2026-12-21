@@ -1,0 +1,68 @@
+# Respaldo automático de la base, una vez por semana.
+#
+# Supabase en el plan gratuito no hace copias automáticas: hasta ahora el
+# único respaldo era el que se bajaba a mano con el botón de
+# ⚙️ Configuración. Esto arma el MISMO Excel (nucleo/respaldo.py), lo
+# cifra con AES-256 y lo guarda 90 días en la pestaña Actions.
+#
+# CIFRADO PORQUE EL REPOSITORIO ES PÚBLICO: lo que deja una corrida lo
+# puede descargar cualquiera con cuenta de GitHub, y el Excel lleva los
+# datos clínicos de los pacientes. Sin la contraseña, el .zip no sirve.
+#
+# Necesita tres secretos (Settings → Secrets and variables → Actions):
+#   SUPABASE_URL     la URL del proyecto
+#   SUPABASE_KEY     la misma clave que usa la app en Streamlit Cloud
+#   RESPALDO_CLAVE   la contraseña del .zip (16 caracteres o más); se
+#                    necesita para abrirlo con 7-Zip, guárdala bien
+# Los secretos no salen nunca en el registro y no llegan a los PR de
+# otros repositorios. Sin ellos, el flujo falla y dice cuál falta.
+#
+# Para abrir un respaldo: Actions → «Respaldo semanal» → la corrida → al
+# final, «respaldo-...» → descargar → abrir el .zip con 7-Zip y la
+# contraseña.
+name: Respaldo semanal
+
+on:
+  schedule:
+    # Domingos a las 7:23 UTC (2:23 de la madrugada en Colombia): nadie
+    # está trabajando y la caja del sábado ya cerró.
+    - cron: "23 7 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: respaldo
+  cancel-in-progress: false
+
+jobs:
+  respaldo:
+    name: Respaldo completo cifrado
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: pip install -r respaldo/requirements.txt
+
+      - name: Armar el respaldo cifrado
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          RESPALDO_CLAVE: ${{ secrets.RESPALDO_CLAVE }}
+        run: python3 respaldo/respaldo_automatico.py
+
+      - name: Guardar el .zip cifrado (90 días)
+        uses: actions/upload-artifact@v4
+        with:
+          name: respaldo-${{ github.run_number }}
+          path: respaldo/salida/*.zip
+          if-no-files-found: error
+          retention-days: 90

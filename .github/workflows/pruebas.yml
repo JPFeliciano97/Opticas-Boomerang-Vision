@@ -47,7 +47,7 @@ jobs:
       # que no existe o no es compatible, se ve aquí y no en el
       # despliegue.
       - name: Instalar dependencias
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -r respaldo/requirements.txt
 
       - name: Correr las pruebas unitarias
         run: python3 pruebas/ejecutar.py --unitarias
@@ -66,7 +66,7 @@ jobs:
           cache: pip
 
       - name: Instalar dependencias
-        run: pip install -r requirements.txt -r pruebas/requirements.txt
+        run: pip install -r requirements.txt -r pruebas/requirements.txt -r respaldo/requirements.txt
 
       - name: Instalar Chromium
         run: python3 -m playwright install --with-deps chromium

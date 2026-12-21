@@ -62,6 +62,7 @@ from nucleo.graduaciones import (_rx_a_numeros,
                                  rx_del_trabajo,
                                  rx_string_a_numeros,
                                  tiene_formula)
+from nucleo.respaldo import TABLAS_FUERA_DEL_RESPALDO, TABLAS_RESPALDO, armar_respaldo  # noqa: F401
 from nucleo.formato import (ENTREGA_PENDIENTE,
                             ESTADO_LAB_ENTREGADO,
                             FECHA_DEL_VOLCADO,
@@ -2952,101 +2953,10 @@ def convert_df_to_excel(df, sheet_name="Reporte"):
 # =====================================================================
 # RESPALDO COMPLETO DE LA BASE
 # =====================================================================
-# Supabase en plan gratuito NO hace copias automáticas: el único
-# respaldo que existe es el que se baje el dueño. Antes este respaldo
-# se llamaba "completo" y llevaba cinco tablas de veintiséis -- se
-# habrían perdido los abonos, los pagos a laboratorios, el cuaderno
-# viejo entero y nueve años de histórico, y encima sin que nadie se
-# enterara, porque el archivo se descargaba igual.
-#
-# La lista va aquí, en un solo sitio, y hay una prueba que comprueba
-# que toda tabla que la aplicación toca está en esta lista. Si algún
-# día se añade una tabla nueva y se olvida aquí, la prueba lo dice.
-# Las que se dejan FUERA del respaldo a propósito, con el porqué. El
-# respaldo es un Excel que se descarga y se guarda en cualquier parte: los
-# hashes de las contraseñas no tienen que viajar en él. Si se pierde la
-# tabla, la app vuelve a entrar con la lista del código.
-TABLAS_FUERA_DEL_RESPALDO = {
-    "usuarios_app": "tiene los hashes de las contraseñas",
-}
-
-TABLAS_RESPALDO = (
-    # (tabla, hoja del Excel, grupo para el informe)
-    ("pacientes",                 "Pacientes",               "Negocio"),
-    ("historias_clinicas",        "HistoriasClinicas",       "Negocio"),
-    ("ventas_facturacion",        "VentasFacturacion",       "Negocio"),
-    ("pagos_saldos",              "PagosSaldos",             "Negocio"),
-    ("historial_cambios",         "HistorialCambios",        "Auditoría"),
-    ("contactos_crm",             "ContactosCRM",            "Negocio"),
-    ("gastos_caja",               "GastosCaja",              "Negocio"),
-    ("inventario",                "Inventario",              "Negocio"),
-    ("movimientos_inventario",    "MovimientosInventario",   "Negocio"),
-    ("laboratorios",              "Laboratorios",            "Negocio"),
-    ("facturas_laboratorio",      "FacturasLaboratorio",     "Negocio"),
-    ("pagos_laboratorio",         "PagosLaboratorio",        "Negocio"),
-    ("registro_legado",           "RegistroLegado",          "Negocio"),
-    ("configuracion",             "Configuracion",           "Negocio"),
-    ("revision_nombres_duplicados", "RevNombresDuplicados",  "Negocio"),
-    ("auditoria_diaria",          "AuditoriaDiaria",         "Histórico"),
-    ("excepciones_no_procesadas", "ExcepcionesNoProcesadas", "Histórico"),
-    ("historico_ventas",          "HistoricoVentas",         "Histórico"),
-    ("historico_gastos",          "HistoricoGastos",         "Histórico"),
-    ("historico_control_diario",  "HistoricoControlDiario",  "Histórico"),
-    ("historico_monturas",        "HistoricoMonturas",       "Histórico"),
-    ("importado_excel_historias", "ImportadoExcelHistorias", "Migraciones"),
-    ("respaldo_fase26_rellenados", "RespFase26Rellenados",  "Migraciones"),
-    ("respaldo_cedulas_registro", "RespCedulasRegistro",     "Migraciones"),
-    ("respaldo_fichas_creadas",   "RespFichasCreadas",       "Migraciones"),
-    ("respaldo_documentos_pacientes", "RespDocumentosPacientes", "Migraciones"),
-    ("respaldo_facturas_prueba",  "RespFacturasPrueba",      "Migraciones"),
-    ("respaldo_fechas_1995",      "RespFechas1995",          "Migraciones"),
-    ("respaldo_gastos_corregidos", "RespGastosCorregidos",   "Migraciones"),
-    ("respaldo_gastos_repetidos", "RespGastosRepetidos",     "Migraciones"),
-    ("respaldo_laboratorios",     "RespLaboratorios",        "Migraciones"),
-    ("respaldo_marcas_lente_contacto", "RespMarcasLenteContacto", "Migraciones"),
-)
-
-# Excel no admite celdas de más de 32.767 caracteres ni caracteres de
-# control; una celda así tumba la generación del archivo entero.
-_CONTROL_EXCEL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-
-
-def _celda_para_excel(v):
-    if v is None or isinstance(v, (int, float, bool)):
-        return v
-    texto = v if isinstance(v, str) else str(v)   # dicts y listas, a texto
-    texto = _CONTROL_EXCEL.sub("", texto)
-    return texto[:32000]
-
-
+# La lista de tablas y el armado del Excel viven en nucleo/respaldo.py:
+# los usan este botón y el respaldo automático semanal de GitHub.
 def armar_respaldo_completo():
-    """
-    Arma el .xlsx con TODAS las tablas y devuelve (bytes, informe).
-
-    El informe lleva una fila por tabla con cuántas filas salieron, o el
-    error si no se pudo leer. Eso se le muestra al usuario: un respaldo
-    al que le falta una tabla tiene que verse, no descargarse en
-    silencio como si estuviera completo.
-    """
-    informe = []
-    salida = io.BytesIO()
-    with pd.ExcelWriter(salida, engine="openpyxl") as writer:
-        for tabla, hoja, grupo in TABLAS_RESPALDO:
-            try:
-                filas = traer_todas_las_filas(tabla)
-            except Exception as e:
-                informe.append({"grupo": grupo, "tabla": tabla, "hoja": hoja,
-                                "filas": None, "error": f"{type(e).__name__}: {e}"})
-                continue
-            df = pd.DataFrame(filas) if filas else pd.DataFrame()
-            if not df.empty:
-                df = df.map(_celda_para_excel)
-            # Una tabla vacía también lleva su hoja: así se ve que se
-            # miró y que estaba vacía, en vez de dejar la duda.
-            df.to_excel(writer, index=False, sheet_name=hoja)
-            informe.append({"grupo": grupo, "tabla": tabla, "hoja": hoja,
-                            "filas": len(filas), "error": None})
-    return salida.getvalue(), informe
+    return armar_respaldo(traer_todas_las_filas)
 
 # Las cifras de las gráficas con los miles en punto, como en el resto de la
 # aplicación: sin esto, Vega las pone a la inglesa ("1,500,000") en los ejes
