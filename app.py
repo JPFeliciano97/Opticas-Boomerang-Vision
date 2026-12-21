@@ -103,6 +103,11 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
 from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
+from nucleo.registros import (AYUDA_CLASIFICACION, CLASIFICACIONES, DIAS_AVISO_EQUIPO,
+                              DIAS_HABILES_RESPUESTA, DISPOSITIVOS, EQUIPOS_SUGERIDOS,
+                              TIPOS_MANTENIMIENTO, TIPOS_QUEJA, aviso_reporte, es_serio,
+                              estado_equipo, estado_queja, problema_capacitacion,
+                              problema_cierre, problema_evento, problema_queja, vence_queja)
 from nucleo.calidad import (CUMPLE, NO_CUMPLE, PUNTOS_VERIFICADOS, en_el_periodo,
                             indicadores as indicadores_calidad, problema_control,
                             ultimo_por_factura)
@@ -2699,6 +2704,33 @@ def datos_direccion_cientifica():
         return json.loads(filas[0]["valor"]) if filas and filas[0].get("valor") else {}
     except Exception:
         return {}
+
+
+def datos_de_factura(numero):
+    """
+    Lo que un evento de tecnovigilancia o una queja toman de la factura:
+    el paciente y su celular, el laboratorio, y el registro sanitario y el
+    lote del último control de calidad. {} si la factura no existe.
+    """
+    num = str(numero or "").strip().upper()
+    if not num:
+        return {}
+    ventas = consulta("ventas_facturacion", (("eq", "numero_factura", num),))
+    if not ventas:
+        return {}
+    v = ventas[0]
+    doc = str(v.get("paciente_documento") or "").strip()
+    p = (consulta("pacientes", (("eq", "documento", doc),)) or [{}])[0] if doc else {}
+    c = {}
+    if tabla_existe("control_calidad"):
+        c = ultimo_por_factura(consulta("control_calidad", (("eq", "numero_factura", num),))).get(num) or {}
+    lab = c.get("laboratorio") or v.get("laboratorio")
+    return {"paciente_documento": doc,
+            "paciente_nombre": str(p.get("nombre_completo") or v.get("titular_nombre") or "").upper(),
+            "celular": str(p.get("celular") or v.get("titular_tel") or ""),
+            "laboratorio": str(lab or "").upper(),
+            "registro_sanitario": c.get("registro_sanitario") or registro_sanitario_de(lab),
+            "lote": c.get("lote") or ""}
 
 
 def registrar_laboratorio(nombre):
@@ -14555,6 +14587,57 @@ elif modulo == "⚕️ Dirección Científica":
                               + (",sexo,estado_civil" if _hay_f33_dc else ""),
         todas=True)}
     _campos_aud_dc = CAMPOS_AUDITADOS + (CAMPOS_FASE_33 if _hay_f33_dc else ())
+
+    # ---- Registros a mano (fase 35): tecnovigilancia, quejas, equipos,
+    # capacitación. Son pocos: se traen enteros.
+    # Lo que traen los formularios al abrirse. Tras guardar se vuelven a
+    # poner aquí, antes de dibujar los campos (borrar la clave no basta:
+    # Streamlit se queda con lo que mandó el navegador en ese clic).
+    _vacios_dc = {
+        "tv": {"tv_factura": "", "tv_fecha_evento": _hoy_dc, "tv_fecha_deteccion": _hoy_dc,
+               "tv_dispositivo": DISPOSITIVOS[0], "tv_clasificacion": None,
+               "tv_paciente_documento": "", "tv_paciente_nombre": "", "tv_laboratorio": "",
+               "tv_registro_sanitario": "", "tv_lote": "", "tv_descripcion": "", "tv_acciones": ""},
+        "qj": {"qj_factura": "", "qj_fecha": _hoy_dc, "qj_tipo": None, "qj_paciente_documento": "",
+               "qj_paciente_nombre": "", "qj_celular": "", "qj_descripcion": ""},
+        "eq": {"eq_nombre": None, "eq_marca": "", "eq_modelo": "", "eq_serie": "", "eq_registro": "",
+               "eq_meses": 12},
+        "cap": {"cap_fecha": _hoy_dc, "cap_tema": "", "cap_capacitador": "", "cap_horas": 1.0,
+                "cap_asistentes": [], "cap_observaciones": ""},
+    }
+    for _pref_dc, _vac_dc in _vacios_dc.items():
+        _limpiar_dc = st.session_state.pop(f"limpiar_{_pref_dc}", False)
+        for _k_dc, _v_dc in _vac_dc.items():
+            if _limpiar_dc or _k_dc not in st.session_state:
+                st.session_state[_k_dc] = _v_dc
+        if _limpiar_dc:
+            st.session_state.pop(f"{_pref_dc}_factura_ok", None)
+    _hay_reg_dc = tabla_existe("tecnovigilancia")
+
+    def _registros_dc(tabla):
+        if not _hay_reg_dc:
+            return []
+        try:
+            return consulta(tabla, todas=True)
+        except Exception as _e_reg:
+            reportar_fallo(f"leer {tabla}", _e_reg)
+            return []
+
+    _tv_dc = _registros_dc("tecnovigilancia")
+    _quejas_dc = _registros_dc("quejas")
+    _equipos_dc = [e for e in _registros_dc("equipos") if e.get("activo", True) is not False]
+    _mant_dc = _registros_dc("mantenimientos_equipo")
+    _cap_dc = _registros_dc("capacitaciones")
+    _quien_dc = st.session_state.user_info.get("nombre")
+
+    def _cargar_factura(prefijo):
+        """on_change del campo de factura: llena lo que la factura sabe."""
+        d = datos_de_factura(st.session_state.get(f"{prefijo}_factura"))
+        st.session_state[f"{prefijo}_factura_ok"] = bool(d) or not st.session_state.get(f"{prefijo}_factura")
+        for _campo_f in ("paciente_documento", "paciente_nombre", "celular", "laboratorio",
+                         "registro_sanitario", "lote"):
+            if d.get(_campo_f):
+                st.session_state[f"{prefijo}_{_campo_f}"] = d[_campo_f]
     _tipo_dc = tipo_de_consulta(_hist_dc)
     _consultas_dc = [h for h in _hist_dc if es_consulta(h) and dia(h.get("fecha"))]
 
@@ -14608,12 +14691,50 @@ elif modulo == "⚕️ Dirección Científica":
     _cc_ultimo_dc = ultimo_por_factura(_controles_dc)
     _controles_mes = en_el_periodo(_controles_dc, _ini_dc, _fin_dc)
 
-    tab_dc_tab, tab_dc_hist, tab_dc_traz, tab_dc_rep, tab_dc_est = st.tabs(
-        ["📊 Tablero", "🗂️ Historias clínicas", "👓 Trazabilidad", "📤 Reportes",
-         "🏥 Establecimiento"])
+    (tab_dc_tab, tab_dc_hist, tab_dc_traz, tab_dc_tv, tab_dc_q, tab_dc_rep,
+     tab_dc_est) = st.tabs(
+        ["📊 Tablero", "🗂️ Historias clínicas", "👓 Trazabilidad", "⚠️ Tecnovigilancia",
+         "🗣️ Quejas y garantías", "📤 Reportes", "🏥 Establecimiento"])
 
     # ---------------- Tablero ----------------
     with tab_dc_tab:
+        # Lo que está pendiente, arriba de todo: un reporte al INVIMA, una
+        # queja sin responder, un equipo por calibrar, el certificado.
+        _pend_dc = []
+        for _ev in sorted(_tv_dc, key=lambda e: str(e.get("fecha_evento")), reverse=True):
+            _av = aviso_reporte(_ev, _hoy_dc)
+            if _av and str(_ev.get("estado") or "").upper() != "CERRADO":
+                _pend_dc.append(("error" if "sin reportar" in _av or es_serio(_ev.get("clasificacion"))
+                                 else "warning",
+                                 f"⚠️ Tecnovigilancia ({dia(_ev.get('fecha_evento')):%d/%m/%Y}, "
+                                 f"{str(_ev.get('dispositivo') or '').lower()}): {_av}"))
+        for _qj in _quejas_dc:
+            _eq_q = estado_queja(_qj, _hoy_dc)
+            if _eq_q in ("vencida", "por vencer"):
+                _pend_dc.append(("error" if _eq_q == "vencida" else "warning",
+                                 f"🗣️ {str(_qj.get('tipo') or '').capitalize()} de "
+                                 f"{_qj.get('paciente_nombre') or 'un paciente'} "
+                                 f"{'sin responder: venció' if _eq_q == 'vencida' else 'vence'} el "
+                                 f"{vence_queja(_qj):%d/%m/%Y}."))
+        for _eqp in _equipos_dc:
+            _est_e, _prox_e = estado_equipo(_eqp, _mant_dc, _hoy_dc)
+            if _est_e in ("vencido", "por vencer"):
+                _pend_dc.append(("error" if _est_e == "vencido" else "warning",
+                                 f"🔧 {_eqp.get('nombre')}: la calibración o el mantenimiento "
+                                 f"{'venció' if _est_e == 'vencido' else 'vence'} el {_prox_e:%d/%m/%Y}."))
+        _cert_dc = datos_direccion_cientifica().get("certificado_vence")
+        if _cert_dc and (date.fromisoformat(_cert_dc) - _hoy_dc).days <= 60:
+            _pend_dc.append(("error" if date.fromisoformat(_cert_dc) < _hoy_dc else "warning",
+                             f"🏥 El certificado de dispensación vence el "
+                             f"{date.fromisoformat(_cert_dc):%d/%m/%Y}."))
+        if _pend_dc:
+            with st.container(key="pendientes_dc"):
+                st.markdown(f"**📌 {len(_pend_dc)}{pl(len(_pend_dc), ' pendiente(s)')}**")
+                for _tipo_p, _txt_p in _pend_dc:
+                    (st.error if _tipo_p == "error" else st.warning)(_txt_p)
+        elif _hay_reg_dc:
+            st.caption("📌 Sin pendientes: ni reportes al INVIMA, ni quejas por responder, ni "
+                       "equipos por calibrar.")
         _primeras = sum(1 for h in _del_mes if _tipo_dc.get(h.get("id_consulta")) == "Primera vez")
         with st.container(key="cifras_dc"):
             k1, k2, k3, k4 = st.columns(4)
@@ -14814,6 +14935,251 @@ elif modulo == "⚕️ Dirección Científica":
         else:
             st.info("No hay gafas vendidas en este mes.")
 
+    # ---------------- Tecnovigilancia ----------------
+    with tab_dc_tv:
+        st.caption("Eventos e incidentes adversos con un dispositivo médico: lentes, monturas, "
+                   "lentes de contacto. Los **serios** se reportan al INVIMA dentro de las 72 "
+                   "horas; los **no serios**, en el reporte trimestral (Resolución 4816 de "
+                   "2008). " + AYUDA_CLASIFICACION)
+        if not _hay_reg_dc:
+            st.info("Falta correr la migración de la fase 35 para llevar este registro.")
+        else:
+            with st.expander("➕ Registrar un evento o incidente", expanded=not _tv_dc):
+                st.text_input("Factura de las gafas (si se vendieron aquí)", key="tv_factura",
+                              on_change=_cargar_factura, args=("tv",),
+                              help="Con el número de factura se llenan solos el paciente, el "
+                                   "laboratorio, el registro sanitario y el lote.")
+                if st.session_state.get("tv_factura") and not st.session_state.get("tv_factura_ok", True):
+                    st.caption("⚠️ No se encontró esa factura: llena los datos a mano.")
+                tv1, tv2, tv3 = st.columns(3)
+                tv1.date_input("Fecha del evento", max_value=_hoy_dc,
+                               format="DD/MM/YYYY", key="tv_fecha_evento")
+                tv2.date_input("Se detectó el", max_value=_hoy_dc,
+                               format="DD/MM/YYYY", key="tv_fecha_deteccion")
+                tv3.selectbox("Dispositivo", DISPOSITIVOS, key="tv_dispositivo")
+                st.selectbox("Clasificación", CLASIFICACIONES, index=None, key="tv_clasificacion",
+                             placeholder="¿Evento o incidente? ¿Serio?", help=AYUDA_CLASIFICACION)
+                tv4, tv5 = st.columns(2)
+                tv4.text_input("Documento del paciente", key="tv_paciente_documento")
+                tv5.text_input("Nombre del paciente", key="tv_paciente_nombre")
+                tv6, tv7, tv8 = st.columns(3)
+                tv6.text_input("Laboratorio o fabricante", key="tv_laboratorio")
+                tv7.text_input("Registro sanitario", key="tv_registro_sanitario")
+                tv8.text_input("Lote", key="tv_lote")
+                st.text_area("Qué pasó", key="tv_descripcion",
+                             placeholder="P. ej. el paciente refiere ardor y enrojecimiento con la "
+                                         "solución; se suspendió el uso")
+                st.text_area("Qué se hizo", key="tv_acciones",
+                             placeholder="P. ej. se retiró el lote, se avisó al proveedor")
+                if st.button("💾 Guardar evento", type="primary", key="tv_guardar"):
+                    ss = st.session_state
+                    _nuevo_tv = {
+                        "fecha_evento": ss.tv_fecha_evento.isoformat() if ss.get("tv_fecha_evento") else None,
+                        "fecha_deteccion": ss.tv_fecha_deteccion.isoformat() if ss.get("tv_fecha_deteccion") else None,
+                        "numero_factura": str(ss.get("tv_factura") or "").strip().upper() or None,
+                        "paciente_documento": str(ss.get("tv_paciente_documento") or "").strip().upper() or None,
+                        "paciente_nombre": str(ss.get("tv_paciente_nombre") or "").strip().upper() or None,
+                        "dispositivo": ss.get("tv_dispositivo"),
+                        "laboratorio": str(ss.get("tv_laboratorio") or "").strip().upper() or None,
+                        "registro_sanitario": str(ss.get("tv_registro_sanitario") or "").strip().upper() or None,
+                        "lote": str(ss.get("tv_lote") or "").strip().upper() or None,
+                        "clasificacion": ss.get("tv_clasificacion"),
+                        "descripcion": str(ss.get("tv_descripcion") or "").strip().upper(),
+                        "acciones": str(ss.get("tv_acciones") or "").strip().upper() or None,
+                        "registrado_por": _quien_dc,
+                    }
+                    _prob_tv = problema_evento(_nuevo_tv)
+                    if _prob_tv:
+                        st.error(f"⚠️ {_prob_tv}")
+                    else:
+                        try:
+                            supabase.table("tecnovigilancia").insert(_nuevo_tv).execute()
+                        except Exception as _e_tv:
+                            reportar_fallo("guardar el evento de tecnovigilancia", _e_tv)
+                        else:
+                            st.session_state.limpiar_tv = True
+                            st.session_state.global_toast = (
+                                "Evento guardado. " + (aviso_reporte(_nuevo_tv, _hoy_dc) or ""))
+                            limpiar_cache_datos()
+                            st.rerun()
+
+            if not _tv_dc:
+                st.caption("No hay eventos registrados.")
+            for _ev in sorted(_tv_dc, key=lambda e: (str(e.get("fecha_evento")), e.get("id") or 0),
+                              reverse=True):
+                _id_ev = _ev.get("id")
+                _cerrado = str(_ev.get("estado") or "").upper() == "CERRADO"
+                with st.container(border=True, key=f"tv_ev_{_id_ev}"):
+                    st.markdown(
+                        f"**{dia(_ev.get('fecha_evento')):%d/%m/%Y} · {_ev.get('clasificacion')}** · "
+                        f"{str(_ev.get('dispositivo') or '').lower()}"
+                        + (f" · {_ev['paciente_nombre']}" if _ev.get("paciente_nombre") else "")
+                        + (f" · factura {formatear_numero_factura_display(_ev['numero_factura'])}"
+                           if _ev.get("numero_factura") else "")
+                        + (" · ✅ cerrado" if _cerrado else ""))
+                    st.caption(" · ".join(x for x in (
+                        f"Laboratorio: {_ev['laboratorio']}" if _ev.get("laboratorio") else "",
+                        f"Registro sanitario: {_ev['registro_sanitario']}" if _ev.get("registro_sanitario") else "",
+                        f"Lote: {_ev['lote']}" if _ev.get("lote") else "",
+                        f"Registró: {_ev['registrado_por']}" if _ev.get("registrado_por") else "") if x))
+                    st.markdown(f"{_ev.get('descripcion')}")
+                    if _ev.get("acciones"):
+                        st.caption(f"Qué se hizo: {_ev['acciones']}")
+                    _av = aviso_reporte(_ev, _hoy_dc)
+                    if _ev.get("reportado_invima"):
+                        st.caption(f"📨 Reportado al INVIMA"
+                                   + (f" el {dia(_ev['fecha_reporte']):%d/%m/%Y}" if _ev.get("fecha_reporte") else "")
+                                   + ".")
+                    elif _av:
+                        (st.error if "sin reportar" in _av else st.warning)(_av)
+                    with st.popover("✏️ Actualizar", use_container_width=False):
+                        _acc_n = st.text_area("Qué se hizo", value=_ev.get("acciones") or "",
+                                              key=f"tva_acc_{_id_ev}")
+                        _rep_n = st.checkbox("Ya se reportó al INVIMA", value=bool(_ev.get("reportado_invima")),
+                                             key=f"tva_rep_{_id_ev}")
+                        _frep_n = st.date_input(
+                            "Fecha del reporte", format="DD/MM/YYYY", key=f"tva_frep_{_id_ev}",
+                            value=dia(_ev.get("fecha_reporte")) or _hoy_dc, max_value=_hoy_dc)
+                        _cer_n = st.checkbox("Cerrado (no queda nada por hacer)", value=_cerrado,
+                                             key=f"tva_cer_{_id_ev}")
+                        if st.button("💾 Guardar", key=f"tva_guardar_{_id_ev}", type="primary"):
+                            _cambio_ev = {
+                                "acciones": _acc_n.strip().upper() or None,
+                                "reportado_invima": _rep_n,
+                                "fecha_reporte": _frep_n.isoformat() if _rep_n and _frep_n else None,
+                                "estado": "CERRADO" if _cer_n else "ABIERTO",
+                            }
+                            _cambio_ev = {k: v for k, v in _cambio_ev.items() if v != _ev.get(k)}
+                            if _cambio_ev:
+                                try:
+                                    supabase.table("tecnovigilancia").update(
+                                        {**_cambio_ev, **sello_auditoria()}).eq("id", _id_ev).execute()
+                                    anotar_cambios("tecnovigilancia", _id_ev, _ev, _cambio_ev)
+                                except Exception as _e_tva:
+                                    reportar_fallo("actualizar el evento de tecnovigilancia", _e_tva)
+                                else:
+                                    st.session_state.global_toast = "Evento actualizado."
+                                    limpiar_cache_datos()
+                                    st.rerun()
+
+    # ---------------- Quejas y garantías ----------------
+    with tab_dc_q:
+        st.caption(f"Quejas, reclamos, garantías, peticiones, sugerencias y felicitaciones. Se "
+                   f"responden en {DIAS_HABILES_RESPUESTA} días hábiles (Ley 1755 de 2015); "
+                   f"aquí se cuentan de lunes a viernes, sin festivos.")
+        if not _hay_reg_dc:
+            st.info("Falta correr la migración de la fase 35 para llevar este registro.")
+        else:
+            with st.expander("➕ Registrar", expanded=not _quejas_dc):
+                st.text_input("Factura (si tiene que ver con una venta)", key="qj_factura",
+                              on_change=_cargar_factura, args=("qj",),
+                              help="Con el número de factura se llenan solos el paciente y su celular.")
+                if st.session_state.get("qj_factura") and not st.session_state.get("qj_factura_ok", True):
+                    st.caption("⚠️ No se encontró esa factura: llena los datos a mano.")
+                q1, q2 = st.columns(2)
+                q1.date_input("Fecha", max_value=_hoy_dc, format="DD/MM/YYYY",
+                              key="qj_fecha")
+                q2.selectbox("Tipo", TIPOS_QUEJA, index=None, key="qj_tipo", placeholder="Elegir")
+                q3, q4, q5 = st.columns(3)
+                q3.text_input("Documento", key="qj_paciente_documento")
+                q4.text_input("Nombre", key="qj_paciente_nombre")
+                q5.text_input("Celular", key="qj_celular")
+                st.text_area("Qué dijo", key="qj_descripcion")
+                if st.button("💾 Guardar", type="primary", key="qj_guardar"):
+                    ss = st.session_state
+                    _nueva_q = {
+                        "fecha": ss.qj_fecha.isoformat() if ss.get("qj_fecha") else None,
+                        "tipo": ss.get("qj_tipo"),
+                        "numero_factura": str(ss.get("qj_factura") or "").strip().upper() or None,
+                        "paciente_documento": str(ss.get("qj_paciente_documento") or "").strip().upper() or None,
+                        "paciente_nombre": str(ss.get("qj_paciente_nombre") or "").strip().upper() or None,
+                        "celular": "".join(ch for ch in str(ss.get("qj_celular") or "") if ch.isdigit()) or None,
+                        "descripcion": str(ss.get("qj_descripcion") or "").strip().upper(),
+                        "registrado_por": _quien_dc,
+                    }
+                    # Una felicitación o una sugerencia no esperan respuesta: se
+                    # guardan cerradas.
+                    if _nueva_q["tipo"] in ("FELICITACIÓN", "SUGERENCIA"):
+                        _nueva_q.update(estado="CERRADA", fecha_cierre=_nueva_q["fecha"])
+                    _prob_q = problema_queja(_nueva_q)
+                    if _prob_q:
+                        st.error(f"⚠️ {_prob_q}")
+                    else:
+                        try:
+                            supabase.table("quejas").insert(_nueva_q).execute()
+                        except Exception as _e_q:
+                            reportar_fallo("guardar la queja", _e_q)
+                        else:
+                            st.session_state.limpiar_qj = True
+                            st.session_state.global_toast = (
+                                f"{_nueva_q['tipo'].capitalize()} guardada"
+                                + ("." if _nueva_q.get("estado") == "CERRADA" else
+                                   f": hay que responderla a más tardar el "
+                                   f"{vence_queja(_nueva_q):%d/%m/%Y}."))
+                            limpiar_cache_datos()
+                            st.rerun()
+
+            _abiertas_q = [q for q in _quejas_dc if estado_queja(q, _hoy_dc) != "cerrada"]
+            _orden_q = {"vencida": 0, "por vencer": 1, "abierta": 2}
+            if not _abiertas_q:
+                st.caption("No hay quejas por responder.")
+            for _qj in sorted(_abiertas_q, key=lambda q: (_orden_q[estado_queja(q, _hoy_dc)],
+                                                         str(q.get("fecha")))):
+                _id_q = _qj.get("id")
+                _est_q = estado_queja(_qj, _hoy_dc)
+                with st.container(border=True, key=f"qj_item_{_id_q}"):
+                    st.markdown(
+                        f"**{str(_qj.get('tipo') or '').capitalize()}** · {dia(_qj.get('fecha')):%d/%m/%Y}"
+                        + (f" · {_qj['paciente_nombre']}" if _qj.get("paciente_nombre") else "")
+                        + (f" · factura {formatear_numero_factura_display(_qj['numero_factura'])}"
+                           if _qj.get("numero_factura") else ""))
+                    st.markdown(str(_qj.get("descripcion") or ""))
+                    _txt_vence = f"Responder a más tardar el {vence_queja(_qj):%d/%m/%Y}."
+                    if _est_q == "vencida":
+                        st.error(f"⚠️ Sin responder: el plazo venció el {vence_queja(_qj):%d/%m/%Y}.")
+                    elif _est_q == "por vencer":
+                        st.warning(f"⏳ {_txt_vence}")
+                    else:
+                        st.caption(_txt_vence)
+                    qa1, qa2 = st.columns([3, 1], vertical_alignment="bottom")
+                    _resp_q = qa1.text_area("Qué se le respondió o qué se hizo", key=f"qr_{_id_q}",
+                                            height=80)
+                    if _qj.get("celular"):
+                        qa2.link_button("💬 Escribirle", get_whatsapp_link(
+                            _qj["celular"], f"Hola, te escribimos de Boomerang Vision sobre tu "
+                                            f"{str(_qj.get('tipo') or '').lower()}."),
+                                        use_container_width=True)
+                    if qa2.button("✅ Cerrar", key=f"qc_{_id_q}", use_container_width=True):
+                        _prob_c = problema_cierre(_resp_q)
+                        if _prob_c:
+                            st.error(f"⚠️ {_prob_c}")
+                        else:
+                            _cambio_q = {"respuesta": _resp_q.strip().upper(), "estado": "CERRADA",
+                                         "fecha_cierre": _hoy_dc.isoformat()}
+                            try:
+                                supabase.table("quejas").update(
+                                    {**_cambio_q, **sello_auditoria()}).eq("id", _id_q).execute()
+                                anotar_cambios("quejas", _id_q, _qj, _cambio_q)
+                            except Exception as _e_qc:
+                                reportar_fallo("cerrar la queja", _e_qc)
+                            else:
+                                st.session_state.global_toast = "Queja cerrada."
+                                limpiar_cache_datos()
+                                st.rerun()
+
+            _cerradas_q = [q for q in _quejas_dc if estado_queja(q, _hoy_dc) == "cerrada"]
+            if _cerradas_q:
+                with st.expander(f"✅ Cerradas ({len(_cerradas_q)})"):
+                    st.dataframe(pd.DataFrame([{
+                        "Fecha": dia(q.get("fecha")).strftime("%d/%m/%Y"),
+                        "Tipo": q.get("tipo"), "Paciente": q.get("paciente_nombre"),
+                        "Qué dijo": q.get("descripcion"), "Respuesta": q.get("respuesta"),
+                        "Cerrada": dia(q.get("fecha_cierre")).strftime("%d/%m/%Y") if dia(q.get("fecha_cierre")) else "",
+                        "A tiempo": "Sí" if dia(q.get("fecha_cierre")) and vence_queja(q)
+                                    and dia(q.get("fecha_cierre")) <= vence_queja(q) else "",
+                    } for q in sorted(_cerradas_q, key=lambda q: str(q.get("fecha")), reverse=True)]),
+                        use_container_width=True, hide_index=True)
+
     # ---------------- Reportes ----------------
     with tab_dc_rep:
         st.markdown("#### Informe del mes")
@@ -14852,6 +15218,38 @@ elif modulo == "⚕️ Dirección Científica":
                         for c in sorted(_controles_mes, key=lambda c: str(c.get("fecha")))]
                         or [{"Factura": "Sin controles en el mes"}]).to_excel(
                         w, index=False, sheet_name="Control de calidad")
+                if _hay_reg_dc:
+                    _en_mes_reg = lambda r, campo: _en_mes(dia(r.get(campo)))
+                    for _hoja, _filas_h in (
+                        ("Tecnovigilancia", [{
+                            "Fecha": dia(e.get("fecha_evento")).strftime("%d/%m/%Y"),
+                            "Clasificación": e.get("clasificacion"), "Dispositivo": e.get("dispositivo"),
+                            "Paciente": e.get("paciente_nombre"), "Factura": e.get("numero_factura"),
+                            "Laboratorio": e.get("laboratorio"), "Registro sanitario": e.get("registro_sanitario"),
+                            "Lote": e.get("lote"), "Qué pasó": e.get("descripcion"),
+                            "Qué se hizo": e.get("acciones"),
+                            "Reportado al INVIMA": "Sí" if e.get("reportado_invima") else "No",
+                            "Estado": e.get("estado")} for e in _tv_dc if _en_mes_reg(e, "fecha_evento")]),
+                        ("Quejas", [{
+                            "Fecha": dia(q.get("fecha")).strftime("%d/%m/%Y"), "Tipo": q.get("tipo"),
+                            "Paciente": q.get("paciente_nombre"), "Qué dijo": q.get("descripcion"),
+                            "Respuesta": q.get("respuesta"), "Estado": q.get("estado"),
+                            "Vence": vence_queja(q).strftime("%d/%m/%Y") if vence_queja(q) else ""}
+                            for q in _quejas_dc if _en_mes_reg(q, "fecha")]),
+                        ("Equipos", [{
+                            "Equipo": e.get("nombre"), "Marca": e.get("marca"), "Modelo": e.get("modelo"),
+                            "Serie": e.get("serie"), "Cada (meses)": e.get("periodicidad_meses"),
+                            "Estado": estado_equipo(e, _mant_dc, _hoy_dc)[0],
+                            "Siguiente": (estado_equipo(e, _mant_dc, _hoy_dc)[1] or "") and
+                                         estado_equipo(e, _mant_dc, _hoy_dc)[1].strftime("%d/%m/%Y")}
+                            for e in _equipos_dc]),
+                        ("Capacitaciones", [{
+                            "Fecha": dia(c.get("fecha")).strftime("%d/%m/%Y"), "Tema": c.get("tema"),
+                            "Quién la dio": c.get("capacitador"), "Asistentes": c.get("asistentes"),
+                            "Horas": c.get("horas")} for c in _cap_dc if _en_mes_reg(c, "fecha")]),
+                    ):
+                        pd.DataFrame(_filas_h or [{"": "Nada registrado"}]).to_excel(
+                            w, index=False, sheet_name=_hoja)
             return salida.getvalue()
 
         def _formatos_cc_mes():
@@ -14903,48 +15301,200 @@ elif modulo == "⚕️ Dirección Científica":
 
     # ---------------- Establecimiento ----------------
     with tab_dc_est:
-        st.markdown("#### Datos del establecimiento")
-        st.caption("Quién responde ante la Secretaría de Salud y los registros del "
-                   "establecimiento. Se guardan en la configuración de la app.")
-        _datos_dc = datos_direccion_cientifica()
-        with st.form("form_direccion_cientifica"):
-            e1, e2 = st.columns(2)
-            _dc_nombre = e1.text_input("Director científico",
-                                       value=_datos_dc.get("director", "MATEO FELIPE FELICIANO LEÓN"))
-            _dc_tp = e2.text_input("Tarjeta profesional",
-                                   value=_datos_dc.get("tarjeta_profesional", "1022396649"))
-            e3, e4 = st.columns(2)
-            _dc_reps = e3.text_input("Código de habilitación (REPS)",
-                                     value=_datos_dc.get("codigo_reps", ""))
-            _dc_cert = e4.text_input("Certificado de capacidad de dispensación (número)",
-                                     value=_datos_dc.get("certificado", ""))
-            _dc_vence = st.date_input(
-                "El certificado vence el", format="DD/MM/YYYY",
-                value=date.fromisoformat(_datos_dc["certificado_vence"])
-                if _datos_dc.get("certificado_vence") else None)
-            if st.form_submit_button("💾 Guardar", type="primary", use_container_width=True):
-                _nuevo_dc = {"director": _dc_nombre.strip().upper(),
-                             "tarjeta_profesional": _dc_tp.strip(),
-                             "codigo_reps": _dc_reps.strip(),
-                             "certificado": _dc_cert.strip(),
-                             "certificado_vence": _dc_vence.isoformat() if _dc_vence else None}
-                try:
-                    supabase.table("configuracion").upsert({
-                        "clave": "direccion_cientifica",
-                        "valor": json.dumps(_nuevo_dc, ensure_ascii=False)}).execute()
-                    anotar_cambios("configuracion", "direccion_cientifica",
-                                   {k: _datos_dc.get(k) for k in _nuevo_dc}, _nuevo_dc)
-                except Exception as _e_dc:
-                    reportar_fallo("guardar los datos del establecimiento", _e_dc)
-                else:
-                    st.session_state.global_toast = "Datos del establecimiento guardados."
-                    st.rerun()
-        if _datos_dc.get("certificado_vence"):
-            _faltan_dc = (date.fromisoformat(_datos_dc["certificado_vence"]) - _hoy_dc).days
-            if _faltan_dc < 0:
-                st.error(f"⚠️ El certificado venció hace {-_faltan_dc} días.")
-            elif _faltan_dc <= 60:
-                st.warning(f"⏳ El certificado vence en {_faltan_dc} días.")
+        # Tres cosas del establecimiento en una pestaña: sus datos, sus
+        # equipos y la capacitación del personal.
+        _secc_est = st.segmented_control(
+            "Sección", ["🏥 Datos", "🔧 Equipos", "🎓 Capacitación"], default="🏥 Datos",
+            key="dc_secc_est", label_visibility="collapsed") or "🏥 Datos"
+        if _secc_est == "🏥 Datos":
+            st.markdown("#### Datos del establecimiento")
+            st.caption("Quién responde ante la Secretaría de Salud y los registros del "
+                       "establecimiento. Se guardan en la configuración de la app.")
+            _datos_dc = datos_direccion_cientifica()
+            with st.form("form_direccion_cientifica"):
+                e1, e2 = st.columns(2)
+                _dc_nombre = e1.text_input("Director científico",
+                                           value=_datos_dc.get("director", "MATEO FELIPE FELICIANO LEÓN"))
+                _dc_tp = e2.text_input("Tarjeta profesional",
+                                       value=_datos_dc.get("tarjeta_profesional", "1022396649"))
+                e3, e4 = st.columns(2)
+                _dc_reps = e3.text_input("Código de habilitación (REPS)",
+                                         value=_datos_dc.get("codigo_reps", ""))
+                _dc_cert = e4.text_input("Certificado de capacidad de dispensación (número)",
+                                         value=_datos_dc.get("certificado", ""))
+                _dc_vence = st.date_input(
+                    "El certificado vence el", format="DD/MM/YYYY", key="dc_cert_vence",
+                    value=date.fromisoformat(_datos_dc["certificado_vence"])
+                    if _datos_dc.get("certificado_vence") else None)
+                if st.form_submit_button("💾 Guardar", type="primary", use_container_width=True):
+                    _nuevo_dc = {"director": _dc_nombre.strip().upper(),
+                                 "tarjeta_profesional": _dc_tp.strip(),
+                                 "codigo_reps": _dc_reps.strip(),
+                                 "certificado": _dc_cert.strip(),
+                                 "certificado_vence": _dc_vence.isoformat() if _dc_vence else None}
+                    try:
+                        supabase.table("configuracion").upsert({
+                            "clave": "direccion_cientifica",
+                            "valor": json.dumps(_nuevo_dc, ensure_ascii=False)}).execute()
+                        anotar_cambios("configuracion", "direccion_cientifica",
+                                       {k: _datos_dc.get(k) for k in _nuevo_dc}, _nuevo_dc)
+                    except Exception as _e_dc:
+                        reportar_fallo("guardar los datos del establecimiento", _e_dc)
+                    else:
+                        st.session_state.global_toast = "Datos del establecimiento guardados."
+                        st.rerun()
+            if _datos_dc.get("certificado_vence"):
+                _faltan_dc = (date.fromisoformat(_datos_dc["certificado_vence"]) - _hoy_dc).days
+                if _faltan_dc < 0:
+                    st.error(f"⚠️ El certificado venció hace {-_faltan_dc} días.")
+                elif _faltan_dc <= 60:
+                    st.warning(f"⏳ El certificado vence en {_faltan_dc} días.")
+        # ---- Equipos ----
+        elif _secc_est == "🔧 Equipos":
+            st.caption("Cada equipo con su hoja de vida: las calibraciones y los mantenimientos. "
+                       f"Se avisa {DIAS_AVISO_EQUIPO} días antes de que toque el siguiente.")
+            if not _hay_reg_dc:
+                st.info("Falta correr la migración de la fase 35 para llevar este registro.")
+            else:
+                with st.expander("➕ Agregar un equipo", expanded=not _equipos_dc):
+                    eq1, eq2, eq3 = st.columns(3)
+                    eq1.selectbox("Equipo", EQUIPOS_SUGERIDOS, index=None, accept_new_options=True,
+                                  key="eq_nombre", placeholder="Elige o escribe")
+                    eq2.text_input("Marca", key="eq_marca")
+                    eq3.text_input("Modelo", key="eq_modelo")
+                    eq4, eq5, eq6 = st.columns(3)
+                    eq4.text_input("Serie", key="eq_serie")
+                    eq5.text_input("Registro sanitario (si tiene)", key="eq_registro")
+                    eq6.number_input("Cada cuántos meses se calibra", min_value=1, max_value=60,
+                                     step=1, key="eq_meses")
+                    if st.button("💾 Guardar equipo", type="primary", key="eq_guardar"):
+                        _nom_eq = " ".join(str(st.session_state.get("eq_nombre") or "").split()).upper()
+                        if not _nom_eq:
+                            st.error("⚠️ Elige o escribe qué equipo es.")
+                        else:
+                            try:
+                                supabase.table("equipos").insert({
+                                    "nombre": _nom_eq,
+                                    "marca": str(st.session_state.get("eq_marca") or "").strip().upper() or None,
+                                    "modelo": str(st.session_state.get("eq_modelo") or "").strip().upper() or None,
+                                    "serie": str(st.session_state.get("eq_serie") or "").strip().upper() or None,
+                                    "registro_sanitario": str(st.session_state.get("eq_registro") or "").strip().upper() or None,
+                                    "periodicidad_meses": int(st.session_state.get("eq_meses") or 12),
+                                }).execute()
+                            except Exception as _e_eq:
+                                reportar_fallo("guardar el equipo", _e_eq)
+                            else:
+                                st.session_state.limpiar_eq = True
+                                st.session_state.global_toast = f"{_nom_eq} agregado."
+                                limpiar_cache_datos()
+                                st.rerun()
+
+                _orden_eq = {"vencido": 0, "por vencer": 1, "sin registro": 2, "al día": 3}
+                for _eqp in sorted(_equipos_dc, key=lambda e: (
+                        _orden_eq[estado_equipo(e, _mant_dc, _hoy_dc)[0]], str(e.get("nombre")))):
+                    _id_eq = _eqp.get("id")
+                    _est_e, _prox_e = estado_equipo(_eqp, _mant_dc, _hoy_dc)
+                    with st.container(border=True, key=f"eq_item_{_id_eq}"):
+                        st.markdown(f"**{_eqp.get('nombre')}** · " + " · ".join(x for x in (
+                            _eqp.get("marca"), _eqp.get("modelo"),
+                            f"serie {_eqp['serie']}" if _eqp.get("serie") else "") if x))
+                        _txt_e = (f"cada {_eqp.get('periodicidad_meses') or 12} meses"
+                                  + (f" · el siguiente: {_prox_e:%d/%m/%Y}" if _prox_e else ""))
+                        if _est_e == "vencido":
+                            st.error(f"⚠️ Vencido: {_txt_e}")
+                        elif _est_e == "por vencer":
+                            st.warning(f"⏳ Por vencer: {_txt_e}")
+                        elif _est_e == "sin registro":
+                            st.caption("Sin calibraciones ni mantenimientos registrados.")
+                        else:
+                            st.caption(f"✅ Al día: {_txt_e}")
+                        _hist_e = sorted([m for m in _mant_dc if str(m.get("equipo_id")) == str(_id_eq)],
+                                         key=lambda m: str(m.get("fecha")), reverse=True)
+                        me1, me2 = st.columns(2)
+                        with me1.popover("🔧 Registrar calibración o mantenimiento", use_container_width=True):
+                            _fm = st.date_input("Fecha", value=_hoy_dc, max_value=_hoy_dc,
+                                                format="DD/MM/YYYY", key=f"eqm_fecha_{_id_eq}")
+                            _tm = st.selectbox("Tipo", TIPOS_MANTENIMIENTO, key=f"eqm_tipo_{_id_eq}")
+                            _rm = st.text_input("Quién lo hizo (empresa o técnico)", key=f"eqm_quien_{_id_eq}")
+                            _cm = st.text_input("N° de certificado o informe", key=f"eqm_cert_{_id_eq}")
+                            _om = st.text_area("Observaciones", key=f"eqm_obs_{_id_eq}")
+                            if st.button("💾 Guardar", type="primary", key=f"eqm_guardar_{_id_eq}"):
+                                try:
+                                    supabase.table("mantenimientos_equipo").insert({
+                                        "equipo_id": _id_eq, "fecha": _fm.isoformat(), "tipo": _tm,
+                                        "realizado_por": _rm.strip().upper() or None,
+                                        "certificado": _cm.strip().upper() or None,
+                                        "observaciones": _om.strip().upper() or None,
+                                        "registrado_por": _quien_dc}).execute()
+                                except Exception as _e_m:
+                                    reportar_fallo("guardar el mantenimiento", _e_m)
+                                else:
+                                    st.session_state.global_toast = f"{_tm.capitalize()} registrada."
+                                    limpiar_cache_datos()
+                                    st.rerun()
+                        if _hist_e:
+                            with me2.popover(f"📋 Hoja de vida ({len(_hist_e)})", use_container_width=True):
+                                st.dataframe(pd.DataFrame([{
+                                    "Fecha": dia(m.get("fecha")).strftime("%d/%m/%Y"), "Tipo": m.get("tipo"),
+                                    "Quién": m.get("realizado_por"), "Certificado": m.get("certificado"),
+                                    "Observaciones": m.get("observaciones")} for m in _hist_e]),
+                                    use_container_width=True, hide_index=True)
+
+        # ---- Capacitación ----
+        else:
+            st.caption("Lo que se le enseña al personal: tecnovigilancia, atención al usuario, "
+                       "protección de datos, bioseguridad, uso de los equipos...")
+            if not _hay_reg_dc:
+                st.info("Falta correr la migración de la fase 35 para llevar este registro.")
+            else:
+                _del_anio_cap = [c for c in _cap_dc if dia(c.get("fecha")) and dia(c["fecha"]).year == _hoy_dc.year]
+                st.caption(f"En {_hoy_dc.year}: **{len(_del_anio_cap)}**"
+                           f"{pl(len(_del_anio_cap), ' capacitación(es)')}, "
+                           f"{sum(float(c.get('horas') or 0) for c in _del_anio_cap):g} horas.")
+                with st.expander("➕ Registrar una capacitación", expanded=not _cap_dc):
+                    ca1, ca2 = st.columns([1, 2])
+                    ca1.date_input("Fecha", max_value=_hoy_dc, format="DD/MM/YYYY",
+                                   key="cap_fecha")
+                    ca2.text_input("Tema", key="cap_tema")
+                    ca3, ca4 = st.columns([2, 1])
+                    ca3.text_input("Quién la dio", key="cap_capacitador")
+                    ca4.number_input("Horas", min_value=0.0, max_value=40.0, step=0.5,
+                                     key="cap_horas")
+                    st.multiselect("Asistentes", sorted({u["nombre"] for u in usuarios_de_la_app().values()}),
+                                   accept_new_options=True, key="cap_asistentes",
+                                   placeholder="Elige o escribe los nombres")
+                    st.text_area("Observaciones", key="cap_observaciones")
+                    if st.button("💾 Guardar capacitación", type="primary", key="cap_guardar"):
+                        ss = st.session_state
+                        _nueva_c = {
+                            "fecha": ss.cap_fecha.isoformat() if ss.get("cap_fecha") else None,
+                            "tema": str(ss.get("cap_tema") or "").strip().upper(),
+                            "capacitador": str(ss.get("cap_capacitador") or "").strip().upper() or None,
+                            "asistentes": ", ".join(ss.get("cap_asistentes") or []),
+                            "horas": float(ss.get("cap_horas") or 0) or None,
+                            "observaciones": str(ss.get("cap_observaciones") or "").strip().upper() or None,
+                            "registrado_por": _quien_dc,
+                        }
+                        _prob_c = problema_capacitacion(_nueva_c)
+                        if _prob_c:
+                            st.error(f"⚠️ {_prob_c}")
+                        else:
+                            try:
+                                supabase.table("capacitaciones").insert(_nueva_c).execute()
+                            except Exception as _e_cap:
+                                reportar_fallo("guardar la capacitación", _e_cap)
+                            else:
+                                st.session_state.limpiar_cap = True
+                                st.session_state.global_toast = "Capacitación guardada."
+                                limpiar_cache_datos()
+                                st.rerun()
+                if _cap_dc:
+                    st.dataframe(pd.DataFrame([{
+                        "Fecha": dia(c.get("fecha")).strftime("%d/%m/%Y"), "Tema": c.get("tema"),
+                        "Quién la dio": c.get("capacitador"), "Asistentes": c.get("asistentes"),
+                        "Horas": c.get("horas")}
+                        for c in sorted(_cap_dc, key=lambda c: str(c.get("fecha")), reverse=True)]),
+                        use_container_width=True, hide_index=True)
 
 elif modulo == "⚙️ Configuración":
     styled_header("Configuración", "⚙️")

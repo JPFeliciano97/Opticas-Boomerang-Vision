@@ -264,6 +264,10 @@ class _Q:
                                   "id_pago", "id_venta", "id_consulta"):
                         if clave not in d:
                             d[clave] = 1000 + len(filas) + len(creados)
+                    # La columna «id» generada por Postgres (identity) de las
+                    # tablas nuevas: el siguiente número libre de la tabla.
+                    if "id" not in d:
+                        d["id"] = max([f["id"] for f in filas if isinstance(f.get("id"), int)] + [0]) + 1
                     filas.append(d); creados.append(d)
                 _guardar(db); return _Res(creados)
             if self.op == "update":
