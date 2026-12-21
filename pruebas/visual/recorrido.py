@@ -120,6 +120,9 @@ MEDIR = r"""() => {
     for (let i = 1; i < hijos.length; i++) {
       const a = hijos[i - 1].getBoundingClientRect(), b = hijos[i].getBoundingClientRect();
       const hueco = Math.round(b.top - a.bottom);
+      // Encima de una tabla el hueco es a propósito: en el teléfono deja
+      // sitio a su barrita (lupa, descarga, pantalla completa).
+      if (hijos[i].querySelector('[data-testid="stDataFrame"]')) continue;
       if (hueco > 40 && Math.abs(a.left - b.left) < 5)
         r.huecos.push({px: hueco, antes: (hijos[i - 1].innerText || '').trim().slice(0, 40),
                        despues: (hijos[i].innerText || '').trim().slice(0, 40)});

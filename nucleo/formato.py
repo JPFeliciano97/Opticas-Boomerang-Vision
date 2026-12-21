@@ -245,12 +245,12 @@ def estado_entrega(valor, ahora=None):
     hoy = (ahora or now_co()).replace(tzinfo=None).date()
     dias = (d.date() - hoy).days
     if dias < 0:
-        return "atrasado", f"Atrasado {abs(dias)} día(s)"
+        return "atrasado", f"Atrasado {abs(dias)} {'día' if abs(dias) == 1 else 'días'}"
     if dias == 0:
         return "hoy", "Se entrega hoy"
     if dias == 1:
         return "manana", "Se entrega mañana"
-    return "proximo", f"En {dias} día(s)"
+    return "proximo", f"En {dias} días"
 
 def orden_por_entrega(trabajo):
     """
