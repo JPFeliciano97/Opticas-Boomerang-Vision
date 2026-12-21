@@ -305,11 +305,27 @@ Los datos se leen con envoltorios `@st.cache_data(ttl=60)` sobre
 devuelve más de 1.000 filas por petición (si alguna vez ves justo 1.000 filas de
 algo, es esto, no es que haya 1.000).
 
-**Después de CUALQUIER escritura hay que llamar a `limpiar_cache_datos()`.** El
-bug real: al guardar una venta no se limpiaba, el número de factura sugerido
-seguía siendo el ya usado y no se podía facturar dos veces seguidas -- la segunda
-avisaba de "número repetido" sobre una factura que acababa de crear el propio
-sistema.
+**Ya no hace falta llamar a `limpiar_cache_datos()` a mano después de escribir:**
+`supabase` es un `_ClienteQueLimpia`, y CUALQUIER `insert`/`update`/`upsert`/
+`delete` vacía las cachés al ejecutarse (comprobado con la librería real,
+supabase 2.34.1). Antes dependía de cada guardado y ~19 no lo hacían; el bug real
+fue el número de factura sugerido que seguía siendo el ya usado. Las cachés son
+del servidor: un guardado de una persona refresca lo que ven las demás. Si añades
+una función con `@st.cache_data` nueva, súmala a la lista de
+`limpiar_cache_datos()` o no se vaciará.
+
+**Lecturas que se repiten en cada clic: `consulta()`, no la base directa.**
+Streamlit corre el módulo entero, con TODAS sus pestañas, en cada interacción:
+una lectura suelta se paga en cada número que se escribe. `consulta(tabla,
+filtros=(("eq", col, v), ("gte", col, v), ...), columnas=, orden=(col, desc),
+todas=True)` lee con 60 s de caché. Mídelo con `pruebas/visual/tiempos.py`
+(cuenta consultas por clic; los ms locales no son los de producción, el número de
+idas a la base sí). Dos cuidados:
+- Una clave con `now_co()` y segundos cambia en cada clic y la caché no sirve:
+  redondea a la hora (`.replace(minute=0, second=0, microsecond=0)`).
+- **La comprobación de duplicado justo antes de guardar va EN VIVO**
+  (`supabase.table(...)...execute()`), nunca con la lista en caché: es la que
+  tiene que ver lo que otra persona acaba de registrar.
 
 ### 14. El panel flotante usa `@st.fragment`, y eso cambia cómo se recarga
 
@@ -507,10 +523,16 @@ Esto cambió y hay código (y había pruebas) mirando el diseño viejo:
 ## Las pruebas: existen, están en el repositorio y hay que correrlas
 
 ```bash
-python3 pruebas/ejecutar.py --unitarias   # 15 pruebas, ~15 segundos
-python3 pruebas/ejecutar.py              # las 41, con navegador (~4 min con --a-la-vez 5)
-python3 pruebas/ejecutar.py -k factura   # solo las que hablen de facturas
+python3.13 pruebas/ejecutar.py --unitarias   # las unitarias, ~15 segundos
+python3.13 pruebas/ejecutar.py              # las 73, con navegador (~9 min, 4 a la vez)
+python3.13 pruebas/ejecutar.py -k factura   # solo las que hablen de facturas
 ```
+
+GitHub las corre todas en cada PR (`.github/workflows/pruebas.yml`).
+
+Revisión visual (no son pruebas, dejan capturas para el agente
+`revisor-visual`): `pruebas/visual/recorrido.py` (todas las pantallas, PC y
+teléfono) y `pruebas/visual/flujos_venta.py` (Nueva Venta por dentro).
 
 - Las 26 del navegador levantan `app.py` de verdad en un Chrome de verdad contra
   un Supabase de mentira (`pruebas/arnes/fakesupabase.py`, guarda en un JSON),
@@ -554,10 +576,15 @@ cambio de interfaz), estas te van a pasar:
   texto de la página.
 - **`help=` crea un botón duplicado de 0×0** que en móvil aparece ANTES en el
   orden del DOM. Si cuentas botones o pulsas "el primero", te toca el fantasma.
-- **Nunca midas tiempos con una espera fija.** Si esperas 1,65 s y luego mides, el
-  número que sacas es tu propia espera. El arnés trae `quieta()`, que usa un
-  MutationObserver y devuelve cuándo dejó de cambiar la página de verdad. Este
-  error lo cometí dos veces seguidas.
+- **Nunca esperes ni midas con una espera fija** (`wait_for_timeout`). Si esperas
+  1,65 s y luego mides, el número es tu propia espera; y la suite pasaba 21
+  minutos en pausas así. Usa `quieta()`: espera a que Streamlit termine
+  (`data-test-script-state` de `stApp` pasa de `running` a `notRunning`), a
+  verlo ARRANCAR primero (hasta 2 s: con varias pruebas a la vez tarda) y medio
+  segundo sin cambios en la página. Tras abrir la página, `app_lista()`.
+- **La burbuja verde de confirmación** (st.toast) se queda 3 s en pantalla con
+  su texto: si compruebas que algo YA NO aparece, lee solo la pantalla
+  (`[data-testid="stMain"]`), no `body`.
 - Y la regla general: **cuando una prueba "pasa" sin haber hecho lo que dice,
   sospecha de la prueba.** Tres de las de aquí llevaban tiempo buscando cosas que
   ya no existían (`.bv-hoja`, el campo de fecha, el campo de anular con otro

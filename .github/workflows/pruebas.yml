@@ -7,8 +7,8 @@
 #
 # Las del navegador también corren en cada PR. Antes no, porque
 # tardaban unos 25 minutos; desde que esperan a que Streamlit termine en
-# vez de esperas fijas tardan unos 7 (aquí, con menos núcleos, algo
-# más). El repositorio es público, así que los minutos de Actions no
+# vez de esperas fijas tardan unos 9 en local y unos 10 aquí. El
+# repositorio es público, así que los minutos de Actions no
 # cuestan. Siguen además el repaso semanal y el botón "Run workflow".
 #
 # En el push a main no se repiten: lo que llega a main ya pasó por su PR.
