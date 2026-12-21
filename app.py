@@ -19,6 +19,7 @@ from fpdf import FPDF
 from datetime import datetime, timezone, timedelta, time
 import bcrypt
 import hmac
+import time as time_mod
 import hashlib
 import logging
 import contextlib
@@ -100,6 +101,7 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            gastos_vigentes, metodo_de_devolucion,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
+from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
 from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
                             datos_de_la_otra_ficha, grupos_de_fichas_repetidas,
                             lo_que_falta, problema_en_ficha, proponer_documento)
@@ -1243,6 +1245,14 @@ def _verificar_token(token):
     return _usuarios[user_id]
 
 
+@st.cache_resource
+def _intentos_de_ingreso():
+    """Los fallos de contraseña por usuario, compartidos por TODAS las
+    sesiones del servidor (ver nucleo/ingreso.py): abrir otra pestaña no
+    reinicia la cuenta."""
+    return {}
+
+
 if "user_info" not in st.session_state: st.session_state.user_info = None
 
 if st.session_state.user_info is None and "auth_token" in st.query_params:
@@ -1285,7 +1295,15 @@ if not st.session_state.user_info:
             if st.button("🔐 Iniciar Sesión", type="primary", use_container_width=True):
                 user_clean = user_input.strip().lower()
                 _usuarios_login = usuarios_de_la_app()
-                if user_clean in _usuarios_login and bcrypt.checkpw(pass_input.strip().encode(), _usuarios_login[user_clean]["hash"].encode()):
+                _intentos = _intentos_de_ingreso()
+                _ahora_ing = time_mod.time()
+                _espera = segundos_de_bloqueo(_intentos, user_clean, _ahora_ing)
+                if _espera:
+                    # Ni se mira la contraseña: así, probar más no sirve de nada.
+                    st.error(f"⚠️ Demasiados intentos fallidos con este usuario. Espera "
+                             f"{max(1, round(_espera / 60))} minuto(s) y vuelve a intentarlo.")
+                elif user_clean in _usuarios_login and bcrypt.checkpw(pass_input.strip().encode(), _usuarios_login[user_clean]["hash"].encode()):
+                    olvidar_fallos(_intentos, user_clean)
                     st.session_state.user_info = _usuarios_login[user_clean]
                     nuevo_token = _firmar_token(user_clean)
                     if nuevo_token:
@@ -1298,6 +1316,7 @@ if not st.session_state.user_info:
                     st.error("⚠️ No se pudo leer la lista de usuarios (la base no "
                              "responde). Espera un momento y vuelve a intentarlo.")
                 else:
+                    anotar_fallo(_intentos, user_clean, _ahora_ing)
                     st.error("⚠️ Usuario o contraseña incorrectos.")
             if not _clave_firma():
                 st.caption("⚠️ Falta configurar `AUTH_SECRET`. Puedes entrar con "
