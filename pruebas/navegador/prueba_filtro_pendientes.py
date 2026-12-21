@@ -8,7 +8,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -31,12 +31,12 @@ async def main():
         nav = await p.chromium.launch(executable_path=CHROME, args=["--no-sandbox","--headless=new"])
         pg = await (await nav.new_context(viewport={"width":1500,"height":1250})).new_page()
         err=[]; pg.on("pageerror", lambda e: err.append(str(e)))
-        await pg.goto(URL, wait_until="networkidle"); await pg.wait_for_timeout(5000)
+        await pg.goto(URL, wait_until="networkidle"); await app_lista(pg)
         if await pg.get_by_label("Usuario").count():
             await pg.get_by_label("Usuario").fill("admin"); await pg.get_by_label("Contraseña").fill("admin")
-            await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await pg.wait_for_timeout(8000)
+            await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await quieta(pg)
         await pg.get_by_role("button", name=re.compile("Pagos a Laboratorios")).first.click()
-        await pg.wait_for_timeout(9000)
+        await quieta(pg)
         cuerpo = await pg.inner_text("body")
 
         print("\n== los botones ==")
@@ -57,7 +57,7 @@ async def main():
         objetivo = next(b for b in botones if b != "Todos")
         lab = objetivo.split("·")[0].strip()
         await pg.get_by_role("radio", name=re.compile(re.escape(objetivo))).first.click(force=True)
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
         despues = await tarjetas(pg)
         labs_despues = set(despues)
         print(f"  tras pulsar «{lab}»: {sorted(labs_despues)}")
@@ -71,7 +71,7 @@ async def main():
 
         print("\n== volver a todos ==")
         await pg.get_by_role("radio", name=re.compile("^Todos$")).first.click(force=True)
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
         ok("vuelven a verse todos", set(await tarjetas(pg)) == labs_antes,
            str(sorted(set(await tarjetas(pg)))))
         await pg.screenshot(path=f"{S}/pendientes_filtro.png", full_page=True)

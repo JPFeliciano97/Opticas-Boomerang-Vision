@@ -22,7 +22,7 @@ import sys
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (app_corriendo, carpeta_salida, datos_actuales,  # noqa: E402
+from comun import (quieta, app_lista, app_corriendo, carpeta_salida, datos_actuales,  # noqa: E402
                    exige_navegador, ok, terminar)
 
 S = carpeta_salida()
@@ -35,7 +35,7 @@ async def entrar_app(p, url, ancho=1450, alto=1400):
     errores = []
     pg.on("pageerror", lambda e: errores.append(str(e)))
     await pg.goto(url, wait_until="networkidle")
-    await pg.wait_for_timeout(9000)
+    await app_lista(pg)
     return nav, pg, errores
 
 
@@ -45,7 +45,7 @@ async def escribir(pg, etiqueta, valor):
         return False
     await campo.first.fill(str(valor))
     await campo.first.press("Tab")
-    await pg.wait_for_timeout(2200)
+    await quieta(pg)
     return True
 
 
@@ -56,20 +56,20 @@ async def caso_plantillas(url):
     async with async_playwright() as p:
         nav, pg, errores = await entrar_app(p, url)
         await pg.get_by_role("button", name=re.compile("Configuración")).first.click()
-        await pg.wait_for_timeout(7000)
+        await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Plantillas")).click()
-        await pg.wait_for_timeout(3000)
+        await quieta(pg)
 
         areas = pg.locator("textarea")
         ok("se ve el editor de plantillas", await areas.count() > 0)
         if await areas.count():
             await areas.first.fill("Hola [NOMBRE], texto nuevo de prueba.")
-            await pg.wait_for_timeout(1500)
+            await quieta(pg)
 
         guardar = pg.get_by_role("button", name=re.compile("Guardar Plantillas|Guardar"))
         ok("hay botón de guardar las plantillas", await guardar.count() > 0)
         await guardar.first.click()
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
 
         cuerpo = await pg.inner_text("body")
         avisos = await pg.locator('[data-testid="stAlert"]').all_inner_texts()
@@ -98,9 +98,9 @@ async def caso_inventario(url):
         nav, pg, errores = await entrar_app(p, url)
         await pg.get_by_role(
             "button", name=re.compile("Óptica y Facturación")).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         await escribir(pg, "🔍 Buscar Cédula del Paciente:", DOC)
-        await pg.wait_for_timeout(3500)
+        await quieta(pg)
 
         # Montura de vitrina: es lo que mueve el inventario.
         selectores = pg.locator('[data-testid="stSelectbox"]')
@@ -114,7 +114,7 @@ async def caso_inventario(url):
                 opcion = pg.get_by_role("option", name=re.compile("KNM28"))
                 if await opcion.count():
                     await opcion.first.click()
-                    await pg.wait_for_timeout(3000)
+                    await quieta(pg)
                     elegida = True
                     break
                 await pg.keyboard.press("Escape")
@@ -125,7 +125,7 @@ async def caso_inventario(url):
         await escribir(pg, "Abono Inicial ($)", "300000")
         await pg.get_by_role(
             "button", name=re.compile("Generar Factura y Órdenes")).first.click()
-        await pg.wait_for_timeout(13000)
+        await quieta(pg)
 
         cuerpo = await pg.inner_text("body")
         despues = {x["codigo"]: x.get("cantidad")
@@ -158,7 +158,7 @@ async def caso_inventario(url):
         ok("se puede quitar el aviso una vez leído", await quitar.count() > 0)
         if await quitar.count():
             await quitar.first.click()
-            await pg.wait_for_timeout(5000)
+            await quieta(pg)
             cuerpo2 = await pg.inner_text("body")
             ok("y al quitarlo desaparece",
                "no se pudieron guardar" not in cuerpo2
@@ -186,24 +186,24 @@ async def caso_gasto_del_abono(url):
         nav, pg, errores = await entrar_app(p, url)
         await pg.get_by_role(
             "button", name=re.compile("Pagos a Laboratorios")).first.click()
-        await pg.wait_for_timeout(7000)
+        await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Corregir")).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
 
         await pg.get_by_role("radio", name=re.compile("Un abono")).first.click(force=True)
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         # Sin los anulados: el primero de la lista sería uno anulado, que
         # no deja corregir el monto.
         casilla = pg.get_by_role("checkbox", name=re.compile("Ver anulados"))
         if await casilla.count():
             await casilla.first.click(force=True)
-            await pg.wait_for_timeout(4000)
+            await quieta(pg)
 
         sel = pg.get_by_label("¿Qué abono?", exact=True).locator("visible=true").first
         await sel.click()
         await pg.wait_for_timeout(1200)
         await pg.get_by_role("option").first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         for _ in range(8):
             if not await pg.get_by_role("option").count():
                 break
@@ -226,9 +226,9 @@ async def caso_gasto_del_abono(url):
             # El aviso de la barra se desvanece a los pocos segundos, asi
             # que hay que mirarlo RECIEN pasado el guardado. El panel de
             # fallos, que si se queda, se mira despues.
-            await pg.wait_for_timeout(6000)
+            await quieta(pg)
             recien = await pg.inner_text("body")
-            await pg.wait_for_timeout(6000)
+            await quieta(pg)
 
         cuerpo = await pg.inner_text("body") + "\n" + recien
         despues = datos_actuales()

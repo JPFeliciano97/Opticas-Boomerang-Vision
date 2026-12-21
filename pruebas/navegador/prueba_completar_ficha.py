@@ -88,10 +88,10 @@ async def main(url):
         for trozo in ("04", "05", "1990"):
             await pg.keyboard.type(trozo, delay=90)
         await pg.keyboard.press("Escape")
-        await pg.wait_for_timeout(1500)
+        await quieta(pg)
         await quieta(pg)
         await guardar.click()
-        await pg.wait_for_timeout(2000)
+        await quieta(pg)
         await quieta(pg)
         f = ficha(SIN_DATOS)
         ok("guarda el celular, solo dígitos", f.get("celular") == "3105550101", repr(f.get("celular")))

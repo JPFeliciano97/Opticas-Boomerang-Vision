@@ -75,14 +75,14 @@ async def elegir(pg, clave, opcion):
     await pg.locator(f".st-key-{clave}").get_by_role("combobox").first.click()
     await pg.wait_for_timeout(500)
     await pg.get_by_role("option", name=opcion, exact=True).first.click()
-    await pg.wait_for_timeout(1500)
+    await quieta(pg)
 
 
 async def escribir(pg, clave, texto):
     caja = pg.locator(f".st-key-{clave} input").first
     await caja.fill(texto)
     await caja.press("Tab")
-    await pg.wait_for_timeout(1800)
+    await quieta(pg)
 
 
 async def poner_dia(pg, clave, fecha):
@@ -91,18 +91,17 @@ async def poner_dia(pg, clave, fecha):
     for t in (f"{fecha.day:02d}", f"{fecha.month:02d}", str(fecha.year)):
         await pg.keyboard.type(t, delay=90)
     await pg.keyboard.press("Escape")
-    await pg.wait_for_timeout(2500)
+    await quieta(pg)
 
 
 async def abrir(pg, gid):
     await pg.locator(f".st-key-editar_gasto_{gid} button").click()
     await quieta(pg)
-    await pg.wait_for_timeout(1500)
 
 
 async def guardar(pg, gid):
     await pg.locator(f".st-key-eg_guardar_{gid} button").click()
-    await pg.wait_for_timeout(4000)
+    await quieta(pg)
     await quieta(pg)
 
 
@@ -114,15 +113,14 @@ async def main(url):
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await entrar(pg, url)
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await base.count():
             await base.first.fill("200000")
             await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
-            await pg.wait_for_timeout(5000)
+            await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Registrar Gasto")).click()
         await quieta(pg)
-        await pg.wait_for_timeout(2000)
 
         print("== la sección y el botón ==")
         cuerpo = await pg.inner_text("body")
@@ -147,7 +145,6 @@ async def main(url):
         await escribir(pg, f"eg_desc_{ENEL}", "ESTO NO SE GUARDA")
         await pg.locator(f".st-key-eg_cancelar_{ENEL} button").click()
         await quieta(pg)
-        await pg.wait_for_timeout(1500)
         ok("«Cancelar» cierra el editor",
            await pg.locator(f".st-key-eg_desc_{ENEL}").count() == 0)
         ok("y no escribe nada en la base", gasto(ENEL) == antes,

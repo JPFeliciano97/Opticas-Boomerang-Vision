@@ -9,7 +9,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -42,7 +42,7 @@ async def elegir(pg, etiqueta, texto):
     sel = pg.get_by_label(etiqueta, exact=True).locator("visible=true").first
     await sel.click(); await pg.wait_for_timeout(1200)
     await pg.get_by_role("option", name=re.compile(re.escape(texto))).first.click()
-    await pg.wait_for_timeout(4500)
+    await quieta(pg)
     for _ in range(8):
         if not await pg.get_by_role("option").count():
             break
@@ -53,14 +53,14 @@ async def main():
         nav = await p.chromium.launch(executable_path=CHROME, args=["--no-sandbox","--headless=new"])
         pg = await (await nav.new_context(viewport={"width":1400,"height":1150})).new_page()
         err=[]; pg.on("pageerror", lambda e: err.append(str(e)))
-        await pg.goto(URL, wait_until="networkidle"); await pg.wait_for_timeout(5000)
+        await pg.goto(URL, wait_until="networkidle"); await app_lista(pg)
         if await pg.get_by_label("Usuario").count():
             await pg.get_by_label("Usuario").fill("admin"); await pg.get_by_label("Contraseña").fill("admin")
-            await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await pg.wait_for_timeout(8000)
+            await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await quieta(pg)
         await pg.get_by_role("button", name=re.compile("Pagos a Laboratorios")).first.click()
-        await pg.wait_for_timeout(7000)
+        await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Corregir")).first.click()
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
         cuerpo = await pg.inner_text("body")
 
         print("\n== lo que se ve nada más entrar ==")
@@ -108,7 +108,7 @@ async def main():
         print("\n== al elegir una factura se ven sus tres cifras ==")
         sel = pg.get_by_label("¿Cuál factura?", exact=True).locator("visible=true").first
         await sel.click(); await pg.wait_for_timeout(1200)
-        await pg.get_by_role("option").first.click(); await pg.wait_for_timeout(5000)
+        await pg.get_by_role("option").first.click(); await quieta(pg)
         cuerpo2 = await pg.inner_text("body")
         for etq in ("Total de la factura", "Ya abonado", "Falta por pagar"):
             ok(f"se ve «{etq}»", etq in cuerpo2)
@@ -123,7 +123,7 @@ async def main():
                 break
             await pg.keyboard.press("Escape"); await pg.wait_for_timeout(400)
         await pg.get_by_role("radio", name=re.compile("Un abono")).first.click(force=True)
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         cuerpo3 = await pg.inner_text("body")
         ok("tiene su propio filtro y orden",
            "Ordenar por" in cuerpo3 and "Ver anulados" in cuerpo3)
@@ -134,14 +134,14 @@ async def main():
         # medía el caso equivocado.
         _n_con = len([o for o in await opciones_de(pg, "¿Qué abono?")])
         await pg.get_by_role("checkbox", name=re.compile("Ver anulados")).first.click(force=True)
-        await pg.wait_for_timeout(4500)
+        await quieta(pg)
         _ops_sin = await opciones_de(pg, "¿Qué abono?")
         ok("quitar «Ver anulados» deja fuera los anulados",
            len(_ops_sin) < _n_con and not any("ANULADO" in o for o in _ops_sin),
            f"con anulados {_n_con}, sin ellos {len(_ops_sin)}")
         sel2 = pg.get_by_label("¿Qué abono?", exact=True).locator("visible=true").first
         await sel2.click(); await pg.wait_for_timeout(1200)
-        await pg.get_by_role("option").first.click(); await pg.wait_for_timeout(5000)
+        await pg.get_by_role("option").first.click(); await quieta(pg)
         cuerpo4 = await pg.inner_text("body")
         ok("al elegirlo se ve a qué factura pertenece",
            "Total de la factura" in cuerpo4 and "Abonado en total" in cuerpo4,

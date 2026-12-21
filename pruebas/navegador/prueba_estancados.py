@@ -9,7 +9,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -22,12 +22,12 @@ async def main():
         nav = await p.chromium.launch(executable_path=CHROME, args=["--no-sandbox","--headless=new"])
         pg = await (await nav.new_context(viewport={"width":1500,"height":1250})).new_page()
         err=[]; pg.on("pageerror", lambda e: err.append(str(e)))
-        await pg.goto(URL, wait_until="networkidle"); await pg.wait_for_timeout(5000)
+        await pg.goto(URL, wait_until="networkidle"); await app_lista(pg)
         if await pg.get_by_label("Usuario").count():
             await pg.get_by_label("Usuario").fill("admin"); await pg.get_by_label("Contraseña").fill("admin")
-            await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await pg.wait_for_timeout(8000)
+            await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await quieta(pg)
         await pg.get_by_role("button", name=re.compile("Control de Trabajos")).first.click()
-        await pg.wait_for_timeout(9000)
+        await quieta(pg)
         cuerpo = await pg.inner_text("body")
         m = re.search(r"⏳\s*\*{0,2}(\d+)\s*trabajo", cuerpo) or re.search(r"(\d+)\s*trabajo\(s\)\*{0,2} llevan", cuerpo)
         print("  aviso:", " | ".join(l.strip() for l in cuerpo.split("\n")

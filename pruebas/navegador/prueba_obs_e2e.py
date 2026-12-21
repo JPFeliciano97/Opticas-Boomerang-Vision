@@ -8,7 +8,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
+from comun import (quieta, app_lista, app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
                    ok, pdf_para_imprimir, terminar, texto_de_pdf)
 
 BASE = None
@@ -30,14 +30,14 @@ async def m():
         pg = await b.new_page(viewport={"width":1400,"height":1100})
         err=[]; pg.on("pageerror", lambda e: err.append(str(e)))
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(10000)
+        await app_lista(pg)
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         await escribir(pg, "🔍 Buscar Cédula del Paciente:", "1000000000")
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
         try:
             await pg.get_by_role("radio", name=re.compile("Montura del Paciente")).first.click()
-            await pg.wait_for_timeout(3000)
+            await quieta(pg)
         except Exception: pass
         await escribir(pg, "Descripción final:", "LENTES DE PRUEBA")
         await escribir(pg, "Valor Subtotal ($)", "100000")
@@ -47,7 +47,7 @@ async def m():
         ok("existe el campo de observaciones de la factura", puesta)
 
         await pg.get_by_role("button", name=re.compile("Generar Factura y Órdenes")).first.click()
-        await pg.wait_for_timeout(14000)
+        await quieta(pg)
         cuerpo = await pg.inner_text("body")
         ok("la venta se registro", "Venta registrada" in cuerpo)
 

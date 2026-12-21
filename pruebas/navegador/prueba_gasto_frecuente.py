@@ -80,12 +80,12 @@ async def main(url):
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await entrar(pg, url)
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
         base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await base.count():
             await base.first.fill("200000")
             await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
-            await pg.wait_for_timeout(4000)
+            await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Registrar Gasto")).click()
         await quieta(pg)
 
@@ -101,7 +101,6 @@ async def main(url):
         antes = len(datos_actuales()["gastos_caja"])
         await ficha.click()
         await quieta(pg)
-        await pg.wait_for_timeout(1500)
         c = await campos(pg)
         ok("el concepto", c["concepto"] == "NOMINA ROSA", repr(c["concepto"]))
         ok("el valor", c["valor"] == "40.000", repr(c["valor"]))
@@ -115,7 +114,7 @@ async def main(url):
 
         print("\n== guardar ==")
         await pg.get_by_role("button", name=re.compile("Guardar Gasto de Caja")).click()
-        await pg.wait_for_timeout(3000)
+        await quieta(pg)
         await quieta(pg)
         hoy = gastos_de_hoy()
         ok("se guarda un gasto", len(hoy) == 1, str(len(hoy)))
@@ -128,7 +127,6 @@ async def main(url):
         print("\n== tocar la misma ficha otra vez ==")
         await pg.get_by_role("radio", name=FICHA).click()
         await quieta(pg)
-        await pg.wait_for_timeout(1500)
         c = await campos(pg)
         ok("la vuelve a aplicar, no la apaga",
            c["concepto"] == "NOMINA ROSA" and c["valor"] == "40.000", str(c))

@@ -52,7 +52,6 @@ async def buscar(pg, texto):
     await caja.fill(texto)
     await caja.press("Enter")
     await quieta(pg)
-    await pg.wait_for_timeout(1500)
 
 
 async def elegir_paciente(pg, doc):
@@ -60,19 +59,18 @@ async def elegir_paciente(pg, doc):
     await pg.wait_for_timeout(500)
     await pg.get_by_role("option", name=re.compile(doc)).first.click()
     await quieta(pg)
-    await pg.wait_for_timeout(1500)
 
 
 async def escribir(pg, clave, texto):
     caja = pg.locator(f".st-key-{clave} input").first
     await caja.fill(texto)
     await caja.press("Tab")
-    await pg.wait_for_timeout(1500)
+    await quieta(pg)
 
 
 async def guardar(pg):
     await pg.locator(".st-key-ef_guardar button").click()
-    await pg.wait_for_timeout(3500)
+    await quieta(pg)
     await quieta(pg)
 
 
@@ -106,7 +104,6 @@ async def main(url):
         await escribir(pg, f"ef_dir_{CARLOS}", "ESTO NO SE GUARDA")
         await pg.locator(".st-key-ef_cancelar button").click()
         await quieta(pg)
-        await pg.wait_for_timeout(1500)
         ok("«Cancelar» cierra la ficha", await pg.locator(".st-key-editor_ficha").count() == 0)
         ok("y no escribe nada", ficha(CARLOS) == antes)
 
@@ -152,7 +149,7 @@ async def main(url):
         for t in ("03", "02", "1980"):
             await pg.keyboard.type(t, delay=90)
         await pg.keyboard.press("Escape")
-        await pg.wait_for_timeout(2000)
+        await quieta(pg)
         await guardar(pg)
         ok("la fecha queda guardada", ficha(LUIS).get("fecha_nacimiento") == "1980-02-03",
            repr(ficha(LUIS).get("fecha_nacimiento")))

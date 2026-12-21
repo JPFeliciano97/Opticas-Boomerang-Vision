@@ -75,12 +75,12 @@ def pesos(texto):
 
 async def gaveta(pg, fecha=None):
     await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
-    await pg.wait_for_timeout(4000)
+    await quieta(pg)
     base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
     if await base.count():
         await base.first.fill(str(BASE))
         await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
     await quieta(pg)
     if fecha:
         await poner_fecha(pg, fecha.strftime("%d/%m/%Y"), n=0)
@@ -94,20 +94,18 @@ async def ir_a_recaudar(pg):
     await quieta(pg)
     await abrir_accion_factura(pg, "cobrar")
     await quieta(pg)
-    await pg.wait_for_timeout(1500)
 
 
 async def abrir(pg):
     await pg.locator(f".st-key-cobro_editar_{COBRO} button").click()
     await quieta(pg)
-    await pg.wait_for_timeout(1500)
 
 
 async def valor(pg, texto):
     caja = pg.locator(f".st-key-ec_monto_{COBRO} input")
     await caja.fill(texto)
     await caja.press("Tab")
-    await pg.wait_for_timeout(1500)
+    await quieta(pg)
 
 
 async def main(url):
@@ -130,7 +128,7 @@ async def main(url):
         await abrir(pg)
         await valor(pg, "400000")
         await pg.locator(f".st-key-ec_guardar_{COBRO} button").click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         ok("avisa", "más que el total de la factura" in await pg.inner_text("body"))
         ok("y no toca ni el cobro ni la factura",
            int(cobro()["monto_pagado"]) == 100000 and int(venta()["abono"]) == 300000)
@@ -140,7 +138,7 @@ async def main(url):
         ok("dice que la factura se ajusta",
            "La factura se ajusta en lo mismo" in await pg.inner_text("body"))
         await pg.locator(f".st-key-ec_guardar_{COBRO} button").click()
-        await pg.wait_for_timeout(3500)
+        await quieta(pg)
         await quieta(pg)
         ok("el cobro queda en 10.000", int(cobro()["monto_pagado"]) == 10000,
            repr(cobro()["monto_pagado"]))
@@ -159,7 +157,7 @@ async def main(url):
         await pg.locator(f".st-key-ec_anular_{COBRO}").get_by_role("checkbox").check(force=True)
         await pg.wait_for_timeout(1200)
         await pg.locator(f".st-key-ec_anular_btn_{COBRO} button").click()
-        await pg.wait_for_timeout(3500)
+        await quieta(pg)
         await quieta(pg)
         ok("el cobro queda ANULADO, no borrado", cobro().get("estado") == "ANULADO",
            repr(cobro().get("estado")))

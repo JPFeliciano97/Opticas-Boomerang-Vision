@@ -14,7 +14,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -41,7 +41,7 @@ async def esc(pg, et, v):
         return False
     await i.first.fill(v)
     await i.first.press("Tab")
-    await pg.wait_for_timeout(1800)
+    await quieta(pg)
     return True
 
 
@@ -60,9 +60,9 @@ async def main():
         err = []
         pg.on("pageerror", lambda e: err.append(str(e)))
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(10000)
+        await app_lista(pg)
         await pg.get_by_role("button", name=re.compile("Consultorio")).first.click()
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
 
         # A PROPÓSITO no se usa «Buscar»: se teclea la cédula, como
         # haría quien ya se la sabe.
@@ -94,7 +94,7 @@ async def main():
 
         # El botón de guardar vive en la pestaña 3, "Diagnóstico y Cierre".
         await pg.get_by_role("tab", name=re.compile("Diagnóstico y Cierre")).click()
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
 
         # Habeas data + guardar
         # El toggle de Habeas Data: se busca por su texto y se pulsa el
@@ -106,14 +106,14 @@ async def main():
             t = await tg.nth(i).inner_text()
             if "Habeas" in t:
                 await tg.nth(i).locator("label").first.click()
-                await pg.wait_for_timeout(2500)
+                await quieta(pg)
                 pulsado = True
                 break
         ok("se encontro y activo el Habeas Data", pulsado)
         btn = pg.get_by_role("button", name=re.compile("Guardar Historia Clínica"))
         ok("existe el boton de guardar", await btn.count() > 0)
         await btn.first.click()
-        await pg.wait_for_timeout(9000)
+        await quieta(pg)
 
         avisos = [a.replace("\n", " ")[:150] for a in
                   await pg.locator('[data-testid="stAlert"]').all_inner_texts()]

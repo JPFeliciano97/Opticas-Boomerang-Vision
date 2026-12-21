@@ -15,7 +15,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -39,9 +39,9 @@ async def escribir(pg, etiqueta, valor):
 
 async def facturar(pg, origen, con_rx=True, formato=None):
     await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
-    await pg.wait_for_timeout(5000)
+    await quieta(pg)
     await escribir(pg, "🔍 Buscar Cédula del Paciente:", DOC)
-    await pg.wait_for_timeout(4000)
+    await quieta(pg)
     # st.pills se dibuja como BOTONES, no como radios. Buscandolos por
     # el rol "radio" no se encontraba nada, el origen seguia en
     # "Formula del Sistema" y la prueba medía otra cosa.
@@ -56,7 +56,7 @@ async def facturar(pg, origen, con_rx=True, formato=None):
     # deshabilita. La propia app avisa de esto. Solo se pulsa si no
     # esta ya puesta.
     if (await r.first.get_attribute("aria-checked")) != "true":
-        await r.first.click(); await pg.wait_for_timeout(4000)
+        await r.first.click(); await quieta(pg)
     if con_rx:
         for etiqueta, valor in (("Esfera OD", "-2.50"), ("Cilindro OD", "-1.00"),
                                 ("Eje OD", "10"), ("Esfera OI", "-2.25"),
@@ -69,14 +69,14 @@ async def facturar(pg, origen, con_rx=True, formato=None):
             await sel.first.click(); await pg.wait_for_timeout(900)
             op = pg.get_by_role("option", name=re.compile(formato))
             if await op.count():
-                await op.first.click(); await pg.wait_for_timeout(2500)
+                await op.first.click(); await quieta(pg)
     # Sin esto queda "Montura de Vitrina" y, sin elegir montura del
     # stock, el boton de generar se queda deshabilitado.
     mp = pg.get_by_role("radio", name=re.compile("Montura del Paciente"))
     if not await mp.count():
         raise RuntimeError("no encontre la opcion de montura del paciente")
     if (await mp.first.get_attribute("aria-checked")) != "true":
-        await mp.first.click(); await pg.wait_for_timeout(3000)
+        await mp.first.click(); await quieta(pg)
     await escribir(pg, "Descripción final:", "LENTES DE PRUEBA")
     await escribir(pg, "Valor Subtotal ($)", "100000")
     await escribir(pg, "Abono Inicial ($)", "100000")
@@ -109,7 +109,7 @@ async def facturar(pg, origen, con_rx=True, formato=None):
             visto += t
         if "historial del paciente" in t:
             visto += t
-    await pg.wait_for_timeout(3000)
+    await quieta(pg)
     return visto + await pg.inner_text("body")
 
 async def m():
@@ -118,7 +118,7 @@ async def m():
         pg = await b.new_page(viewport={"width":1400,"height":1100})
         err=[]; pg.on("pageerror", lambda e: err.append(str(e)))
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(10000)
+        await app_lista(pg)
 
         antes = len(historias(DOC))
         print(f"\n== 1. FORMULA EXTERNA, imprimiendo en formato Cerca ==")
@@ -180,17 +180,17 @@ async def m():
         # Esto es lo que da sentido a todo: guardar la formula no vale de
         # nada si despues no aparece donde se atiende al paciente.
         await pg.get_by_role("button", name=re.compile("Consultorio")).first.click()
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
         caja = pg.locator('input[aria-label="🔍 Cargar paciente existente (Cédula):"]')
         await caja.first.fill(DOC); await caja.first.press("Enter")
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
         await pg.get_by_role("button", name="Buscar", exact=True).first.click()
-        await pg.wait_for_timeout(7000)
+        await quieta(pg)
         # El aviso vive DENTRO de la pestaña de Refracción, y el texto de
         # una pestaña que no está abierta no cuenta como visible: hay que
         # abrirla antes de leer la página.
         await pg.get_by_role("tab", name=re.compile("Refracción")).first.click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         cuerpo4 = await pg.inner_text("body")
         ok("avisa de que los campos traen la graduacion anterior",
            "graduación anterior" in cuerpo4)

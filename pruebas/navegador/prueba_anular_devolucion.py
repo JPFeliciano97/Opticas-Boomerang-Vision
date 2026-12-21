@@ -78,7 +78,7 @@ async def movimientos(pg):
     if not await tabla.count():
         return ""
     await tabla.scroll_into_view_if_needed()
-    await pg.wait_for_timeout(1500)
+    await quieta(pg)
     return " | ".join(await tabla.evaluate(
         """t => [...t.querySelectorAll('[role="gridcell"]')]
                .map(c => c.getAttribute('aria-label') || c.textContent)"""))
@@ -89,7 +89,6 @@ async def buscar_para_anular(pg, numero):
     await caja.fill(numero)
     await caja.press("Enter")
     await quieta(pg)
-    await pg.wait_for_timeout(2500)
 
 
 async def main(url):
@@ -112,11 +111,11 @@ async def main(url):
            repr(await campo.input_value()))
         await campo.fill(str(PAGADO_OTRA + 100000))
         await campo.press("Tab")
-        await pg.wait_for_timeout(2000)
+        await quieta(pg)
         ok("avisa si se intenta devolver de más",
            "más de lo que el paciente pagó" in await pg.inner_text("body"))
         await pg.get_by_text(re.compile("Entiendo que esta acción es")).click()
-        await pg.wait_for_timeout(1500)
+        await quieta(pg)
         ok("y el botón de anular queda apagado",
            await pg.get_by_role("button", name=re.compile("CONFIRMAR ANULACIÓN")).is_disabled())
         ok("esa factura sigue activa",
@@ -132,9 +131,9 @@ async def main(url):
         ok("y por donde pagó: «Efectivo», aunque viniera en minúsculas",
            metodo == "EFECTIVO", repr(metodo))
         await pg.get_by_text(re.compile("Entiendo que esta acción es")).click()
-        await pg.wait_for_timeout(1500)
+        await quieta(pg)
         await pg.get_by_role("button", name=re.compile("CONFIRMAR ANULACIÓN")).click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         await quieta(pg)
 
         db = datos_actuales()
@@ -156,12 +155,12 @@ async def main(url):
 
         print("\n== el cuadre de hoy ==")
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await base.count():
             await base.first.fill(str(BASE))
             await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
-            await pg.wait_for_timeout(5000)
+            await quieta(pg)
         await quieta(pg)
         gaveta = await cifra(pg, "Efectivo Físico")
         ok("hoy sale la devolución: base menos 160.000",
@@ -184,13 +183,11 @@ async def main(url):
         print("\n== la analítica ==")
         await pg.get_by_role("button", name=re.compile("Analítica")).first.click()
         await quieta(pg)
-        await pg.wait_for_timeout(3000)
         gasto = await cifra(pg, "Gasto de operar")
         ok("la devolución no cuenta como gasto de operar",
            gasto == 0, f"dice {gasto}; si contara, saldría {PAGADO}")
         await pg.get_by_role("tab", name=re.compile("Gastos")).first.click()
         await quieta(pg)
-        await pg.wait_for_timeout(2500)
         ok("y dice que la deja fuera, y por qué",
            bool(re.search(r"devoluci(ón|ones) por facturas anuladas", await pg.inner_text("body"))))
 

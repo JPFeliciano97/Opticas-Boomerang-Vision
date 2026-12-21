@@ -55,7 +55,6 @@ async def buscar(pg, num):
     await caja.fill(num)
     await caja.press("Enter")
     await quieta(pg)
-    await pg.wait_for_timeout(1500)
 
 
 async def boton(pg, num):
@@ -102,7 +101,7 @@ async def main(url):
         ok("y dice a dónde va", (await b.inner_text()).strip() == "→ Enviar a ZEISS",
            repr((await b.inner_text()).strip()))
         await b.click()
-        await pg.wait_for_timeout(3000)
+        await quieta(pg)
         await quieta(pg)
         _f = next(v for v in datos_actuales()["ventas_facturacion"] if v["numero_factura"] == "F2704")
         ok("el toque lo envía y guarda el laboratorio",
@@ -112,7 +111,7 @@ async def main(url):
         print("\n== un toque ==")
         await buscar(pg, "F2700")
         await (await boton(pg, "F2700")).click()
-        await pg.wait_for_timeout(3000)
+        await quieta(pg)
         await quieta(pg)
         ok("pasa al laboratorio de un toque", estado("F2700") == "En Laboratorio",
            repr(estado("F2700")))
@@ -125,7 +124,7 @@ async def main(url):
         print("\n== la tanda que llegó junta ==")
         await buscar(pg, "")
         await pg.get_by_text(re.compile("Avanzar varios a la vez")).click()
-        await pg.wait_for_timeout(1500)
+        await quieta(pg)
         # El laboratorio elegido se lee del valor del combobox: el texto
         # del desplegable cerrado solo trae su etiqueta.
         _lab = await pg.get_by_role("combobox", name="Laboratorio", exact=True).input_value()
@@ -136,14 +135,14 @@ async def main(url):
         # etiqueta cae debajo de la pastilla flotante de «Historial», que
         # se queda con el ratón.
         await pg.locator('button[aria-label^="Remove #F2705"]').evaluate("b => b.click()")
-        await pg.wait_for_timeout(1500)
+        await quieta(pg)
         # Lo que destapó un fallo real: el trabajo que acababa de entrar
         # en el laboratorio salía contado pero sin marcar en la lista.
         ok("la lista trae marcados los 3 menos el que se quitó",
            await pg.locator('[data-tag]').count() == 2,
            f"{await pg.locator('[data-tag]').count()} marcados")
         await pg.get_by_role("button", name=re.compile(r"Marcar 2 como recibidos")).click()
-        await pg.wait_for_timeout(3500)
+        await quieta(pg)
         await quieta(pg)
         ok("los que llegaron quedan recibidos",
            estado("F2701") == "Recibido en Óptica" and estado("F2700") == "Recibido en Óptica",

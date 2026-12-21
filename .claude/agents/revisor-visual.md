@@ -36,6 +36,21 @@ excepciones, scroll horizontal, recuadros vacíos o de pantalla entera,
 botones de menos de 32 px, textos con contraste < 4,5:1 y los colores de
 fondo de los botones.
 
+Después, el recorrido por dentro de Nueva Venta (la pantalla más usada):
+
+```bash
+python3.13 pruebas/visual/flujos_venta.py <otra_carpeta_de_salida>
+```
+
+Captura sus estados (paciente nuevo, factura a nombre de otra persona,
+fórmula externa, «Dos Pares», subtotal y abono, y lo que queda después de
+facturar), en ordenador
+(`venta_pc_*`) y en teléfono (`venta_movil_*`). Factura sobre una COPIA
+de la base de prueba.
+
+En `informe.json`, un hueco encima de una tabla no se cuenta: es el sitio
+a propósito para su barrita en el teléfono.
+
 Solo `python3.13` tiene Streamlit y Playwright. Si el recorrido falla,
 di por qué y revisa lo que haya alcanzado a capturar; no lo des por bueno.
 

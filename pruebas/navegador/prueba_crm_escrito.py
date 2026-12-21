@@ -72,7 +72,6 @@ async def main(url):
         await entrar(pg, url)
         await pg.get_by_role("button", name=re.compile("CRM y Fidelización")).first.click()
         await quieta(pg)
-        await pg.wait_for_timeout(1500)
 
         print("== control anual ==")
         cuerpo = await pg.inner_text("body")
@@ -93,7 +92,7 @@ async def main(url):
 
         antes = len(contactos())
         await pg.locator(f".st-key-escrito_anual_{P1} button").click()
-        await pg.wait_for_timeout(2000)
+        await quieta(pg)
         await quieta(pg)
         nuevos = contactos()[antes:]
         ok("«Ya le escribí» deja una fila", len(nuevos) == 1, str(nuevos))
@@ -112,7 +111,7 @@ async def main(url):
         boton = pg.locator(f".st-key-escrito_cumple_{P5} button")
         ok("el cumpleañero tiene el botón", await boton.count() == 1)
         await boton.click()
-        await pg.wait_for_timeout(2000)
+        await quieta(pg)
         await quieta(pg)
         ult = contactos()[-1]
         ok("se anota como cumpleaños",

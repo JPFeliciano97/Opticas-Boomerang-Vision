@@ -13,7 +13,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (app_corriendo, carpeta_salida, datos_actuales,  # noqa: E402
+from comun import (quieta, app_lista, app_corriendo, carpeta_salida, datos_actuales,  # noqa: E402
                    exige_navegador, marco_de_impresion, ok,
                    pdf_para_imprimir, terminar, texto_de_pdf)
 
@@ -32,7 +32,7 @@ async def escribir(pg, etiqueta, valor):
         return False
     await inp.first.fill(valor)
     await inp.first.press("Tab")
-    await pg.wait_for_timeout(2200)
+    await quieta(pg)
     return True
 
 
@@ -57,13 +57,13 @@ async def main():
         pg.on("pageerror", lambda e: err.append(str(e)))
 
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(9000)
+        await app_lista(pg)
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
 
         # --- 1. buscar al paciente ---
         await escribir(pg, "🔍 Buscar Cédula del Paciente:", "1000000000")
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
         cuerpo = await pg.inner_text("body")
         ok("encuentra al paciente por su cedula",
            "Paciente Encontrado" in cuerpo, cuerpo[:150].replace("\n", " "))
@@ -85,14 +85,14 @@ async def main():
         #        st.pills se APAGAN al pulsar la opción ya activa.
         try:
             await pg.get_by_role("radio", name=re.compile("Montura del Paciente")).first.click()
-            await pg.wait_for_timeout(3000)
+            await quieta(pg)
         except Exception as e:
             print("  (no se pudieron elegir las opciones:", e, ")")
         try:
             await pg.get_by_role("combobox", name=re.compile("Formato de Impresión")).first.click()
             await pg.wait_for_timeout(900)
             await pg.get_by_role("option", name=re.compile("Adición")).first.click()
-            await pg.wait_for_timeout(2500)
+            await quieta(pg)
         except Exception as e:
             print("  (no se pudo elegir el formato de impresión:", e, ")")
 
@@ -111,7 +111,7 @@ async def main():
         ok("el boton de generar la factura esta listo",
            await btn.count() > 0 and await btn.first.is_enabled())
         await btn.first.click()
-        await pg.wait_for_timeout(12000)
+        await quieta(pg)
 
         exc = await pg.locator('[data-testid="stException"]').all_inner_texts()
         cuerpo = await pg.inner_text("body")

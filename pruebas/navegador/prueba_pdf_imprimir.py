@@ -8,7 +8,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_accion_factura, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_accion_factura, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -23,14 +23,14 @@ async def m():
         pg = await b.new_page(viewport={"width":1400,"height":1100})
         err=[]; pg.on("pageerror", lambda e: err.append(str(e)))
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(10000)
+        await app_lista(pg)
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         await abrir_accion_factura(pg, "reimprimir")
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         await pg.locator('input[aria-label="N° de Factura o Cédula del paciente:"]').first.fill("F2700")
         await pg.keyboard.press("Enter")
-        await pg.wait_for_timeout(9000)
+        await quieta(pg)
 
         print("== Ya NO existe la version paralela en HTML ==")
         ok("no queda ninguna hoja HTML dibujada",

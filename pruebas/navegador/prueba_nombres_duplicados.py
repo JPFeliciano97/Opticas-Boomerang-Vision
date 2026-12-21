@@ -78,7 +78,7 @@ async def main(url):
 
         await pg.get_by_role(
             "button", name=re.compile("Misma persona")).first.click()
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
         await quieta(pg)
 
         db = datos_actuales()
@@ -114,7 +114,9 @@ async def main(url):
            bool(rev.get("90000001", {}).get("resuelto_por")),
            repr(rev.get("90000001", {}).get("resuelto_por")))
 
-        cuerpo = await pg.inner_text("body")
+        # Solo la pantalla, sin la burbuja de confirmación: esa dice
+        # «Ficha creada: JUAN PEREZ» durante unos segundos.
+        cuerpo = await pg.locator('[data-testid="stMain"]').inner_text()
         ok("el caso resuelto desaparece de la lista",
            "JUAN PEREZ" not in cuerpo)
         ok("y el otro sigue ahí esperando",
@@ -123,7 +125,7 @@ async def main(url):
         # --- caso 2: dos personas distintas -> NINGUNA ficha ---
         await pg.get_by_role(
             "button", name=re.compile("Son distintas")).first.click()
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
         await quieta(pg)
 
         db = datos_actuales()

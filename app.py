@@ -182,7 +182,21 @@ st.markdown("""
                (60 px), que se comía la mitad del título. */
             [data-testid="stMarkdownContainer"] h3:not(.bv-titulo) { font-size: 1.15rem !important; }
             [data-testid="stMarkdownContainer"] h4 { font-size: 1.05rem !important; }
+            [data-testid="stMarkdownContainer"] h5 { font-size: 1rem !important; }
+            /* La barrita de las tablas (lupa, descarga, pantalla completa)
+               en el teléfono se ve siempre y se montaba sobre el texto de
+               encima. Un margen y queda en su sitio. */
+            [data-testid="stElementContainer"]:has([data-testid="stDataFrame"]) {
+                margin-top: 2.25rem !important;
+            }
             .block-container { padding-top: 4.5rem !important; }
+        }
+
+        /* Los títulos de sección, un escalón por debajo del título del
+           módulo (antes medían lo mismo y solo los distinguía la raya
+           rosada). En el teléfono, la regla de arriba los baja más. */
+        [data-testid="stMarkdownContainer"] h3:not(.bv-titulo) {
+            font-size: 1.45rem;
         }
 
         /* Un botón desactivado tiene que verse desactivado: la regla de
@@ -495,7 +509,10 @@ st.markdown("""
             background-color: #f2f2f2 !important;
             border: 1.5px solid #b0b0b0 !important;
             border-radius: 6px !important;
-            padding: 0 12px !important;
+            /* Sin relleno a la izquierda: los trozos de la fecha ya traen
+               el suyo, y con los dos la fecha quedaba más adentro que el
+               texto de los demás campos. */
+            padding: 0 12px 0 0 !important;
             box-sizing: border-box !important;
             transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
         }
@@ -2690,7 +2707,7 @@ def revisar_precios(compra, venta):
                       f"sobra o falta un cero.")
     margen = venta / compra
     if margen < MARGEN_MINIMO_RARO:
-        return False, (f"El margen queda en x{margen:.1f}, muy justo. "
+        return False, (f"El margen queda en x{str(round(margen, 1)).replace('.', ',')}, muy justo. "
                        f"Comprueba que los dos precios están bien.")
     if margen > MARGEN_MAXIMO_RARO:
         return False, (f"El margen sale x{margen:.0f}, mucho más de lo "
@@ -2952,7 +2969,7 @@ def grafica(chart):
     no caben, se salta alguno en vez de montarlos uno sobre otro.
     """
     st.altair_chart(chart.configure(locale=LOCALE_GRAFICAS)
-                    .configure_legend(orient="top")
+                    .configure_legend(orient="top", columns=1, labelLimit=260)
                     .configure_axisX(labelOverlap=True),
                     use_container_width=True)
 
@@ -3626,8 +3643,8 @@ def panel_impresion(pdf_bytes, etiqueta="🖨️ Imprimir"):
           cursor:pointer; border:none; border-radius:8px;
           background:#D50000; color:#fff; }}
  button:hover {{ background:#b00000; }}
- .nota {{ font-size:12px; color:#555; margin:6px 2px 0 2px;
-         min-height:15px; text-align:center; }}
+ .nota {{ font-size:12px; color:#555; margin:4px 2px 0 2px;
+         text-align:center; }}
 </style></head><body>
  <button id="btnImp" type="button">{_html.escape(str(etiqueta))}</button>
  <div class="nota" id="nota"></div>
@@ -3696,7 +3713,10 @@ def panel_impresion(pdf_bytes, etiqueta="🖨️ Imprimir"):
     # 78 px: el boton y el renglon donde el propio boton escribe si
     # algo no salio bien. Antes eran 900, que era el sitio del visor
     # incrustado; sin el, ese hueco quedaba en blanco.
-    components.html(visor, height=78)
+    # Alto justo para el botón y una línea de nota: con 78 quedaba un hueco
+    # de 40 px debajo del botón (y en el teléfono, entre Imprimir y
+    # Descargar).
+    components.html(visor, height=60)
 
 
 def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", logo_path="logo.png", fecha_impresion=None):
@@ -5399,7 +5419,22 @@ elif modulo == "🛍️ Óptica y Facturación":
         ultima = st.session_state.get("ultima_venta_pdfs")
         if ultima:
             with st.container(border=True):
-                uc1, uc2 = st.columns([5, 1])
+                # En el teléfono la ✕ quedaba sola en un renglón: las dos
+                # columnas no se apilan aquí (CSS de .st-key-ultima_venta_cab).
+                st.markdown("""<style>
+                  .st-key-ultima_venta_cab [data-testid="stHorizontalBlock"] {
+                      flex-wrap: nowrap !important; align-items: center !important; }
+                  .st-key-ultima_venta_cab [data-testid="stColumn"] {
+                      min-width: 0 !important; width: auto !important; }
+                  .st-key-ultima_venta_cab [data-testid="stColumn"]:first-child {
+                      flex: 1 1 auto !important; }
+                  .st-key-ultima_venta_cab [data-testid="stColumn"]:last-child {
+                      flex: 0 0 auto !important; }
+                  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"].st-key-ultima_venta_cab {
+                      border: none !important; padding: 0 !important; box-shadow: none !important; }
+                </style>""", unsafe_allow_html=True)
+                with st.container(key="ultima_venta_cab"):
+                    uc1, uc2 = st.columns([5, 1], vertical_alignment="center")
                 uc1.success(f"✅ Venta registrada — Factura #{formatear_numero_factura_display(ultima['numero_factura'])}")
                 if uc2.button("✕", key="cerrar_ultima_venta", help="Ocultar este aviso"):
                     del st.session_state["ultima_venta_pdfs"]
@@ -5569,8 +5604,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                 else:
                     st.info("ℹ️ Este paciente no tiene exámenes o historias clínicas guardadas en el sistema (puede usar opción de Fórmula Externa).")
 
-                st.divider()
-
+                # Un solo separador, después del titular: con otro antes, la
+                # casilla quedaba sola entre dos rayas con mucho aire vacío.
                 es_titular_mismo = st.checkbox("¿La factura queda a nombre del paciente registrado?", value=True)
                 if es_titular_mismo:
                     titular_nombre = paciente['nombre_completo']
@@ -5833,7 +5868,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                     _peso = "700" if destacada else "400"
                     _tam = "1.25em" if destacada else "0.95em"
                     _fondo = "background:#f0f0f0;" if destacada else ""
-                    _color = "#e57373" if roja else "#000000"
+                    # Rojo oscuro: el #e57373 de la marca sobre blanco no
+                    # llega al contraste mínimo para leer una cifra (2,99).
+                    _color = "#c62828" if roja else "#000000"
                     return (f'<div style="display:flex; justify-content:space-between; '
                             f'align-items:baseline; padding:{"10px" if destacada else "5px"} 14px; '
                             f'{_fondo}">'
@@ -5861,7 +5898,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                                roja=(sal_pend > 0)))
                     st.markdown(
                         '<div style="border:1px solid #b0b0b0; border-radius:8px; '
-                        'overflow:hidden; margin-top:10px;">' + "".join(_filas) + "</div>",
+                        'overflow:hidden; margin:10px 0 14px 0;">' + "".join(_filas) + "</div>",
                         unsafe_allow_html=True)
                     if sal_pend <= 0 and tot_neto > 0:
                         st.caption("✅ Queda pagada completa.")
@@ -5870,11 +5907,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                 # ordenar ni comparar: no habia forma de saber que estaba
                 # atrasado. Ahora es una fecha de verdad, con la que el
                 # Control de Trabajos ya puede avisar.
-                col_ent1, col_ent2 = st.columns(2)
-                _modo_entrega = col_ent1.radio(
+                _modo_entrega = st.radio(
                     "Entrega", ["Con fecha", "Pendiente"], horizontal=True,
                     key="modo_entrega_sel")
-                altura_focal = col_ent2.text_input("Alt. Focal (Opcional)", key="altura_focal_input", on_change=on_altura_focal_change).upper()
 
                 if _modo_entrega == "Pendiente":
                     fecha_entrega = ENTREGA_PENDIENTE
@@ -5902,6 +5937,13 @@ elif modulo == "🛍️ Óptica y Facturación":
                     st.caption(f"Se proponen **{_dias_prop} días hábiles** "
                                f"({'tallado o progresivo' if _dias_prop == DIAS_ENTREGA_TALLADO else 'trabajo terminado'}), "
                                f"contando el sábado. Cámbiala si hace falta.")
+
+                # La altura focal iba al lado de «Entrega» y en el teléfono
+                # quedaba metida entre el modo de entrega y su fecha. Va
+                # después, en su propio renglón.
+                col_af, _ = st.columns([1, 2])
+                altura_focal = col_af.text_input("Alt. Focal (Opcional)", key="altura_focal_input",
+                                                 on_change=on_altura_focal_change).upper()
 
                 # Las observaciones de la factura son suyas, no de la historia
                 # clinica. Antes el recuadro OBS del papel se llenaba con las
@@ -8355,7 +8397,7 @@ elif modulo == "💵 Caja":
             bm1, bm2, bm3, bm4 = st.columns(4)
         bm1.metric("💰 Ingresos del Mes", f"${format_currency_co(total_ingresos_mes)}")
         bm2.metric("📅 Gastos Mensuales", f"${format_currency_co(total_gastos_mensuales)}")
-        bm3.metric("🗓️ Gastos Diarios (suma del mes)", f"${format_currency_co(total_gastos_diarios_mes)}")
+        bm3.metric("🗓️ Gastos diarios del mes", f"${format_currency_co(total_gastos_diarios_mes)}")
         bm4.metric("✅ Balance Neto del Mes", f"${format_currency_co(balance_neto)}")
         if not _fallo_ingresos:
             _pend_mes = total_facturado_mes - _abonos_vivas_mes
@@ -8508,7 +8550,7 @@ elif modulo == "📦 Inventario":
             f1.metric("En stock", s["cant"])
             f2.metric("Costo", f"${format_currency_co(s['compra'])}")
             f3.metric("Precio venta", f"${format_currency_co(s['venta'])}")
-            f4.metric("Margen", f"x{s['margen']:.1f}" if s["margen"] else "—")
+            f4.metric("Margen", f"x{s['margen']:.1f}".replace(".", ",") if s["margen"] else "—")
             f5.metric("En vitrina",
                       f"{s['dias']} días" if s["dias"] is not None else "—")
 
@@ -8911,7 +8953,7 @@ elif modulo == "📦 Inventario":
                     df_inv.style.format({
                         "Costo": lambda x: f"${format_currency_co(x)}",
                         "P. Venta": lambda x: f"${format_currency_co(x)}",
-                        "Margen": lambda x: (f"x{x:.1f}" if x else "—"),
+                        "Margen": lambda x: (f"x{x:.1f}".replace(".", ",") if x else "—"),
                     }).map(color_stock, subset=["Cant."])
                     .map(color_dias, subset=["Días"])
                     .map(color_margen, subset=["Margen"]),
@@ -9048,7 +9090,7 @@ elif modulo == "📦 Inventario":
                         f"Código {i+1} *", key=f"ref_{i}").strip().upper())
                     monturas_data.append((m_ref, m_color))
 
-                if st.button("💾 Guardar Montura(s)", type="primary", use_container_width=True):
+                if st.button("💾 Guardar monturas", type="primary", use_container_width=True):
                     codigos_lote = [r for r, c in monturas_data]
                     codigos_repetidos = {r for r in codigos_lote if codigos_lote.count(r) > 1}
                     if not inv_marca or not inv_modelo or any(not r or not c for r, c in monturas_data):
@@ -10892,11 +10934,10 @@ elif modulo == "🧾 Pagos a Laboratorios":
                 # que se movió, primero.
                 _labs_hist = sorted({str(f.get("laboratorio") or "").upper()
                                      for f in _facturas_lab if f.get("laboratorio")})
-                hc1, hc2 = st.columns([3, 2])
+                hc1, hc2 = st.columns([3, 2], vertical_alignment="bottom")
                 _lab_hist = hc1.selectbox("Laboratorio", ["Todos"] + _labs_hist,
                                           key="hist_lab_filtro")
                 with hc2:
-                    st.write("")
                     _solo_pend = st.toggle("Solo las que tienen saldo", value=False,
                                            key="hist_lab_solo_pend")
 
@@ -12160,8 +12201,11 @@ elif modulo == "📈 Analítica y Estadísticas":
             # Barras horizontales: con los pasos en el eje de abajo, en el
             # teléfono no cabían los nombres y solo quedaban «Facturado» y
             # «Flujo final»; las cinco barras del medio salían sin nombre.
-            chart_c = alt.Chart(df_c).mark_bar(size=26).encode(
-                y=alt.Y("Paso:N", sort=None, title=None, axis=alt.Axis(labelLimit=220)),
+            chart_c = alt.Chart(df_c).mark_bar(size=22).encode(
+                # Cada paso con su nombre: sin labelOverlap=False, Vega
+                # escondía los que no cabían y las restas salían sin rótulo.
+                y=alt.Y("Paso:N", sort=None, title=None,
+                        axis=alt.Axis(labelLimit=220, labelOverlap=False)),
                 x=alt.X("Desde:Q", title="Pesos", axis=alt.Axis(format=",.0f", tickCount=4)),
                 x2=alt.X2("Hasta:Q"),
                 color=alt.Color("Tipo:N", title=None,
@@ -12169,7 +12213,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                                                 range=["#1baf7a", "#d03b3b", "#2a78d6"]),
                                 legend=alt.Legend(orient="top", columns=2)),
                 tooltip=[alt.Tooltip("Paso:N"), alt.Tooltip("Valor:Q", format="+,.0f")],
-            ).properties(height=300)
+            ).properties(height=alt.Step(36))
             grafica(chart_c)
             with st.container(key="cifras_cascada"):
                 c_w1, c_w2, c_w3 = st.columns(3)
@@ -12419,7 +12463,7 @@ elif modulo == "📈 Analítica y Estadísticas":
                     mm1, mm2, mm3 = st.columns(3)
                 mm1.metric("💸 Costo de operar", _money(_oper_m),
                            help="Todo lo que cuesta tener la óptica abierta.")
-                mm2.metric("🏦 Retiros, deuda e impuestos", _money(_noop_m),
+                mm2.metric("🏦 Retiros y deudas", _money(_noop_m),
                            help="Sale del negocio, pero no es costo de operar.")
                 # Con un solo mes el promedio es el mismo número repetido:
                 # ocupa un hueco sin decir nada. Ahí sirve más saber cuántos
@@ -12880,7 +12924,7 @@ elif modulo == "📈 Analítica y Estadísticas":
             t1.metric("👓 Ticket promedio gafas",
                       f"${format_currency_co(df_gafas['total'].mean() if len(df_gafas) else 0)}",
                       help=f"{len(df_gafas)}{pl(len(df_gafas), ' factura(s)')} de gafas en el mes.")
-            t2.metric("🧦 Ticket promedio venta menor",
+            t2.metric("🧦 Ticket venta menor",
                       f"${format_currency_co(df_menor['total'].mean() if len(df_menor) else 0)}",
                       help=f"{len(df_menor)}{pl(len(df_menor), ' venta(s) menor(es)')} en el mes.")
             t3.metric("🧮 N° de facturas", f"{len(df_filtered)}")
@@ -13454,7 +13498,9 @@ elif modulo == "⚙️ Configuración":
                                 st.error(f"No se pudo renombrar: {_e_ren}")
 
                     _etq = "🙈 Ocultar" if _act else "👁️ Mostrar"
-                    if lc3.button(_etq, key=f"ocultar_lab_{_k}",
+                    # Discreto (tertiary): ocultar es la acción delicada y
+                    # no debe llamar más la atención que «Renombrar».
+                    if lc3.button(_etq, key=f"ocultar_lab_{_k}", type="tertiary",
                                   use_container_width=True):
                         try:
                             supabase.table("laboratorios").update(
@@ -13473,12 +13519,12 @@ elif modulo == "⚙️ Configuración":
         st.markdown("### 💬 Mensajes de WhatsApp")
         st.caption("Usa la etiqueta [NOMBRE] para insertar automáticamente el nombre del paciente.")
         st.session_state.tpl_anual = st.text_area(
-            "Plantilla Control Anual", value=st.session_state.tpl_anual, height=100)
+            "Plantilla Control Anual", value=st.session_state.tpl_anual, height=150)
         st.caption("Aquí también puedes usar [TIEMPO]: se cambia por el tiempo real "
                    "que lleva ese paciente sin venir («1 año», «3 años y 2 meses»). "
                    "Sirve para no decirle «ha pasado un año» a quien lleva seis sin "
                    "aparecer. Ejemplo: «Han pasado [TIEMPO] desde tu último examen».")
-        st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=100)
+        st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=150)
         if st.button("💾 Guardar Plantillas", type="primary", use_container_width=True):
             try:
                 supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
