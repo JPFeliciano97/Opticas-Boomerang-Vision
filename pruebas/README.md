@@ -137,6 +137,7 @@ Las unitarias (lógica que no se ve pero decide):
 | `prueba_cedula_compartida.py` | Tres personas bajo una sola cédula por un arrastre del Excel. |
 | `prueba_candidatos.py` | Que cada persona salga una sola vez al buscar, sin juntar a dos. |
 | `prueba_obs_factura.py` | Que la observación escrita en la factura salga impresa en el papel. |
+| `prueba_papel_textos_largos.py` | En la factura y la orden del laboratorio ningún texto (nombre, dirección, descripción, observación) se sale de su casilla. |
 | `prueba_lab_nan.py` | Que las facturas sin laboratorio no se cuenten como un proveedor llamado "NAN". |
 
 Las del navegador (la app de verdad, con clics de verdad):

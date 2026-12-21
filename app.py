@@ -3530,6 +3530,72 @@ def fusionar_pacientes(doc_a_eliminar, doc_a_conservar):
 # =====================================================================
 # 5. FUNCIONES DE DIBUJO DE PDF (se mantienen igual, solo usan logo.png)
 # =====================================================================
+def celda_ajustada(pdf, w, h, texto, border=0, ln=0, align="L", min_tam=6.5, lineas=1):
+    """
+    Como pdf.cell(), pero el texto no se sale de su casilla.
+
+    cell() no corta nada: una descripción de 105 letras (las hay) pasaba
+    por encima de CANT., V.UNIT. y TOTAL y se salía de la hoja, y un
+    nombre largo tapaba la etiqueta de al lado en la orden del
+    laboratorio. Aquí se busca la letra más grande (sin pasar de la
+    puesta ni bajar de `min_tam`) con la que el texto cabe: en un
+    renglón o, si la casilla admite `lineas` > 1 y así se lee más
+    grande, partido en renglones. Solo si ni con la más chica cabe, se
+    recorta con «...».
+    """
+    texto = str(texto or "")
+    familia, estilo, tam = pdf.font_family, pdf.font_style, pdf.font_size_pt
+    util = w - 2 * pdf.c_margin
+    tamanos = []
+    s = tam
+    while s >= min_tam:
+        tamanos.append(s)
+        s -= 0.5
+
+    def renglones_con(s):
+        pdf.set_font(familia, estilo, s)
+        return pdf.multi_cell(w, h / lineas, texto, dry_run=True, output="LINES")
+
+    en_uno = next((s for s in tamanos
+                   if (pdf.set_font(familia, estilo, s) or True)
+                   and pdf.get_string_width(texto) <= util), None)
+    en_varios = None
+    if lineas > 1:
+        en_varios = next((s for s in tamanos if len(renglones_con(s)) <= lineas), None)
+    x, y = pdf.get_x(), pdf.get_y()
+    if en_varios is not None and (en_uno is None or en_varios > en_uno + 0.5):
+        renglones = renglones_con(en_varios)
+    else:
+        pdf.set_font(familia, estilo, en_uno if en_uno is not None else min_tam)
+        if en_uno is None and lineas > 1:
+            renglones = renglones_con(min_tam)
+            ultimo = renglones[lineas - 1]
+            while ultimo and pdf.get_string_width(ultimo.rstrip() + "...") > util:
+                ultimo = ultimo[:-1]
+            renglones = renglones[:lineas - 1] + [ultimo.rstrip() + "..."]
+        else:
+            if en_uno is None:
+                while texto and pdf.get_string_width(texto.rstrip() + "...") > util:
+                    texto = texto[:-1]
+                texto = texto.rstrip() + "..."
+            pdf.cell(w, h, texto, border=border, ln=ln, align=align)
+            pdf.set_font(familia, estilo, tam)
+            return
+    alto = h / lineas
+    y0 = y + (h - alto * len(renglones)) / 2
+    for k, r in enumerate(renglones):
+        pdf.set_xy(x, y0 + k * alto)
+        pdf.cell(w, alto, r, border=0, align=align)
+    if border:
+        pdf.set_xy(x, y)
+        pdf.cell(w, h, "", border=border)
+    if ln:
+        pdf.set_xy(pdf.l_margin, y + h)
+    else:
+        pdf.set_xy(x + w, y)
+    pdf.set_font(familia, estilo, tam)
+
+
 def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_path="logo.png", fecha_impresion=None):
     pdf.set_font("helvetica", "B", 10)
     pdf.text(10, 15, "Boomerang Vision MF")
@@ -3553,11 +3619,11 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     
     pdf.set_font("helvetica", "", 8.5); pdf.set_xy(10, 46)
     pdf.cell(20, 6, "NOMBRE:", border=1); pdf.set_font("helvetica", "B", 8.5)
-    pdf.cell(85, 6, venta['titular_nombre'], border=1); pdf.set_font("helvetica", "", 8.5)
+    celda_ajustada(pdf, 85, 6, venta['titular_nombre'], border=1); pdf.set_font("helvetica", "", 8.5)
     pdf.cell(15, 6, "TEL:", border=1); pdf.cell(75, 6, str(venta['titular_tel']), border=1, ln=1)
     
     pdf.set_xy(10, 52)
-    pdf.cell(20, 6, "DIRECCION:", border=1); pdf.cell(85, 6, str(paciente.get('direccion', '') or ''), border=1)
+    pdf.cell(20, 6, "DIRECCION:", border=1); celda_ajustada(pdf, 85, 6, paciente.get('direccion', ''), border=1)
     pdf.cell(15, 6, "D.I:", border=1); pdf.cell(75, 6, str(venta['titular_doc']), border=1, ln=1)
     
     pdf.set_font("helvetica", "B", 8.5); pdf.set_xy(10, 60)
@@ -3565,7 +3631,7 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     pdf.cell(15, 6, "CANT.", border=1, align="C"); pdf.cell(27, 6, "V.UNIT.", border=1, align="C"); pdf.cell(28, 6, "TOTAL", border=1, ln=1, align="C")
     
     pdf.set_font("helvetica", "", 8.5); pdf.set_xy(10, 66)
-    pdf.cell(15, 8, "1", border=1, align="C"); pdf.cell(110, 8, venta['descripcion'], border=1)
+    pdf.cell(15, 8, "1", border=1, align="C"); celda_ajustada(pdf, 110, 8, venta['descripcion'], border=1, lineas=2)
     pdf.cell(15, 8, "1", border=1, align="C"); pdf.cell(27, 8, f"$ {format_currency_co(venta['subtotal'])}", border=1, align="R")
     pdf.cell(28, 8, f"$ {format_currency_co(venta['subtotal'])}", border=1, ln=1, align="R")
     
@@ -3576,7 +3642,7 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     pdf.cell(110, 5, f"ENTREGA: {formatear_entrega(venta.get('fecha_entrega'))}", border=1, ln=1)
     
     pdf.set_font("helvetica", "", 8); pdf.set_xy(10, 86)
-    pdf.cell(70, 5, f"RX FINAL: {paciente['nombre_completo']}", border="L,T,B")
+    celda_ajustada(pdf, 70, 5, f"RX FINAL: {paciente['nombre_completo']}", border="L,T,B")
     pdf.set_font("helvetica", "B", 8); pdf.cell(40, 5, "AV", border="T,B", ln=1, align="C")
     
     # La AV se imprimía quemada como "20/20" en ambos ojos, ignorando lo
@@ -3610,7 +3676,7 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     # De la venta, no de la historia clinica: son dos cosas distintas y el
     # diagnostico del paciente no tiene por que ir en un documento de cobro.
     obs_texto = f"OBS: {venta.get('observaciones', '') or ''}"
-    pdf.cell(85, 5, (obs_texto[:95] + '...') if len(obs_texto) > 95 else obs_texto, border=1)
+    celda_ajustada(pdf, 85, 5, obs_texto, border=1, min_tam=6)
 
     pdf.set_font("helvetica", "B", 8); pdf.set_xy(10, 112)
     pdf.cell(195, 4.5, "DESPUES DE 30 DIAS NO RESPONDEMOS POR TRABAJOS", border=1, ln=1, align="C")
@@ -3786,7 +3852,7 @@ def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", log
     # mismo nombre no habia forma de distinguirlos. Se reparte el ancho de
     # la fila (195 mm) para que quepan los tres datos.
     pdf.set_xy(10, 38); pdf.set_font("helvetica", "", 8.5); pdf.cell(18, 6, "NOMBRE:", border="B")
-    pdf.set_font("helvetica", "B", 9); pdf.cell(72, 6, venta['titular_nombre'].upper(), border="B")
+    pdf.set_font("helvetica", "B", 9); celda_ajustada(pdf, 72, 6, venta['titular_nombre'].upper(), border="B")
     pdf.set_font("helvetica", "", 8.5); pdf.cell(13, 6, "D.I:", border="B")
     pdf.set_font("helvetica", "", 9); pdf.cell(40, 6, str(venta.get('titular_doc') or ''), border="B")
     pdf.set_font("helvetica", "", 8.5); pdf.cell(12, 6, "TEL:", border="B")
@@ -3795,7 +3861,7 @@ def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", log
     pdf.set_xy(10, 46); pdf.set_font("helvetica", "B", 8); pdf.cell(195, 5, "DETALLE", border="B", ln=1, align="C")
     
     pdf.set_xy(10, 52); pdf.set_font("helvetica", "", 9)
-    pdf.cell(150, 7, venta['descripcion'].upper(), border="B")
+    celda_ajustada(pdf, 150, 7, venta['descripcion'].upper(), border="B", lineas=2)
     pdf.cell(45, 7, f"$  {format_currency_co(venta['total'])}", border="B", ln=1, align="R")
     
     pdf.set_xy(10, 59)
