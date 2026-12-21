@@ -73,10 +73,11 @@ def main():
 
     fallaron = [r for r in informe if r["error"]]
     total = sum(r["filas"] or 0 for r in informe)
+    filas_txt = f"{total:,}".replace(",", ".")
+    mb_txt = f"{len(zip_bytes) / 1024 / 1024:.1f}".replace(".", ",")
     lineas = [f"## Respaldo del {hoy:%d/%m/%Y}", "",
               f"**{len(informe) - len(fallaron)} de {len(informe)} tablas**, "
-              f"{total:,} filas en total".replace(",", ".") + ". "
-              f"Archivo cifrado: {len(zip_bytes) / 1024 / 1024:.1f} MB.".replace(".", ",", 1),
+              f"{filas_txt} filas en total. Archivo cifrado: {mb_txt} MB.",
               "", "| Tabla | Filas |", "|---|---|"]
     for r in informe:
         lineas.append(f"| {r['tabla']} | "
