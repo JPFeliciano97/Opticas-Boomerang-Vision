@@ -41,6 +41,7 @@ for _mod_nucleo in [m for m in sys.modules if m == "nucleo" or m.startswith("nuc
 from nucleo.nombres import (casilla_nombra_a_varios,
                            filtro_nombre_por_palabras,
                            nombres_en_la_casilla,
+                           homonimos,
                            nombres_son_la_misma_persona,
                            normalizar_texto_busqueda,
                            _sanitizar_para_filtro_postgrest)
@@ -2969,6 +2970,43 @@ AV_CERCA_DEFECTO = "0.50M"
 
 
 
+def avisar_homonimos(nombre, documento):
+    """
+    Al registrar un paciente, avisa si ya hay otra ficha con el mismo
+    nombre completo y otro documento. En diciembre de 2026 había 30 así:
+    en 14 la cédula solo cambiaba en 1 o 2 cifras (un error al teclearla)
+    y el historial de la persona quedó partido en dos fichas.
+
+    No frena nada: dos personas pueden llamarse igual. Si el documento
+    ya es de un paciente (se está editando su ficha), no dice nada.
+    """
+    if not str(nombre or "").strip() or not str(documento or "").strip():
+        return
+    try:
+        _pac = consulta("pacientes", columnas="documento,nombre_completo,celular", todas=True)
+    except Exception:
+        return
+    _doc = str(documento).strip().upper()
+    if any(str(p.get("documento") or "").strip().upper() == _doc for p in _pac):
+        return
+    _hom = homonimos(nombre, _doc, _pac)
+    if not _hom:
+        return
+    _h = _hom[0]
+    _cel = f" (cel. {_h['celular']})" if _h["celular"] else ""
+    if _h["parecido"]:
+        st.warning(f"⚠️ Ya hay una ficha de **{str(nombre).strip().upper()}** con el documento "
+                   f"**{_h['documento']}**{_cel}, que se parece mucho a **{_doc}**. ¿No será "
+                   f"un error al teclear la cédula? Si es la misma persona, búscala por ese "
+                   f"documento.")
+    else:
+        _otros = ", ".join(x["documento"] for x in _hom[:3])
+        st.info(f"ℹ️ Ya hay otra ficha con el nombre **{str(nombre).strip().upper()}** "
+                f"(documento {_otros}). Si es la misma persona —por ejemplo, antes tenía "
+                f"tarjeta de identidad—, búscala por ese documento; si es otra, sigue sin "
+                f"problema.")
+
+
 def get_whatsapp_link(celular, mensaje):
     digits = clean_numeric_string(celular)
     if not digits: return "#"
@@ -3987,18 +4025,19 @@ def dibujar_prescripcion_clinica(pdf, paciente, historia, detalles_rx, logo_path
         pdf.set_font("helvetica", "", 9)
 
     y6 = pdf.get_y(); pdf.set_x(10)
-    pdf.cell(35, 6, "CONTROL:", border=1); pdf.cell(60, 6, detalles_rx.get('prox_control', '').upper(), border=1)
+    pdf.cell(35, 6, "CONTROL:", border=1); celda_ajustada(pdf, 60, 6, detalles_rx.get('prox_control', '').upper(), border=1, lineas=2)
     pdf.cell(25, 6, "VIGENCIA:", border=1); pdf.cell(75, 6, "30 DIAS", border=1, ln=1)
     
-    pdf.set_x(10); pdf.cell(35, 6, "TIPO LENTE:", border=1); pdf.cell(60, 6, detalles_rx.get('tipo_lente', '').upper(), border=1)
-    pdf.cell(25, 6, "USO:", border=1); pdf.cell(75, 6, detalles_rx.get('uso', '').upper(), border=1, ln=1)
+    pdf.set_x(10); pdf.cell(35, 6, "TIPO LENTE:", border=1); celda_ajustada(pdf, 60, 6, detalles_rx.get('tipo_lente', '').upper(), border=1)
+    pdf.cell(25, 6, "USO:", border=1); celda_ajustada(pdf, 75, 6, detalles_rx.get('uso', '').upper(), border=1, ln=1)
     
-    pdf.set_x(10); pdf.cell(35, 6, "FILTRO:", border=1); pdf.cell(60, 6, detalles_rx.get('filtro', '').upper(), border=1)
+    pdf.set_x(10); pdf.cell(35, 6, "FILTRO:", border=1); celda_ajustada(pdf, 60, 6, detalles_rx.get('filtro', '').upper(), border=1)
     pdf.cell(50, 6, "TRATAMIENTO:", border=1); pdf.cell(50, 6, "UN AÑO", border=1, ln=1)
     
     pdf.set_x(10); pdf.set_font("helvetica", "B", 9); pdf.cell(195, 6, "OBSERVACIONES:", border="L,T,R", ln=1)
     pdf.set_font("helvetica", "", 9); pdf.set_x(10)
-    pdf.multi_cell(195, 5, historia.get('observaciones', '').upper(), border="L,R")
+    # Con borde abajo: sin él, el recuadro de observaciones quedaba abierto.
+    pdf.multi_cell(195, 5, historia.get('observaciones', '').upper(), border="L,R,B")
     
     y_firma = pdf.get_y(); pdf.set_xy(120, max(y_firma, y6+35))
     pdf.set_font("helvetica", "", 8); pdf.set_text_color(100, 100, 100)
@@ -4932,6 +4971,7 @@ if modulo == "👨‍⚕️ Consultorio":
             documento = col1.text_input("Documento *", key="doc_input")
             nombre = col2.text_input("Nombre Completo *", key="nom_input")
             celular = col3.text_input("Celular *", key="cel_input")
+            avisar_homonimos(nombre, documento)
             col1, col2, col3 = st.columns(3)
             direccion = col1.text_input("Dirección", key="dir_input")
             ocupacion = col2.text_input("Ocupación", key="ocu_input")
@@ -5639,6 +5679,7 @@ elif modulo == "🛍️ Óptica y Facturación":
 
                 with st.expander("➕ Registrar Paciente para Alimentar la Base de Datos", expanded=True):
                     q_nom = st.text_input("Nombre Completo *", value=nombre_sugerido, key="q_nom_nuevo").upper()
+                    avisar_homonimos(q_nom, search_doc)
                     q_cel = st.text_input("Celular *", value=cel_sugerido, key="q_cel_nuevo").upper()
                     q_dir = st.text_input("Dirección (Opcional)", key="q_dir_nuevo").upper()
                     # Sin fecha de nacimiento el paciente no sale en

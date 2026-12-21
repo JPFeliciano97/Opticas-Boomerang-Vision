@@ -8,6 +8,9 @@ diciembre de 2026 así entraron 11 de los 15 pacientes nuevos sin ella.
   · El registro rápido pide la fecha (opcional) y la guarda con la edad.
   · Con la fecha ya puesta, el recuadro «A esta ficha le falta…» no la
     vuelve a pedir.
+  · Si ya hay una ficha con el mismo nombre y una cédula casi igual,
+    avisa (en Nueva Venta y en el Consultorio): suele ser un error al
+    teclear la cédula, y el historial queda partido en dos fichas.
 """
 import asyncio
 import re
@@ -38,8 +41,40 @@ async def main(url):
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await entrar(pg, url)
 
+        print("== la misma persona con otra cédula ==")
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
         await quieta(pg)
+        # MARIA GOMEZ es la 1000000000: esta cambia en una cifra.
+        await escribir(pg, "🔍 Buscar Cédula del Paciente:", "1000000010")
+        await escribir(pg, "Nombre Completo *", "MARIA GOMEZ")
+        cuerpo = await pg.inner_text('[data-testid="stMain"]')
+        ok("Nueva Venta avisa de la ficha con cédula casi igual",
+           "se parece mucho" in cuerpo and "1000000000" in cuerpo)
+        await escribir(pg, "Nombre Completo *", "OTRA PERSONA DISTINTA")
+        ok("con otro nombre no dice nada",
+           "se parece mucho" not in await pg.inner_text('[data-testid="stMain"]'))
+
+        await pg.get_by_role("button", name=re.compile("Consultorio")).first.click()
+        await quieta(pg)
+        salir = pg.get_by_role("button", name=re.compile("Salir sin guardar"))
+        if await salir.count():
+            await salir.click()
+            await quieta(pg)
+        await escribir(pg, "Documento *", "1000000011")
+        await escribir(pg, "Nombre Completo *", "CARLOS RUIZ")
+        ok("el Consultorio también avisa (CARLOS RUIZ es la 1000000001)",
+           "se parece mucho" in await pg.inner_text('[data-testid="stMain"]'))
+        await escribir(pg, "Documento *", "1000000001")
+        ok("y no dice nada si se está editando su propia ficha",
+           "se parece mucho" not in await pg.inner_text('[data-testid="stMain"]'))
+
+        print("\n== registro rápido con fecha de nacimiento ==")
+        await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
+        await quieta(pg)
+        salir = pg.get_by_role("button", name=re.compile("Salir sin guardar"))
+        if await salir.count():
+            await salir.click()
+            await quieta(pg)
         await escribir(pg, "🔍 Buscar Cédula del Paciente:", DOC)
         ok("un documento nuevo abre el registro rápido",
            "Registrar Paciente para Alimentar" in await pg.inner_text("body"))

@@ -7,7 +7,7 @@ V.UNIT. y TOTAL y se salía de la hoja; una dirección larga se montaba
 sobre la cédula, y en la orden del laboratorio un nombre largo tapaba
 la etiqueta «C.C.» y la descripción, el precio.
 
-Se dibujan la factura y la orden con textos así de largos y se revisa
+Se dibujan la factura, la orden y la receta con textos así de largos y se revisa
 CADA casilla que se pinta: el texto tiene que caber en su ancho.
 """
 import ast
@@ -91,6 +91,14 @@ for nombre_doc, dibujar, args in (
     ns[dibujar](pdf, paciente, historia, venta, *args)
     ok(f"en {nombre_doc} ningún texto se sale de su casilla", not pdf.desbordes,
        str(pdf.desbordes[:4]))
+
+detalles = {"tipo_lente": "BIFOCAL INVISIBLE", "filtro": "ANTIRREFLEJO + FOTOSENSIBLE",
+            "uso": "PERMANENTE", "av_od": "20/20", "av_oi": "20/25",
+            "prox_control": "EN UN AÑO O ANTES SI PRESENTA MOLESTIAS O DOLOR DE CABEZA"}
+pdf = PapelQueMide(orientation="P", unit="mm", format="Letter")
+pdf.add_page()
+ns["dibujar_prescripcion_clinica"](pdf, paciente, dict(historia, observaciones="USO PERMANENTE"), detalles)
+ok("en la receta ningún texto se sale de su casilla", not pdf.desbordes, str(pdf.desbordes[:4]))
 
 print("\n== la casilla ajustada ==")
 pdf = PapelQueMide(orientation="P", unit="mm", format="Letter")
