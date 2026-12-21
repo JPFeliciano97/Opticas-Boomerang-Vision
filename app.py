@@ -11,6 +11,7 @@ import difflib
 import zlib
 import calendar
 import html as _html
+import json
 import pandas as pd
 import altair as alt
 from dotenv import load_dotenv
@@ -18,6 +19,7 @@ from fpdf import FPDF
 from datetime import datetime, timezone, timedelta, time
 import bcrypt
 import hmac
+import time as time_mod
 import hashlib
 import logging
 import contextlib
@@ -41,6 +43,7 @@ for _mod_nucleo in [m for m in sys.modules if m == "nucleo" or m.startswith("nuc
 from nucleo.nombres import (casilla_nombra_a_varios,
                            filtro_nombre_por_palabras,
                            nombres_en_la_casilla,
+                           homonimos,
                            nombres_son_la_misma_persona,
                            normalizar_texto_busqueda,
                            _sanitizar_para_filtro_postgrest)
@@ -98,15 +101,18 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            gastos_vigentes, metodo_de_devolucion,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
-from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha, lo_que_falta,
-                            problema_en_ficha)
+from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
+from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
+                            datos_de_la_otra_ficha, grupos_de_fichas_repetidas,
+                            lo_que_falta, problema_en_ficha, proponer_documento)
 from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.frecuentes import pagos_frecuentes
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
-from nucleo.crm import (MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co, resultado_control,
+from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
+                        cumpleanos_del_mes, dia_co, por_cobrar, resultado_control,
                         ultimo_contacto, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
@@ -1239,6 +1245,14 @@ def _verificar_token(token):
     return _usuarios[user_id]
 
 
+@st.cache_resource
+def _intentos_de_ingreso():
+    """Los fallos de contraseña por usuario, compartidos por TODAS las
+    sesiones del servidor (ver nucleo/ingreso.py): abrir otra pestaña no
+    reinicia la cuenta."""
+    return {}
+
+
 if "user_info" not in st.session_state: st.session_state.user_info = None
 
 if st.session_state.user_info is None and "auth_token" in st.query_params:
@@ -1281,7 +1295,15 @@ if not st.session_state.user_info:
             if st.button("🔐 Iniciar Sesión", type="primary", use_container_width=True):
                 user_clean = user_input.strip().lower()
                 _usuarios_login = usuarios_de_la_app()
-                if user_clean in _usuarios_login and bcrypt.checkpw(pass_input.strip().encode(), _usuarios_login[user_clean]["hash"].encode()):
+                _intentos = _intentos_de_ingreso()
+                _ahora_ing = time_mod.time()
+                _espera = segundos_de_bloqueo(_intentos, user_clean, _ahora_ing)
+                if _espera:
+                    # Ni se mira la contraseña: así, probar más no sirve de nada.
+                    st.error(f"⚠️ Demasiados intentos fallidos con este usuario. Espera "
+                             f"{max(1, round(_espera / 60))} minuto(s) y vuelve a intentarlo.")
+                elif user_clean in _usuarios_login and bcrypt.checkpw(pass_input.strip().encode(), _usuarios_login[user_clean]["hash"].encode()):
+                    olvidar_fallos(_intentos, user_clean)
                     st.session_state.user_info = _usuarios_login[user_clean]
                     nuevo_token = _firmar_token(user_clean)
                     if nuevo_token:
@@ -1294,6 +1316,7 @@ if not st.session_state.user_info:
                     st.error("⚠️ No se pudo leer la lista de usuarios (la base no "
                              "responde). Espera un momento y vuelve a intentarlo.")
                 else:
+                    anotar_fallo(_intentos, user_clean, _ahora_ing)
                     st.error("⚠️ Usuario o contraseña incorrectos.")
             if not _clave_firma():
                 st.caption("⚠️ Falta configurar `AUTH_SECRET`. Puedes entrar con "
@@ -2969,6 +2992,43 @@ AV_CERCA_DEFECTO = "0.50M"
 
 
 
+def avisar_homonimos(nombre, documento):
+    """
+    Al registrar un paciente, avisa si ya hay otra ficha con el mismo
+    nombre completo y otro documento. En diciembre de 2026 había 30 así:
+    en 14 la cédula solo cambiaba en 1 o 2 cifras (un error al teclearla)
+    y el historial de la persona quedó partido en dos fichas.
+
+    No frena nada: dos personas pueden llamarse igual. Si el documento
+    ya es de un paciente (se está editando su ficha), no dice nada.
+    """
+    if not str(nombre or "").strip() or not str(documento or "").strip():
+        return
+    try:
+        _pac = consulta("pacientes", columnas="documento,nombre_completo,celular", todas=True)
+    except Exception:
+        return
+    _doc = str(documento).strip().upper()
+    if any(str(p.get("documento") or "").strip().upper() == _doc for p in _pac):
+        return
+    _hom = homonimos(nombre, _doc, _pac)
+    if not _hom:
+        return
+    _h = _hom[0]
+    _cel = f" (cel. {_h['celular']})" if _h["celular"] else ""
+    if _h["parecido"]:
+        st.warning(f"⚠️ Ya hay una ficha de **{str(nombre).strip().upper()}** con el documento "
+                   f"**{_h['documento']}**{_cel}, que se parece mucho a **{_doc}**. ¿No será "
+                   f"un error al teclear la cédula? Si es la misma persona, búscala por ese "
+                   f"documento.")
+    else:
+        _otros = ", ".join(x["documento"] for x in _hom[:3])
+        st.info(f"ℹ️ Ya hay otra ficha con el nombre **{str(nombre).strip().upper()}** "
+                f"(documento {_otros}). Si es la misma persona —por ejemplo, antes tenía "
+                f"tarjeta de identidad—, búscala por ese documento; si es otra, sigue sin "
+                f"problema.")
+
+
 def get_whatsapp_link(celular, mensaje):
     digits = clean_numeric_string(celular)
     if not digits: return "#"
@@ -3499,37 +3559,149 @@ def corregir_documento_paciente(doc_viejo, doc_nuevo):
         sello_aud = sello_auditoria()
         supabase.table("pacientes").update({"documento": doc_nuevo, **sello_aud}).eq("documento", doc_viejo).execute()
         supabase.table("historias_clinicas").update({"paciente_documento": doc_nuevo, **sello_aud}).eq("paciente_documento", doc_viejo).execute()
-        supabase.table("ventas_facturacion").update({"paciente_documento": doc_nuevo, "titular_doc": doc_nuevo, **sello_aud}).eq("paciente_documento", doc_viejo).execute()
+        _mover_documento_en_ventas_y_demas(doc_viejo, doc_nuevo, sello_aud)
         return True, f"Documento corregido de '{doc_viejo}' a '{doc_nuevo}' en todos los registros vinculados.", False
     except Exception as e:
         return False, f"Error al corregir el documento: {e}", False
 
 
+def _mover_documento_en_ventas_y_demas(doc_viejo, doc_nuevo, sello_aud):
+    """
+    Pasa las facturas, los cobros y los contactos del CRM de un documento
+    a otro.
+
+    El titular de la factura solo cambia donde ERA esta persona. Antes se
+    le ponía el documento nuevo a todas sus facturas, y si una la había
+    pagado otra persona (un papá, una empresa), su documento se perdía.
+    Los cobros de saldo y los contactos del CRM no se movían: quedaban
+    apuntando a una cédula que ya no existe.
+    """
+    supabase.table("ventas_facturacion").update({"titular_doc": doc_nuevo, **sello_aud}) \
+        .eq("titular_doc", doc_viejo).execute()
+    supabase.table("ventas_facturacion").update({"paciente_documento": doc_nuevo, **sello_aud}) \
+        .eq("paciente_documento", doc_viejo).execute()
+    for _tabla in ("pagos_saldos", "contactos_crm"):
+        if tabla_existe(_tabla):
+            supabase.table(_tabla).update({"paciente_documento": doc_nuevo}) \
+                .eq("paciente_documento", doc_viejo).execute()
+
+
 def fusionar_pacientes(doc_a_eliminar, doc_a_conservar):
     """
-    Fusiona dos fichas de paciente que resultaron ser la MISMA persona
-    duplicada (ej: una vez registrada correctamente, y otra vez con el
-    bug de nombre-en-el-campo-documento). Traslada todo el historial
-    clínico y todas las ventas del documento que se va a eliminar hacia
-    el documento que se conserva, y borra la ficha duplicada. Esto es
-    una acción explícita del operador (nunca automática) porque fusionar
-    a dos personas DISTINTAS por error sería mucho peor que el problema
-    que resuelve -- por eso solo se ofrece cuando el operador ya
-    confirmó visualmente que el nombre/celular coinciden.
+    Une dos fichas que resultaron ser la MISMA persona (una cédula mal
+    tecleada, una tarjeta de identidad que pasó a cédula, un nombre
+    escrito en la casilla del documento). Pasa al documento que se
+    conserva las historias, las facturas, los cobros y los contactos del
+    CRM; le pasa a su ficha lo que no tenía y la otra sí (celular, fecha
+    de nacimiento...); borra la ficha sobrante y deja en el historial de
+    cambios cómo era.
+
+    Siempre a mano y confirmado por alguien: unir a dos personas
+    DISTINTAS sería mucho peor que tenerlas repetidas. Si falla a mitad,
+    se puede repetir: mover de un documento a otro dos veces no hace
+    daño.
     """
-    doc_a_eliminar, doc_a_conservar = str(doc_a_eliminar).strip(), str(doc_a_conservar).strip()
+    doc_e, doc_c = str(doc_a_eliminar).strip(), str(doc_a_conservar).strip()
+    if doc_e == doc_c:
+        return False, "Es el mismo documento: no hay nada que unir."
     try:
+        _fichas = supabase.table("pacientes").select("*").in_("documento", [doc_e, doc_c]).execute().data or []
+        f_e = next((f for f in _fichas if str(f.get("documento") or "").strip() == doc_e), None)
+        f_c = next((f for f in _fichas if str(f.get("documento") or "").strip() == doc_c), None)
         sello_aud = sello_auditoria()
-        supabase.table("historias_clinicas").update({"paciente_documento": doc_a_conservar, **sello_aud}).eq("paciente_documento", doc_a_eliminar).execute()
-        supabase.table("ventas_facturacion").update({"paciente_documento": doc_a_conservar, "titular_doc": doc_a_conservar, **sello_aud}).eq("paciente_documento", doc_a_eliminar).execute()
-        supabase.table("pacientes").delete().eq("documento", doc_a_eliminar).execute()
-        return True, f"Registros fusionados en el documento '{doc_a_conservar}'. La ficha duplicada se eliminó."
+        supabase.table("historias_clinicas").update({"paciente_documento": doc_c, **sello_aud}) \
+            .eq("paciente_documento", doc_e).execute()
+        _mover_documento_en_ventas_y_demas(doc_e, doc_c, sello_aud)
+        if f_e:
+            if f_c:
+                _pasar = datos_de_la_otra_ficha(f_c, f_e)
+                if _pasar:
+                    supabase.table("pacientes").update({**_pasar, **sello_aud}).eq("documento", doc_c).execute()
+                    anotar_cambios("pacientes", doc_c, f_c, _pasar)
+                supabase.table("pacientes").delete().eq("documento", doc_e).execute()
+            else:
+                # El documento que se conserva no tenía ficha: esta pasa a él.
+                supabase.table("pacientes").update({"documento": doc_c, **sello_aud}) \
+                    .eq("documento", doc_e).execute()
+            # La ficha que desaparece, entera, en «Qué se cambió»: si la
+            # unión fue un error, de ahí se puede rehacer.
+            anotar_cambios("pacientes", doc_e,
+                           {"ficha": json.dumps({k: v for k, v in f_e.items() if v not in (None, "")},
+                                                ensure_ascii=False, default=str)},
+                           {"ficha": f"UNIDA A {doc_c}"})
+        return True, f"Registros unidos en el documento '{doc_c}'. La ficha repetida se eliminó."
     except Exception as e:
-        return False, f"Error al fusionar: {e}"
+        return False, f"Error al unir las fichas (se puede volver a intentar): {e}"
 
 # =====================================================================
 # 5. FUNCIONES DE DIBUJO DE PDF (se mantienen igual, solo usan logo.png)
 # =====================================================================
+def celda_ajustada(pdf, w, h, texto, border=0, ln=0, align="L", min_tam=6.5, lineas=1):
+    """
+    Como pdf.cell(), pero el texto no se sale de su casilla.
+
+    cell() no corta nada: una descripción de 105 letras (las hay) pasaba
+    por encima de CANT., V.UNIT. y TOTAL y se salía de la hoja, y un
+    nombre largo tapaba la etiqueta de al lado en la orden del
+    laboratorio. Aquí se busca la letra más grande (sin pasar de la
+    puesta ni bajar de `min_tam`) con la que el texto cabe: en un
+    renglón o, si la casilla admite `lineas` > 1 y así se lee más
+    grande, partido en renglones. Solo si ni con la más chica cabe, se
+    recorta con «...».
+    """
+    texto = str(texto or "")
+    familia, estilo, tam = pdf.font_family, pdf.font_style, pdf.font_size_pt
+    util = w - 2 * pdf.c_margin
+    tamanos = []
+    s = tam
+    while s >= min_tam:
+        tamanos.append(s)
+        s -= 0.5
+
+    def renglones_con(s):
+        pdf.set_font(familia, estilo, s)
+        return pdf.multi_cell(w, h / lineas, texto, dry_run=True, output="LINES")
+
+    en_uno = next((s for s in tamanos
+                   if (pdf.set_font(familia, estilo, s) or True)
+                   and pdf.get_string_width(texto) <= util), None)
+    en_varios = None
+    if lineas > 1:
+        en_varios = next((s for s in tamanos if len(renglones_con(s)) <= lineas), None)
+    x, y = pdf.get_x(), pdf.get_y()
+    if en_varios is not None and (en_uno is None or en_varios > en_uno + 0.5):
+        renglones = renglones_con(en_varios)
+    else:
+        pdf.set_font(familia, estilo, en_uno if en_uno is not None else min_tam)
+        if en_uno is None and lineas > 1:
+            renglones = renglones_con(min_tam)
+            ultimo = renglones[lineas - 1]
+            while ultimo and pdf.get_string_width(ultimo.rstrip() + "...") > util:
+                ultimo = ultimo[:-1]
+            renglones = renglones[:lineas - 1] + [ultimo.rstrip() + "..."]
+        else:
+            if en_uno is None:
+                while texto and pdf.get_string_width(texto.rstrip() + "...") > util:
+                    texto = texto[:-1]
+                texto = texto.rstrip() + "..."
+            pdf.cell(w, h, texto, border=border, ln=ln, align=align)
+            pdf.set_font(familia, estilo, tam)
+            return
+    alto = h / lineas
+    y0 = y + (h - alto * len(renglones)) / 2
+    for k, r in enumerate(renglones):
+        pdf.set_xy(x, y0 + k * alto)
+        pdf.cell(w, alto, r, border=0, align=align)
+    if border:
+        pdf.set_xy(x, y)
+        pdf.cell(w, h, "", border=border)
+    if ln:
+        pdf.set_xy(pdf.l_margin, y + h)
+    else:
+        pdf.set_xy(x + w, y)
+    pdf.set_font(familia, estilo, tam)
+
+
 def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_path="logo.png", fecha_impresion=None):
     pdf.set_font("helvetica", "B", 10)
     pdf.text(10, 15, "Boomerang Vision MF")
@@ -3553,11 +3725,11 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     
     pdf.set_font("helvetica", "", 8.5); pdf.set_xy(10, 46)
     pdf.cell(20, 6, "NOMBRE:", border=1); pdf.set_font("helvetica", "B", 8.5)
-    pdf.cell(85, 6, venta['titular_nombre'], border=1); pdf.set_font("helvetica", "", 8.5)
+    celda_ajustada(pdf, 85, 6, venta['titular_nombre'], border=1); pdf.set_font("helvetica", "", 8.5)
     pdf.cell(15, 6, "TEL:", border=1); pdf.cell(75, 6, str(venta['titular_tel']), border=1, ln=1)
     
     pdf.set_xy(10, 52)
-    pdf.cell(20, 6, "DIRECCION:", border=1); pdf.cell(85, 6, str(paciente.get('direccion', '') or ''), border=1)
+    pdf.cell(20, 6, "DIRECCION:", border=1); celda_ajustada(pdf, 85, 6, paciente.get('direccion', ''), border=1)
     pdf.cell(15, 6, "D.I:", border=1); pdf.cell(75, 6, str(venta['titular_doc']), border=1, ln=1)
     
     pdf.set_font("helvetica", "B", 8.5); pdf.set_xy(10, 60)
@@ -3565,7 +3737,7 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     pdf.cell(15, 6, "CANT.", border=1, align="C"); pdf.cell(27, 6, "V.UNIT.", border=1, align="C"); pdf.cell(28, 6, "TOTAL", border=1, ln=1, align="C")
     
     pdf.set_font("helvetica", "", 8.5); pdf.set_xy(10, 66)
-    pdf.cell(15, 8, "1", border=1, align="C"); pdf.cell(110, 8, venta['descripcion'], border=1)
+    pdf.cell(15, 8, "1", border=1, align="C"); celda_ajustada(pdf, 110, 8, venta['descripcion'], border=1, lineas=2)
     pdf.cell(15, 8, "1", border=1, align="C"); pdf.cell(27, 8, f"$ {format_currency_co(venta['subtotal'])}", border=1, align="R")
     pdf.cell(28, 8, f"$ {format_currency_co(venta['subtotal'])}", border=1, ln=1, align="R")
     
@@ -3576,7 +3748,7 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     pdf.cell(110, 5, f"ENTREGA: {formatear_entrega(venta.get('fecha_entrega'))}", border=1, ln=1)
     
     pdf.set_font("helvetica", "", 8); pdf.set_xy(10, 86)
-    pdf.cell(70, 5, f"RX FINAL: {paciente['nombre_completo']}", border="L,T,B")
+    celda_ajustada(pdf, 70, 5, f"RX FINAL: {paciente['nombre_completo']}", border="L,T,B")
     pdf.set_font("helvetica", "B", 8); pdf.cell(40, 5, "AV", border="T,B", ln=1, align="C")
     
     # La AV se imprimía quemada como "20/20" en ambos ojos, ignorando lo
@@ -3610,7 +3782,7 @@ def dibujar_media_carta(pdf, paciente, historia, venta, tipo_documento, logo_pat
     # De la venta, no de la historia clinica: son dos cosas distintas y el
     # diagnostico del paciente no tiene por que ir en un documento de cobro.
     obs_texto = f"OBS: {venta.get('observaciones', '') or ''}"
-    pdf.cell(85, 5, (obs_texto[:95] + '...') if len(obs_texto) > 95 else obs_texto, border=1)
+    celda_ajustada(pdf, 85, 5, obs_texto, border=1, min_tam=6)
 
     pdf.set_font("helvetica", "B", 8); pdf.set_xy(10, 112)
     pdf.cell(195, 4.5, "DESPUES DE 30 DIAS NO RESPONDEMOS POR TRABAJOS", border=1, ln=1, align="C")
@@ -3786,7 +3958,7 @@ def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", log
     # mismo nombre no habia forma de distinguirlos. Se reparte el ancho de
     # la fila (195 mm) para que quepan los tres datos.
     pdf.set_xy(10, 38); pdf.set_font("helvetica", "", 8.5); pdf.cell(18, 6, "NOMBRE:", border="B")
-    pdf.set_font("helvetica", "B", 9); pdf.cell(72, 6, venta['titular_nombre'].upper(), border="B")
+    pdf.set_font("helvetica", "B", 9); celda_ajustada(pdf, 72, 6, venta['titular_nombre'].upper(), border="B")
     pdf.set_font("helvetica", "", 8.5); pdf.cell(13, 6, "D.I:", border="B")
     pdf.set_font("helvetica", "", 9); pdf.cell(40, 6, str(venta.get('titular_doc') or ''), border="B")
     pdf.set_font("helvetica", "", 8.5); pdf.cell(12, 6, "TEL:", border="B")
@@ -3795,7 +3967,7 @@ def dibujar_orden_laboratorio(pdf, paciente, historia, venta, tipo_orden="", log
     pdf.set_xy(10, 46); pdf.set_font("helvetica", "B", 8); pdf.cell(195, 5, "DETALLE", border="B", ln=1, align="C")
     
     pdf.set_xy(10, 52); pdf.set_font("helvetica", "", 9)
-    pdf.cell(150, 7, venta['descripcion'].upper(), border="B")
+    celda_ajustada(pdf, 150, 7, venta['descripcion'].upper(), border="B", lineas=2)
     pdf.cell(45, 7, f"$  {format_currency_co(venta['total'])}", border="B", ln=1, align="R")
     
     pdf.set_xy(10, 59)
@@ -3921,18 +4093,19 @@ def dibujar_prescripcion_clinica(pdf, paciente, historia, detalles_rx, logo_path
         pdf.set_font("helvetica", "", 9)
 
     y6 = pdf.get_y(); pdf.set_x(10)
-    pdf.cell(35, 6, "CONTROL:", border=1); pdf.cell(60, 6, detalles_rx.get('prox_control', '').upper(), border=1)
+    pdf.cell(35, 6, "CONTROL:", border=1); celda_ajustada(pdf, 60, 6, detalles_rx.get('prox_control', '').upper(), border=1, lineas=2)
     pdf.cell(25, 6, "VIGENCIA:", border=1); pdf.cell(75, 6, "30 DIAS", border=1, ln=1)
     
-    pdf.set_x(10); pdf.cell(35, 6, "TIPO LENTE:", border=1); pdf.cell(60, 6, detalles_rx.get('tipo_lente', '').upper(), border=1)
-    pdf.cell(25, 6, "USO:", border=1); pdf.cell(75, 6, detalles_rx.get('uso', '').upper(), border=1, ln=1)
+    pdf.set_x(10); pdf.cell(35, 6, "TIPO LENTE:", border=1); celda_ajustada(pdf, 60, 6, detalles_rx.get('tipo_lente', '').upper(), border=1)
+    pdf.cell(25, 6, "USO:", border=1); celda_ajustada(pdf, 75, 6, detalles_rx.get('uso', '').upper(), border=1, ln=1)
     
-    pdf.set_x(10); pdf.cell(35, 6, "FILTRO:", border=1); pdf.cell(60, 6, detalles_rx.get('filtro', '').upper(), border=1)
+    pdf.set_x(10); pdf.cell(35, 6, "FILTRO:", border=1); celda_ajustada(pdf, 60, 6, detalles_rx.get('filtro', '').upper(), border=1)
     pdf.cell(50, 6, "TRATAMIENTO:", border=1); pdf.cell(50, 6, "UN AÑO", border=1, ln=1)
     
     pdf.set_x(10); pdf.set_font("helvetica", "B", 9); pdf.cell(195, 6, "OBSERVACIONES:", border="L,T,R", ln=1)
     pdf.set_font("helvetica", "", 9); pdf.set_x(10)
-    pdf.multi_cell(195, 5, historia.get('observaciones', '').upper(), border="L,R")
+    # Con borde abajo: sin él, el recuadro de observaciones quedaba abierto.
+    pdf.multi_cell(195, 5, historia.get('observaciones', '').upper(), border="L,R,B")
     
     y_firma = pdf.get_y(); pdf.set_xy(120, max(y_firma, y6+35))
     pdf.set_font("helvetica", "", 8); pdf.set_text_color(100, 100, 100)
@@ -4141,6 +4314,7 @@ if "trigger_clear_producto" in st.session_state and st.session_state.trigger_cle
 if "trigger_clear_paciente_rapido" in st.session_state and st.session_state.trigger_clear_paciente_rapido:
     for k in ["q_nom_nuevo", "q_cel_nuevo", "q_dir_nuevo"]:
         if k in st.session_state: st.session_state[k] = ""
+    st.session_state.q_nac_nuevo = None
     st.session_state.trigger_clear_paciente_rapido = False
 
 if "trigger_clear_editar" in st.session_state and st.session_state.trigger_clear_editar:
@@ -4865,6 +5039,7 @@ if modulo == "👨‍⚕️ Consultorio":
             documento = col1.text_input("Documento *", key="doc_input")
             nombre = col2.text_input("Nombre Completo *", key="nom_input")
             celular = col3.text_input("Celular *", key="cel_input")
+            avisar_homonimos(nombre, documento)
             col1, col2, col3 = st.columns(3)
             direccion = col1.text_input("Dirección", key="dir_input")
             ocupacion = col2.text_input("Ocupación", key="ocu_input")
@@ -5572,17 +5747,34 @@ elif modulo == "🛍️ Óptica y Facturación":
 
                 with st.expander("➕ Registrar Paciente para Alimentar la Base de Datos", expanded=True):
                     q_nom = st.text_input("Nombre Completo *", value=nombre_sugerido, key="q_nom_nuevo").upper()
+                    avisar_homonimos(q_nom, search_doc)
                     q_cel = st.text_input("Celular *", value=cel_sugerido, key="q_cel_nuevo").upper()
                     q_dir = st.text_input("Dirección (Opcional)", key="q_dir_nuevo").upper()
+                    # Sin fecha de nacimiento el paciente no sale en
+                    # Cumpleaños. En diciembre de 2026, 11 de los 15
+                    # pacientes nuevos sin ella entraron por aquí (con
+                    # fórmula externa, sin pasar por el Consultorio): se
+                    # pedía después, en un recuadro aparte que se saltaba.
+                    q_nac = st.date_input("Fecha de nacimiento (Opcional)", value=None,
+                                          key="q_nac_nuevo",
+                                          min_value=datetime(1900, 1, 1).date(),
+                                          max_value=now_co().date(), format="DD/MM/YYYY")
                     if st.button("Guardar y Alimentar Base de Datos") and q_nom and q_cel:
                         if not documento_parece_valido(search_doc):
                             st.error(f"⚠️ '{search_doc}' no parece un documento válido -- revisa lo que "
                                      f"buscaste arriba antes de continuar.")
                         else:
-                            supabase.table("pacientes").insert({
+                            _nuevo_pac = {
                                 "documento": search_doc, "nombre_completo": q_nom, "celular": q_cel, 
                                 "direccion": q_dir, "habeas_data": True, "habeas_data_fecha": now_co().isoformat()
-                            }).execute()
+                            }
+                            if q_nac:
+                                _hoy_q = now_co().replace(tzinfo=None).date()
+                                _nuevo_pac["fecha_nacimiento"] = str(q_nac)
+                                _nuevo_pac["edad"] = str(_hoy_q.year - q_nac.year
+                                                         - ((_hoy_q.month, _hoy_q.day)
+                                                            < (q_nac.month, q_nac.day)))
+                            supabase.table("pacientes").insert(_nuevo_pac).execute()
                             # st.success aquí no se llegaba a ver: el rerun de
                             # abajo se lo llevaba. El aviso flotante sí sobrevive.
                             st.session_state.global_toast = f"Paciente {q_nom} guardado."
@@ -11279,10 +11471,38 @@ elif modulo == "📅 CRM y Fidelización":
     if _hay_nombres_rev:
         st.session_state.crm_nombres_visto = True
     _hay_nombres_rev = _hay_nombres_rev or st.session_state.get("crm_nombres_visto", False)
-    _tabs_crm = st.tabs(["🔄 Control Anual", "🎂 Cumpleaños", "📞 Directorio"]
-                        + (["🔍 Nombres por revisar"] if _hay_nombres_rev else []))
-    tab_anual, tab_cumple, tab_directorio = _tabs_crm[:3]
-    tab_nombres = _tabs_crm[3] if _hay_nombres_rev else None
+
+    # La misma persona con dos documentos (ver «👥 Fichas repetidas»). Los
+    # grupos que alguien ya marcó como personas distintas no vuelven.
+    try:
+        _cfg_fd = consulta("configuracion", (("eq", "clave", "fichas_distintas"),),
+                           columnas="clave,valor")
+        _fichas_distintas = (set(json.loads(_cfg_fd[0]["valor"]))
+                             if _cfg_fd and _cfg_fd[0].get("valor") else set())
+    except Exception:
+        _fichas_distintas = set()
+    try:
+        _grupos_rep = grupos_de_fichas_repetidas(
+            consulta("pacientes", columnas="documento,nombre_completo,celular,fecha_nacimiento",
+                     todas=True), _fichas_distintas)
+    except Exception as _e_gr:
+        _grupos_rep = []
+        reportar_fallo("buscar fichas repetidas", _e_gr, aviso=False)
+    if _grupos_rep:
+        st.session_state.crm_fichas_visto = True
+    _hay_fichas_rep = bool(_grupos_rep) or st.session_state.get("crm_fichas_visto", False)
+
+    _nombres_tabs_crm = ["🔄 Control Anual", "🎂 Cumpleaños", "💰 Por cobrar", "📞 Directorio"]
+    if _hay_nombres_rev:
+        _nombres_tabs_crm.append("🔍 Nombres por revisar")
+    if _hay_fichas_rep:
+        _nombres_tabs_crm.append("👥 Fichas repetidas")
+    _tabs_crm = st.tabs(_nombres_tabs_crm)
+    tab_anual, tab_cumple, tab_cobrar, tab_directorio = _tabs_crm[:4]
+    tab_nombres = (_tabs_crm[_nombres_tabs_crm.index("🔍 Nombres por revisar")]
+                   if _hay_nombres_rev else None)
+    tab_fichas_rep = (_tabs_crm[_nombres_tabs_crm.index("👥 Fichas repetidas")]
+                      if _hay_fichas_rep else None)
 
     # «Ya le escribí». El botón de WhatsApp abre WhatsApp y la app no se
     # entera de nada: dos personas podían escribirle al mismo paciente, y
@@ -11323,14 +11543,15 @@ elif modulo == "📅 CRM y Fidelización":
         return (f"✅ Le escribió {str(fila.get('quien') or 'alguien').split()[0]} "
                 f"el {dia_co(fila.get('cuando')):%d/%m}")
     
-    if "tpl_anual" not in st.session_state:
+    if "tpl_anual" not in st.session_state or "tpl_cobro" not in st.session_state:
         try:
-            tpl_db = supabase.table("configuracion").select("clave,valor").in_("clave", ["tpl_anual","tpl_cumple"]).execute().data or []
+            tpl_db = supabase.table("configuracion").select("clave,valor").in_("clave", ["tpl_anual","tpl_cumple","tpl_cobro"]).execute().data or []
             tpl_map = {r["clave"]: r["valor"] for r in tpl_db}
         except Exception:
             tpl_map = {}
         st.session_state.tpl_anual = tpl_map.get("tpl_anual", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Ha pasado un año desde tu último examen visual y queremos invitarte a tu control anual para cuidar de tu salud visual. ¿Te gustaría agendar una cita?")
         st.session_state.tpl_cumple = tpl_map.get("tpl_cumple", "¡Feliz cumpleaños, [NOMBRE]! 🥳 Te deseamos un día maravilloso de parte de todo el equipo de Boomerang Visión. Queremos regalarte un descuento especial del 20% en tu próximo par de lentes o montura en este mes. ¡Te esperamos!")
+        st.session_state.tpl_cobro = tpl_map.get("tpl_cobro", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Te recordamos que tu factura N° [FACTURA] tiene un saldo pendiente de [SALDO]. Puedes pasar por la óptica cuando quieras. ¡Muchas gracias!")
 
     with tab_anual:
         with st.spinner("Cargando historial de pacientes..."):
@@ -11517,38 +11738,134 @@ elif modulo == "📅 CRM y Fidelización":
             st.info("No hay pacientes cumpliendo un año de su última consulta.")
 
     with tab_cumple:
-        with st.spinner("Cargando directorio..."):
-            todos_pacientes = consulta("pacientes", todas=True)
-        cumpleañeros = []
-        for p in todos_pacientes:
-            fnac = p.get("fecha_nacimiento")
-            if fnac:
-                try:
-                    fnac_dt = datetime.fromisoformat(fnac.replace("Z", "+00:00")).date() if isinstance(fnac, str) else fnac
-                    if fnac_dt.month == hoy.month:
-                        edad = hoy.year - fnac_dt.year - ((hoy.month, hoy.day) < (fnac_dt.month, fnac_dt.day))
-                        cumpleañeros.append({"Documento": p.get("documento"), "Nombre": str(p.get("nombre_completo", "")).upper(), "Celular": p.get("celular", "N/A"), "Nacimiento": fnac_dt.strftime("%d/%m/%Y"), "Edad": edad})
-                except: pass
-        if cumpleañeros:
-            st.info(f"¡Hay **{len(cumpleañeros)}** pacientes de cumpleaños este mes!")
-            for c in cumpleañeros:
-                nombre_corto = c['Nombre'].split()[0]
+        # Las mismas cuatro columnas que «Fichas repetidas»: una sola
+        # entrada en la caché para las dos.
+        todos_pacientes = consulta(
+            "pacientes", columnas="documento,nombre_completo,celular,fecha_nacimiento", todas=True)
+        _cumples = cumpleanos_del_mes(todos_pacientes, hoy.date())
+        if not _cumples:
+            st.info("No hay pacientes registrados con fecha de nacimiento en el mes actual.")
+        else:
+            _de_hoy = sum(1 for c in _cumples if c["dias"] == 0)
+            st.info(f"Este mes cumplen años **{len(_cumples)}** {pl(len(_cumples), 'paciente(s)')}"
+                    + (f", **{_de_hoy}** hoy 🎉" if _de_hoy else "")
+                    + ". Primero el de hoy, luego los que vienen y al final los que ya pasaron.")
+            # Antes se dibujaban todos a la vez, en cada clic de cualquier
+            # pestaña del CRM. Con la fecha de nacimiento en cada ficha
+            # serían unos 240 al mes.
+            POR_PAGINA_CUMPLE = 10
+            _pags_c = max(1, (len(_cumples) + POR_PAGINA_CUMPLE - 1) // POR_PAGINA_CUMPLE)
+            _pag_c = min(max(1, st.session_state.get("cumple_pagina", 1)), _pags_c)
+            for c in _cumples[(_pag_c - 1) * POR_PAGINA_CUMPLE:_pag_c * POR_PAGINA_CUMPLE]:
+                nombre_corto = (c["nombre"].split() or ["cliente"])[0]
                 msg_cumple = st.session_state.tpl_cumple.replace("[NOMBRE]", nombre_corto)
                 with st.container(border=True):
                     c1, c2, c3 = st.columns([3, 2, 2])
-                    c1.markdown(f"🎂 **{c['Nombre']}** (Cumple {c['Edad']} años)\n\nCédula: {c['Documento']}")
-                    c2.markdown(f"📱 Cel: `{c['Celular']}`")
-                    c3.link_button("🎁 Enviar Felicitación", get_whatsapp_link(c['Celular'], msg_cumple), use_container_width=True)
-                    if _hay_contactos:
-                        _fila_cu = _ult_cumple.get(str(c["Documento"]))
+                    c1.markdown(f"🎂 **{c['nombre']}** · cumple {c['cumple']} años")
+                    c1.caption(f"{cuando_cumple(c['dias'])} ({c['nacimiento']:%d/%m}) · "
+                               f"Cédula: {c['documento']}")
+                    c2.markdown(f"📱 Cel: `{c['celular'] or '—'}`")
+                    if c["celular"]:
+                        c3.link_button("🎁 Enviar Felicitación",
+                                       get_whatsapp_link(c["celular"], msg_cumple),
+                                       use_container_width=True)
+                    else:
+                        c3.button("🎁 Enviar Felicitación", disabled=True, use_container_width=True,
+                                  key=f"wa_off_cumple_{c['documento']}", help="Sin celular registrado")
+                    if _hay_contactos and c["celular"]:
+                        _fila_cu = _ult_cumple.get(str(c["documento"]))
                         if ya_escrito(_fila_cu, MOTIVO_CUMPLE, hoy.date()):
                             c3.caption(_quien_escribio(_fila_cu))
                         else:
                             c3.button("✅ Ya le escribí", use_container_width=True,
-                                      key=f"escrito_cumple_{c['Documento']}",
+                                      key=f"escrito_cumple_{c['documento']}",
                                       on_click=_marcar_escrito,
-                                      args=(c["Documento"], MOTIVO_CUMPLE, nombre_corto))
-        else: st.info("No hay pacientes registrados con fecha de nacimiento en el mes actual.")
+                                      args=(c["documento"], MOTIVO_CUMPLE, nombre_corto))
+            if _pags_c > 1:
+                pcu1, pcu2, pcu3 = st.columns([1, 2, 1])
+                if pcu1.button("← Anteriores", key="cumple_ant", disabled=_pag_c == 1,
+                               use_container_width=True):
+                    st.session_state.cumple_pagina = _pag_c - 1
+                    st.rerun()
+                pcu2.caption(f"Página **{_pag_c}** de **{_pags_c}**")
+                if pcu3.button("Siguientes →", key="cumple_sig", disabled=_pag_c == _pags_c,
+                               use_container_width=True):
+                    st.session_state.cumple_pagina = _pag_c + 1
+                    st.rerun()
+
+    # ---------------------------------------------------------------
+    # 💰 Por cobrar
+    # ---------------------------------------------------------------
+    # La cartera solo se veía en Analítica, como una cifra. En diciembre
+    # de 2026 había 3 gafas YA ENTREGADAS debiendo $1.520.000 (de 32 a 106
+    # días) y 5 trabajos sin enviar esperando abono, y desde el mostrador
+    # no había una lista de a quién escribirle.
+    with tab_cobrar:
+        try:
+            _con_saldo = consulta(
+                "ventas_facturacion", (("gte", "saldo", 1), ("neq", "estado", "ANULADA")),
+                columnas=("numero_factura,paciente_documento,titular_nombre,titular_tel,"
+                          "saldo,total,fecha_venta,estado_lab,estado,origen"),
+                todas=True)
+        except Exception as _e_pc:
+            _con_saldo = []
+            reportar_fallo("leer las facturas con saldo pendiente", _e_pc)
+        _cobros = por_cobrar(_con_saldo, hoy.date())
+        if not _cobros:
+            st.success("✅ No hay facturas con saldo pendiente.")
+        else:
+            _ult_cobro = ultimo_contacto(_contactos, MOTIVO_COBRO)
+            _entregadas_c = [c for c in _cobros if c["paso"] == "Entregado"]
+            with st.container(key="cifras_cobro"):
+                kc1, kc2, kc3 = st.columns(3)
+            kc1.metric("💰 Por cobrar", f"${format_currency_co(sum(c['saldo'] for c in _cobros))}")
+            kc2.metric("🧾 Facturas con saldo", len(_cobros))
+            kc3.metric("👓 De gafas ya entregadas",
+                       f"${format_currency_co(sum(c['saldo'] for c in _entregadas_c))}",
+                       help="Lo que deben quienes ya se llevaron sus gafas: es lo que "
+                            "más cuesta recuperar.")
+            st.caption("Primero lo que más urge: gafas ya entregadas, luego las que "
+                       "esperan en la óptica, y dentro de cada grupo la deuda más vieja. "
+                       "El pago se registra en 🛍️ Óptica y Facturación › 🔍 Buscar "
+                       "Factura › 💵 Recaudar Saldo. Solo facturas hechas en la app: las "
+                       "del cuaderno viejo no traen sus pagos.")
+            for c in _cobros:
+                _num_c = formatear_numero_factura_display(c["numero_factura"])
+                _cel_c = c["celular"] or (pacientes_idx.get(c["documento"]) or {}).get("celular") or ""
+                _nom_c = c["nombre"] or (pacientes_idx.get(c["documento"]) or {}).get("nombre_completo") or ""
+                _corto_c = (_nom_c.split() or ["cliente"])[0]
+                _msg_c = (st.session_state.tpl_cobro
+                          .replace("[NOMBRE]", _corto_c)
+                          .replace("[FACTURA]", _num_c)
+                          .replace("[SALDO]", f"${format_currency_co(c['saldo'])}"))
+                with st.container(border=True):
+                    pc1, pc2, pc3 = st.columns([3, 2, 2])
+                    pc1.markdown(f"**🧾 Fac N° {_num_c} · {_nom_c.upper() or '—'}**")
+                    _hace_c = ("" if c["dias"] is None else
+                               f" · facturada hace {c['dias']} {'día' if c['dias'] == 1 else 'días'}")
+                    pc1.caption(f"{c['paso_texto']}{_hace_c}")
+                    pc2.markdown(f"Debe **${format_currency_co(c['saldo'])}**")
+                    pc2.caption(f"de ${format_currency_co(c['total'])} · 📱 {_cel_c or '—'}")
+                    if _cel_c:
+                        pc3.link_button("💬 Recordarle por WhatsApp",
+                                        get_whatsapp_link(_cel_c, _msg_c),
+                                        use_container_width=True)
+                        if _hay_contactos and c["documento"]:
+                            _fila_c = _ult_cobro.get(c["documento"])
+                            if ya_escrito(_fila_c, MOTIVO_COBRO, hoy.date()):
+                                pc3.caption(_quien_escribio(_fila_c))
+                            else:
+                                if _fila_c:
+                                    pc3.caption(f"Se le escribió el {dia_co(_fila_c.get('cuando')):%d/%m/%Y}")
+                                pc3.button("✅ Ya le escribí", use_container_width=True,
+                                           key=f"escrito_cobro_{c['numero_factura']}",
+                                           on_click=_marcar_escrito,
+                                           args=(c["documento"], MOTIVO_COBRO, _corto_c))
+                    else:
+                        pc3.button("💬 Recordarle por WhatsApp", disabled=True,
+                                   use_container_width=True,
+                                   key=f"wa_off_cobro_{c['numero_factura']}",
+                                   help="Sin celular registrado")
 
     with tab_directorio:
         # Se detectan pacientes con documento inválido (el mismo tipo de
@@ -11794,6 +12111,107 @@ elif modulo == "📅 CRM y Fidelización":
     # Se esconde cuando no queda nada por decidir (hoy 0 de 76): una
     # pestaña que solo dice «no hay nada» es un clic que no sirve. Si
     # mañana aparece algún caso, vuelve a salir sola.
+    # ---------------------------------------------------------------
+    # 👥 Fichas repetidas
+    # ---------------------------------------------------------------
+    # El mismo nombre completo con dos documentos: en diciembre de 2026
+    # había 30, 14 con la cédula cambiada en 1 o 2 cifras. El historial de
+    # esas personas quedó partido. Aquí alguien decide, caso por caso, si
+    # es la misma persona (y con qué documento se queda) o si son dos.
+    if tab_fichas_rep is not None:
+        with tab_fichas_rep:
+            st.caption("Fichas con el mismo nombre completo y distinto documento. Si es la "
+                       "misma persona, «Unir» pasa sus historias, facturas, cobros y contactos "
+                       "al documento que elijas, completa esa ficha con lo que solo tenía la "
+                       "otra y borra la repetida (queda anotada en ⚙️ Configuración › Qué se "
+                       "cambió). Si son dos personas que se llaman igual, «Son distintas» y no "
+                       "vuelven a salir.")
+            if not _grupos_rep:
+                st.success("✅ No queda ninguna ficha repetida por revisar.")
+            else:
+                st.info(f"Quedan **{len(_grupos_rep)}** por revisar. Primero las más claras: "
+                        f"cédulas casi iguales y mismo celular.")
+                _docs_rep = tuple(d for g in _grupos_rep[:10] for d in g["documentos"])
+                _act_rep = {d: {"historias": 0, "facturas": 0, "ultima": ""} for d in _docs_rep}
+                for h in _indice_historias_cacheado():
+                    _d = str(h.get("paciente_documento") or "").strip().upper()
+                    if _d in _act_rep:
+                        _act_rep[_d]["historias"] += 1
+                        _act_rep[_d]["ultima"] = max(_act_rep[_d]["ultima"], str(h.get("fecha") or "")[:10])
+                try:
+                    _v_rep = consulta("ventas_facturacion",
+                                      (("in", "paciente_documento", _docs_rep),
+                                       ("neq", "estado", "ANULADA")),
+                                      columnas="paciente_documento,fecha_venta", todas=True)
+                except Exception:
+                    _v_rep = []
+                for v in _v_rep:
+                    _d = str(v.get("paciente_documento") or "").strip().upper()
+                    if _d in _act_rep:
+                        _act_rep[_d]["facturas"] += 1
+                        _act_rep[_d]["ultima"] = max(_act_rep[_d]["ultima"], str(v.get("fecha_venta") or "")[:10])
+
+                for g in _grupos_rep[:10]:
+                    _k = g["clave"]
+                    with st.container(border=True):
+                        _marcas = ((["🔢 cédulas casi iguales"] if g["parecido"] else [])
+                                   + (["📱 mismo celular"] if g["mismo_celular"] else []))
+                        st.markdown(f"**{g['nombre']}**" + (f"  ·  {' · '.join(_marcas)}" if _marcas else ""))
+                        for f in g["fichas"]:
+                            _d = str(f.get("documento") or "").strip().upper()
+                            _a = _act_rep.get(_d, {"historias": 0, "facturas": 0, "ultima": ""})
+                            _nac = fecha_corta(f.get("fecha_nacimiento")) if f.get("fecha_nacimiento") else ""
+                            st.markdown(
+                                f"- `{_d}` · 📱 {f.get('celular') or 'sin celular'}"
+                                + (f" · 🎂 {_nac}" if _nac else "")
+                                + f" · {_a['historias']}{pl(_a['historias'], ' historia(s)')}, "
+                                  f"{_a['facturas']}{pl(_a['facturas'], ' factura(s)')}"
+                                + (f" · última visita {fecha_corta(_a['ultima'])}" if _a["ultima"] else ""))
+                        _prop = proponer_documento(
+                            g["documentos"],
+                            {d: (_act_rep.get(d, {}).get("historias", 0) + _act_rep.get(d, {}).get("facturas", 0),
+                                 _act_rep.get(d, {}).get("ultima", "")) for d in g["documentos"]})
+                        fr1, fr2 = st.columns([3, 2])
+                        _conservar = fr1.selectbox(
+                            "Si es la misma persona, ¿con qué documento se queda?",
+                            g["documentos"], index=g["documentos"].index(_prop),
+                            key=f"fr_doc_{_k}",
+                            help="Se propone el que tiene más historias y facturas.")
+                        _seguro = fr1.checkbox("Confirmo que es la misma persona",
+                                               key=f"fr_ok_{_k}")
+                        fb1, fb2 = fr2.columns(2)
+                        if fb1.button("🔗 Unir", key=f"fr_unir_{_k}", disabled=not _seguro,
+                                      use_container_width=True,
+                                      help="Primero marca «Confirmo que es la misma persona»."):
+                            _fallos = []
+                            for _d in g["documentos"]:
+                                if _d != _conservar:
+                                    _ok_u, _msg_u = fusionar_pacientes(_d, _conservar)
+                                    if not _ok_u:
+                                        _fallos.append(_msg_u)
+                            limpiar_cache_datos()
+                            if _fallos:
+                                st.error("⚠️ " + " ".join(_fallos))
+                            else:
+                                st.session_state.global_toast = f"Fichas unidas en el documento {_conservar}."
+                                st.rerun()
+                        if fb2.button("👥 Son distintas", key=f"fr_dist_{_k}",
+                                      use_container_width=True,
+                                      help="No se toca nada y este grupo no vuelve a salir."):
+                            try:
+                                supabase.table("configuracion").upsert({
+                                    "clave": "fichas_distintas",
+                                    "valor": json.dumps(sorted(_fichas_distintas | {_k})),
+                                }).execute()
+                            except Exception as _e_fd:
+                                reportar_fallo("guardar que son personas distintas", _e_fd)
+                            else:
+                                st.session_state.global_toast = "Anotado: son personas distintas."
+                                st.rerun()
+                if len(_grupos_rep) > 10:
+                    st.caption(f"Se muestran los 10 primeros de {len(_grupos_rep)}: al "
+                               f"decidir uno, sale el siguiente.")
+
     if tab_nombres is not None:
         with tab_nombres:
             # Hay cédulas bajo las que las historias traen DOS O MÁS nombres
@@ -13634,14 +14052,15 @@ elif modulo == "⚙️ Configuración":
                                 f"«{_u_n}» y su contraseña.")
                             st.rerun()
 
-    if "tpl_anual" not in st.session_state:
+    if "tpl_anual" not in st.session_state or "tpl_cobro" not in st.session_state:
         try:
-            tpl_db = supabase.table("configuracion").select("clave,valor").in_("clave", ["tpl_anual","tpl_cumple"]).execute().data or []
+            tpl_db = supabase.table("configuracion").select("clave,valor").in_("clave", ["tpl_anual","tpl_cumple","tpl_cobro"]).execute().data or []
             tpl_map = {r["clave"]: r["valor"] for r in tpl_db}
         except Exception:
             tpl_map = {}
         st.session_state.tpl_anual = tpl_map.get("tpl_anual", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Ha pasado un año desde tu último examen visual y queremos invitarte a tu control anual para cuidar de tu salud visual. ¿Te gustaría agendar una cita?")
         st.session_state.tpl_cumple = tpl_map.get("tpl_cumple", "¡Feliz cumpleaños, [NOMBRE]! 🥳 Te deseamos un día maravilloso de parte de todo el equipo de Boomerang Visión. Queremos regalarte un descuento especial del 20% en tu próximo par de lentes o montura en este mes. ¡Te esperamos!")
+        st.session_state.tpl_cobro = tpl_map.get("tpl_cobro", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Te recordamos que tu factura N° [FACTURA] tiene un saldo pendiente de [SALDO]. Puedes pasar por la óptica cuando quieras. ¡Muchas gracias!")
 
     with tab_labs:
         st.markdown("### 🧪 Laboratorios externos")
@@ -13763,10 +14182,15 @@ elif modulo == "⚙️ Configuración":
                    "Sirve para no decirle «ha pasado un año» a quien lleva seis sin "
                    "aparecer. Ejemplo: «Han pasado [TIEMPO] desde tu último examen».")
         st.session_state.tpl_cumple = st.text_area("Plantilla Cumpleaños", value=st.session_state.tpl_cumple, height=150)
+        st.session_state.tpl_cobro = st.text_area(
+            "Plantilla Cobro de saldo", value=st.session_state.tpl_cobro, height=150)
+        st.caption("Para CRM › 💰 Por cobrar. Además de [NOMBRE] puedes usar [FACTURA] "
+                   "(el número) y [SALDO] (lo que debe, con su signo de pesos).")
         if st.button("💾 Guardar Plantillas", type="primary", use_container_width=True):
             try:
                 supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
+                supabase.table("configuracion").upsert({"clave": "tpl_cobro", "valor": st.session_state.tpl_cobro}).execute()
                 st.toast("Plantillas guardadas.", icon="✅", duration=3)
             except Exception as e:
                 # Antes esto mostraba st.success: un mensaje verde para un

@@ -112,3 +112,97 @@ def lo_que_falta(paciente):
         if vacio:
             falta.append(campo)
     return falta
+
+
+# ---------------------------------------------------------------------
+# Unir fichas repetidas
+# ---------------------------------------------------------------------
+# La misma persona registrada con dos documentos: en diciembre de 2026
+# había 30 nombres completos así, 14 con la cédula cambiada en 1 o 2
+# cifras. Su historial quedó partido en dos fichas. Aquí, la parte que no
+# es pantalla: qué grupos mostrar, cuál proponer conservar y qué datos de
+# la ficha que se borra hay que pasar a la que queda.
+
+from itertools import combinations  # noqa: E402
+
+from nucleo.nombres import cifras_distintas, normalizar_texto_busqueda  # noqa: E402
+
+CAMPOS_QUE_SE_PASAN = ("celular", "direccion", "ocupacion", "edad", "fecha_nacimiento")
+
+
+def _vacio(campo, valor):
+    if campo == "celular":
+        return not solo_digitos(valor)
+    if campo == "fecha_nacimiento":
+        return _fecha(valor) is None
+    return not _texto(valor)
+
+
+def grupos_de_fichas_repetidas(pacientes, distintas=()):
+    """
+    Grupos de fichas con el mismo nombre completo y distinto documento.
+
+    `distintas` son las claves («doc1|doc2», ordenadas) de los grupos que
+    alguien ya marcó como personas distintas: no vuelven a salir, salvo
+    que aparezca una ficha nueva con ese nombre (la clave cambia).
+    Primero los más claros: cédula casi igual y mismo celular.
+    """
+    por_nombre = {}
+    for p in pacientes or []:
+        nombre = normalizar_texto_busqueda(p.get("nombre_completo"))
+        doc = str(p.get("documento") or "").strip().upper()
+        if len(nombre.split()) < 2 or not doc:
+            continue
+        por_nombre.setdefault(nombre, {})[doc] = p
+    distintas = set(distintas or ())
+    grupos = []
+    for nombre, fichas in por_nombre.items():
+        if len(fichas) < 2:
+            continue
+        docs = sorted(fichas)
+        clave = "|".join(docs)
+        if clave in distintas:
+            continue
+        parecido = False
+        for a, b in combinations(docs, 2):
+            dif = cifras_distintas(a, b)
+            if dif is not None and dif <= 2:
+                parecido = True
+        celulares = [solo_digitos(fichas[d].get("celular")) for d in docs]
+        celulares = [c for c in celulares if c]
+        grupos.append({
+            "nombre": nombre, "clave": clave, "documentos": docs,
+            "fichas": [fichas[d] for d in docs],
+            "parecido": parecido,
+            "mismo_celular": len(celulares) != len(set(celulares)),
+        })
+    grupos.sort(key=lambda g: (not (g["parecido"] and g["mismo_celular"]),
+                               not g["parecido"], not g["mismo_celular"], g["nombre"]))
+    return grupos
+
+
+def proponer_documento(documentos, actividad):
+    """
+    El documento que se propone conservar: el que tiene más historias y
+    facturas; a igualdad, el de actividad más reciente. `actividad` es
+    {documento: (cuántas, fecha_iso_más_reciente)}.
+    """
+    return max(documentos, key=lambda d: (actividad.get(d, (0, ""))[0],
+                                          actividad.get(d, (0, ""))[1] or ""))
+
+
+def datos_de_la_otra_ficha(conservar, eliminar):
+    """
+    Lo que la ficha que se queda no tiene y la que se borra sí. Sin
+    esto, unir dos fichas perdía el celular o la fecha de nacimiento que
+    solo estaban en la que se borraba.
+    """
+    out = {}
+    for campo in CAMPOS_QUE_SE_PASAN:
+        if _vacio(campo, conservar.get(campo)) and not _vacio(campo, eliminar.get(campo)):
+            valor = eliminar.get(campo)
+            out[campo] = _fecha(valor).isoformat() if campo == "fecha_nacimiento" else valor
+    if not conservar.get("habeas_data") and eliminar.get("habeas_data"):
+        out["habeas_data"] = True
+        out["habeas_data_fecha"] = eliminar.get("habeas_data_fecha")
+    return out

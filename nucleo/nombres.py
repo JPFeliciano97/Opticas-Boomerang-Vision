@@ -246,3 +246,51 @@ def _mismo_nombre_suelto(uno, otro):
     if comparador.ratio() < 0.85:
         return False
     return not any(op == "replace" for op, *_ in comparador.get_opcodes())
+
+
+# ---------------------------------------------------------------------
+# La misma persona con dos documentos
+# ---------------------------------------------------------------------
+# En diciembre de 2026 había 30 nombres completos repetidos con
+# documentos distintos; en 14 los documentos solo cambiaban en 1 o 2
+# cifras (un error al teclear la cédula) y en 13 compartían celular. Su
+# historial queda partido en dos fichas. Se avisa al registrar, que es
+# cuando todavía se puede corregir sin mover nada.
+
+def cifras_distintas(a, b):
+    """En cuántas cifras se diferencian dos documentos: las posiciones
+    distintas si miden lo mismo, 1 si a uno le sobra una cifra, o None
+    si son documentos sin parecido."""
+    a, b = str(a or "").strip().upper(), str(b or "").strip().upper()
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b))
+    if abs(len(a) - len(b)) == 1:
+        largo, corto = (a, b) if len(a) > len(b) else (b, a)
+        if any(largo[:i] + largo[i + 1:] == corto for i in range(len(largo))):
+            return 1
+    return None
+
+
+def homonimos(nombre, documento, pacientes):
+    """
+    Las fichas con el mismo nombre completo y OTRO documento, con
+    `parecido` = True si los documentos solo cambian en 1 o 2 cifras.
+    Las parecidas primero. Un nombre de una sola palabra no cuenta:
+    «MARIA» no dice nada.
+    """
+    n = normalizar_texto_busqueda(nombre)
+    if len(n.split()) < 2:
+        return []
+    doc = str(documento or "").strip().upper()
+    out = []
+    for p in pacientes or []:
+        if normalizar_texto_busqueda(p.get("nombre_completo")) != n:
+            continue
+        d = str(p.get("documento") or "").strip().upper()
+        if not d or d == doc:
+            continue
+        dif = cifras_distintas(d, doc) if doc else None
+        out.append({"documento": d, "celular": str(p.get("celular") or ""),
+                    "parecido": dif is not None and dif <= 2})
+    out.sort(key=lambda x: not x["parecido"])
+    return out
