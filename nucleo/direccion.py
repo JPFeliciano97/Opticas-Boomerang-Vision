@@ -35,6 +35,36 @@ DIAGNOSTICOS = {
     "H52.4": "Presbicia",
     "Z01.0": "Examen de ojos y de la visión (sin defecto refractivo)",
 }
+# Lo demás que se ve en una consulta de optometría y que la fórmula no
+# dice: se elige a mano.
+OTROS_DIAGNOSTICOS = {
+    "H52.5": "Trastornos de la acomodación",
+    "H53.0": "Ambliopía",
+    "H50.9": "Estrabismo",
+    "H04.1": "Ojo seco (otros trastornos de la glándula lagrimal)",
+    "H10.9": "Conjuntivitis",
+    "H11.0": "Pterigión",
+    "H25.9": "Catarata senil",
+    "H40.0": "Sospecha de glaucoma",
+}
+TODOS_LOS_DIAGNOSTICOS = {**DIAGNOSTICOS, **OTROS_DIAGNOSTICOS}
+
+# Los datos de identificación que piden la historia clínica (Res. 1995 de
+# 1999) y los RIPS (Res. 948 de 2026). Se guardan los códigos de RIPS.
+TIPOS_DOCUMENTO = {
+    "CC": "Cédula de ciudadanía",
+    "TI": "Tarjeta de identidad",
+    "RC": "Registro civil",
+    "CE": "Cédula de extranjería",
+    "PA": "Pasaporte",
+    "PT": "Permiso por protección temporal",
+    "PE": "Permiso especial de permanencia",
+    "DE": "Documento extranjero",
+}
+SEXOS = {"M": "Mujer", "H": "Hombre", "I": "Indeterminado"}
+ESTADOS_CIVILES = ("SOLTERO(A)", "CASADO(A)", "UNIÓN LIBRE", "SEPARADO(A)", "DIVORCIADO(A)",
+                   "VIUDO(A)")
+
 # Umbrales habituales en la clínica: ±0,50 D de equivalente esférico para
 # miopía e hipermetropía, 0,50 D de cilindro para astigmatismo y 2,00 D
 # de diferencia entre ojos para anisometropía.
@@ -104,15 +134,57 @@ def diagnosticos_desde_rx(rx_od, rx_oi, adicion=None):
     return codigos
 
 
+def leer_diagnostico(texto):
+    """'H52.1, H52.2' → ['H52.1', 'H52.2']."""
+    return [c.strip().upper() for c in str(texto or "").split(",") if c.strip()]
+
+
+def diagnosticos_de_historia(historia):
+    """
+    (códigos, deducido): los que anotó el optómetra si los anotó; si no,
+    los que se deducen de la fórmula (las historias de antes de que se
+    guardara el diagnóstico).
+    """
+    anotados = leer_diagnostico(historia.get("diagnostico"))
+    if anotados:
+        return anotados, False
+    return diagnosticos_desde_rx(historia.get("rx_final_od"), historia.get("rx_final_oi"),
+                                 historia.get("adicion")), True
+
+
+def edad_en(fecha_nacimiento, el_dia):
+    """Años cumplidos ese día, o None sin fecha."""
+    nac = dia(fecha_nacimiento)
+    if not nac or not el_dia or nac > el_dia:
+        return None
+    return el_dia.year - nac.year - ((el_dia.month, el_dia.day) < (nac.month, nac.day))
+
+
+def tipo_documento_probable(documento, fecha_nacimiento, el_dia):
+    """
+    El tipo de documento cuando no se anotó: con letras, pasaporte; un
+    menor de 7 años, registro civil; de 7 a 17, tarjeta de identidad; si
+    no, cédula. Es lo que casi siempre es, y se dice que es deducido.
+    """
+    doc = str(documento or "").strip().upper()
+    if any(ch.isalpha() for ch in doc):
+        return "PA"
+    edad = edad_en(fecha_nacimiento, el_dia)
+    if edad is not None and edad < 7:
+        return "RC"
+    if edad is not None and edad < 18:
+        return "TI"
+    return "CC"
+
+
 GRUPOS_DE_EDAD = ("0 a 12", "13 a 17", "18 a 39", "40 a 59", "60 y más")
 
 
 def grupo_de_edad(fecha_nacimiento, el_dia):
     """El grupo de edad que tenía el paciente ese día, o None sin fecha."""
-    nac = dia(fecha_nacimiento)
-    if not nac or not el_dia or nac > el_dia:
+    edad = edad_en(fecha_nacimiento, el_dia)
+    if edad is None:
         return None
-    edad = el_dia.year - nac.year - ((el_dia.month, el_dia.day) < (nac.month, nac.day))
     for etiqueta, tope in zip(GRUPOS_DE_EDAD, (12, 17, 39, 59)):
         if edad <= tope:
             return etiqueta
@@ -145,34 +217,47 @@ def tipo_de_consulta(historias):
     return out
 
 
-# Lo que la auditoría mira de cada historia. Los demás datos que pide la
-# norma (sexo, estado civil, agudeza visual, autor de la consulta) aún no
-# se guardan: se empiezan a capturar en la fase 2.
+# Lo que la auditoría mira de cada historia.
 CAMPOS_AUDITADOS = (
     ("motivo", "Motivo de consulta"),
     ("formula", "Fórmula legible"),
     ("dp", "Distancia pupilar"),
-    ("diagnostico", "Diagnóstico (deducible de la fórmula)"),
+    ("diagnostico", "Diagnóstico"),
     ("nacimiento", "Fecha de nacimiento del paciente"),
     ("habeas", "Autorización de datos (Habeas Data)"),
 )
+# Los que se empezaron a guardar con la fase 33. Las historias de antes
+# no los tienen; se miran solo si la base ya tiene las columnas.
+CAMPOS_FASE_33 = (
+    ("profesional", "Quién atendió"),
+    ("av", "Agudeza visual"),
+    ("sexo", "Sexo del paciente"),
+    ("estado_civil", "Estado civil del paciente"),
+)
 
 
-def completitud(historia, paciente):
-    """{campo: True/False} para CAMPOS_AUDITADOS."""
+def completitud(historia, paciente, con_fase_33=False):
+    """{campo: True/False} para CAMPOS_AUDITADOS (y CAMPOS_FASE_33)."""
     from nucleo.graduaciones import dnp_de, falta_dnp
     paciente = paciente or {}
     formula = bool(_rx_a_numeros(historia.get("rx_final_od")) or _rx_a_numeros(historia.get("rx_final_oi")))
-    return {
+    out = {
         "motivo": bool(str(historia.get("motivo_consulta") or "").strip()),
         "formula": formula,
         "dp": not falta_dnp(*dnp_de(historia.get("dp"))),
-        "diagnostico": bool(diagnosticos_desde_rx(historia.get("rx_final_od"),
-                                                  historia.get("rx_final_oi"),
-                                                  historia.get("adicion"))),
+        "diagnostico": bool(diagnosticos_de_historia(historia)[0]),
         "nacimiento": dia(paciente.get("fecha_nacimiento")) is not None,
         "habeas": bool(paciente.get("habeas_data")),
     }
+    if con_fase_33:
+        out.update({
+            "profesional": bool(str(historia.get("profesional") or "").strip()),
+            "av": any(str(historia.get(k) or "").strip()
+                      for k in ("av_sc_od", "av_sc_oi", "av_od", "av_oi")),
+            "sexo": str(paciente.get("sexo") or "").strip() in SEXOS,
+            "estado_civil": bool(str(paciente.get("estado_civil") or "").strip()),
+        })
+    return out
 
 
 # Los pasos de un trabajo, en orden.
