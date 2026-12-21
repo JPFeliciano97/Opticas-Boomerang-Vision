@@ -109,8 +109,9 @@ from nucleo.historial import filas_de_historial
 from nucleo.frecuentes import pagos_frecuentes
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
-from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co,
-                        por_cobrar, resultado_control, ultimo_contacto, ya_escrito)
+from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
+                        cumpleanos_del_mes, dia_co, por_cobrar, resultado_control,
+                        ultimo_contacto, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_nombre_laboratorio, trabajo_parado, LIMITE_PARADO,
@@ -11718,38 +11719,60 @@ elif modulo == "📅 CRM y Fidelización":
             st.info("No hay pacientes cumpliendo un año de su última consulta.")
 
     with tab_cumple:
-        with st.spinner("Cargando directorio..."):
-            todos_pacientes = consulta("pacientes", todas=True)
-        cumpleañeros = []
-        for p in todos_pacientes:
-            fnac = p.get("fecha_nacimiento")
-            if fnac:
-                try:
-                    fnac_dt = datetime.fromisoformat(fnac.replace("Z", "+00:00")).date() if isinstance(fnac, str) else fnac
-                    if fnac_dt.month == hoy.month:
-                        edad = hoy.year - fnac_dt.year - ((hoy.month, hoy.day) < (fnac_dt.month, fnac_dt.day))
-                        cumpleañeros.append({"Documento": p.get("documento"), "Nombre": str(p.get("nombre_completo", "")).upper(), "Celular": p.get("celular", "N/A"), "Nacimiento": fnac_dt.strftime("%d/%m/%Y"), "Edad": edad})
-                except: pass
-        if cumpleañeros:
-            st.info(f"¡Hay **{len(cumpleañeros)}** pacientes de cumpleaños este mes!")
-            for c in cumpleañeros:
-                nombre_corto = c['Nombre'].split()[0]
+        # Las mismas cuatro columnas que «Fichas repetidas»: una sola
+        # entrada en la caché para las dos.
+        todos_pacientes = consulta(
+            "pacientes", columnas="documento,nombre_completo,celular,fecha_nacimiento", todas=True)
+        _cumples = cumpleanos_del_mes(todos_pacientes, hoy.date())
+        if not _cumples:
+            st.info("No hay pacientes registrados con fecha de nacimiento en el mes actual.")
+        else:
+            _de_hoy = sum(1 for c in _cumples if c["dias"] == 0)
+            st.info(f"Este mes cumplen años **{len(_cumples)}** {pl(len(_cumples), 'paciente(s)')}"
+                    + (f", **{_de_hoy}** hoy 🎉" if _de_hoy else "")
+                    + ". Primero el de hoy, luego los que vienen y al final los que ya pasaron.")
+            # Antes se dibujaban todos a la vez, en cada clic de cualquier
+            # pestaña del CRM. Con la fecha de nacimiento en cada ficha
+            # serían unos 240 al mes.
+            POR_PAGINA_CUMPLE = 10
+            _pags_c = max(1, (len(_cumples) + POR_PAGINA_CUMPLE - 1) // POR_PAGINA_CUMPLE)
+            _pag_c = min(max(1, st.session_state.get("cumple_pagina", 1)), _pags_c)
+            for c in _cumples[(_pag_c - 1) * POR_PAGINA_CUMPLE:_pag_c * POR_PAGINA_CUMPLE]:
+                nombre_corto = (c["nombre"].split() or ["cliente"])[0]
                 msg_cumple = st.session_state.tpl_cumple.replace("[NOMBRE]", nombre_corto)
                 with st.container(border=True):
                     c1, c2, c3 = st.columns([3, 2, 2])
-                    c1.markdown(f"🎂 **{c['Nombre']}** (Cumple {c['Edad']} años)\n\nCédula: {c['Documento']}")
-                    c2.markdown(f"📱 Cel: `{c['Celular']}`")
-                    c3.link_button("🎁 Enviar Felicitación", get_whatsapp_link(c['Celular'], msg_cumple), use_container_width=True)
-                    if _hay_contactos:
-                        _fila_cu = _ult_cumple.get(str(c["Documento"]))
+                    c1.markdown(f"🎂 **{c['nombre']}** · cumple {c['cumple']} años")
+                    c1.caption(f"{cuando_cumple(c['dias'])} ({c['nacimiento']:%d/%m}) · "
+                               f"Cédula: {c['documento']}")
+                    c2.markdown(f"📱 Cel: `{c['celular'] or '—'}`")
+                    if c["celular"]:
+                        c3.link_button("🎁 Enviar Felicitación",
+                                       get_whatsapp_link(c["celular"], msg_cumple),
+                                       use_container_width=True)
+                    else:
+                        c3.button("🎁 Enviar Felicitación", disabled=True, use_container_width=True,
+                                  key=f"wa_off_cumple_{c['documento']}", help="Sin celular registrado")
+                    if _hay_contactos and c["celular"]:
+                        _fila_cu = _ult_cumple.get(str(c["documento"]))
                         if ya_escrito(_fila_cu, MOTIVO_CUMPLE, hoy.date()):
                             c3.caption(_quien_escribio(_fila_cu))
                         else:
                             c3.button("✅ Ya le escribí", use_container_width=True,
-                                      key=f"escrito_cumple_{c['Documento']}",
+                                      key=f"escrito_cumple_{c['documento']}",
                                       on_click=_marcar_escrito,
-                                      args=(c["Documento"], MOTIVO_CUMPLE, nombre_corto))
-        else: st.info("No hay pacientes registrados con fecha de nacimiento en el mes actual.")
+                                      args=(c["documento"], MOTIVO_CUMPLE, nombre_corto))
+            if _pags_c > 1:
+                pcu1, pcu2, pcu3 = st.columns([1, 2, 1])
+                if pcu1.button("← Anteriores", key="cumple_ant", disabled=_pag_c == 1,
+                               use_container_width=True):
+                    st.session_state.cumple_pagina = _pag_c - 1
+                    st.rerun()
+                pcu2.caption(f"Página **{_pag_c}** de **{_pags_c}**")
+                if pcu3.button("Siguientes →", key="cumple_sig", disabled=_pag_c == _pags_c,
+                               use_container_width=True):
+                    st.session_state.cumple_pagina = _pag_c + 1
+                    st.rerun()
 
     # ---------------------------------------------------------------
     # 💰 Por cobrar

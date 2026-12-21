@@ -11,8 +11,9 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co,  # noqa: E402
-                        por_cobrar, resultado_control, ultimo_contacto, ya_escrito)
+from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE,  # noqa: E402
+                        cuando_cumple, cumpleanos_del_mes, dia_co, por_cobrar,
+                        resultado_control, ultimo_contacto, ya_escrito)
 
 HOY = datetime.date(2026, 12, 20)
 
@@ -87,5 +88,24 @@ _f = {"cuando": "2026-12-15T10:00:00-05:00", "motivo": MOTIVO_COBRO}
 ok("un recordatorio de pago vale una semana", ya_escrito(_f, MOTIVO_COBRO, HOY))
 ok("a los 8 días se puede recordar otra vez",
    not ya_escrito({"cuando": "2026-12-12T10:00:00-05:00"}, MOTIVO_COBRO, HOY))
+
+print("\n== cumpleaños del mes ==")
+_pac = [
+    {"documento": "a", "nombre_completo": "ya paso", "fecha_nacimiento": "1990-12-03"},
+    {"documento": "b", "nombre_completo": "hoy", "fecha_nacimiento": "1975-12-20"},
+    {"documento": "c", "nombre_completo": "dentro de poco", "fecha_nacimiento": "1980-12-25"},
+    {"documento": "d", "nombre_completo": "mañana", "fecha_nacimiento": "1999-12-21T00:00:00"},
+    {"documento": "e", "nombre_completo": "otro mes", "fecha_nacimiento": "1970-11-20"},
+    {"documento": "f", "nombre_completo": "sin fecha"},
+]
+_cu = cumpleanos_del_mes(_pac, HOY)       # HOY es el 20 de diciembre
+ok("solo los de este mes", [c["documento"] for c in _cu] == ["b", "d", "c", "a"],
+   str([c["documento"] for c in _cu]))
+ok("primero el de hoy, luego los que vienen y al final los que pasaron", _cu[0]["dias"] == 0
+   and _cu[-1]["dias"] < 0)
+ok("la edad es la que CUMPLE, aunque todavía no haya cumplido",
+   next(c for c in _cu if c["documento"] == "c")["cumple"] == 46)
+ok("cómo se dice cuándo", [cuando_cumple(d) for d in (0, 1, 5, -1, -17)] ==
+   ["Hoy", "Mañana", "En 5 días", "Fue ayer", "Fue hace 17 días"])
 
 terminar()

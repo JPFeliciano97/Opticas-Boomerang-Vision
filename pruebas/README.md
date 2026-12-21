@@ -161,6 +161,7 @@ Las del navegador (la app de verdad, con clics de verdad):
 | `prueba_fichas_repetidas.py` | CRM › Fichas repetidas: propone la ficha con más actividad, no une sin confirmar, pasa historias, facturas, cobros y contactos sin tocar al titular que era otra persona, completa la ficha que queda, deja la borrada en el historial, y «Son distintas» no vuelve a salir. |
 | `prueba_por_cobrar_crm.py` | CRM › Por cobrar: cuadra con la cartera, ordena primero las gafas ya entregadas y la deuda más vieja, el WhatsApp lleva factura y saldo, y «Ya le escribí» queda anotado. |
 | `prueba_paciente_rapido.py` | El registro rápido de Nueva Venta guarda la fecha de nacimiento (y la edad) y no la vuelve a pedir; Nueva Venta y el Consultorio avisan si ya hay una ficha con el mismo nombre y una cédula casi igual. |
+| `prueba_cumpleanos.py` | CRM › Cumpleaños: primero el de hoy y luego los que vienen, con la edad que cumple (no la de hoy), de 10 en 10. |
 | `prueba_dp_y_altura.py` | La DP (DNP de cada ojo) se avisa si falta en el Consultorio y se puede anotar en la venta; la altura focal se recuerda al facturar con adición y se anota después en Control de Trabajos. |
 | `prueba_estancados.py` | El aviso de trabajos parados: por paso (sin enviar, en el laboratorio, sin recoger), con sus facturas, sin los migrados, y el filtro «⏳ Parados». |
 | `prueba_trabajos_sueltos.py` | Los trabajos del cuaderno viejo que no tienen dueño. |

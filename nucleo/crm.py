@@ -160,3 +160,59 @@ def por_cobrar(ventas, hoy):
         })
     out.sort(key=lambda x: (x["orden"], -(x["dias"] if x["dias"] is not None else -1)))
     return out
+
+
+# ---------------------------------------------------------------------
+# Cumpleaños del mes
+# ---------------------------------------------------------------------
+# La lista salía en el orden en que estaban guardadas las fichas, sin
+# decir quién cumple hoy, y con la edad de HOY: a quien todavía no había
+# cumplido le decía un año menos de los que iba a cumplir.
+
+def _fecha_nacimiento(valor):
+    if isinstance(valor, date):
+        return valor
+    try:
+        return date.fromisoformat(str(valor or "")[:10])
+    except ValueError:
+        return None
+
+
+def cumpleanos_del_mes(pacientes, hoy):
+    """
+    Los que cumplen años en el mes de `hoy`: {documento, nombre,
+    celular, nacimiento (date), cumple (los años que cumple este año),
+    dias (cuántos faltan; negativo si ya pasó)}.
+    """
+    out = []
+    for p in pacientes or []:
+        nac = _fecha_nacimiento(p.get("fecha_nacimiento"))
+        if not nac or nac.month != hoy.month or nac.year >= hoy.year:
+            continue
+        out.append({
+            "documento": str(p.get("documento") or ""),
+            "nombre": str(p.get("nombre_completo") or "").strip().upper(),
+            "celular": str(p.get("celular") or "").strip(),
+            "nacimiento": nac,
+            "cumple": hoy.year - nac.year,
+            "dias": nac.day - hoy.day,
+        })
+    # Primero el de hoy, luego los que vienen (el más cercano antes) y al
+    # final los que ya pasaron (el más reciente antes): una felicitación
+    # con unos días de retraso todavía se agradece.
+    out.sort(key=lambda c: (0 if c["dias"] == 0 else 1 if c["dias"] > 0 else 2,
+                            abs(c["dias"]), c["nombre"]))
+    return out
+
+
+def cuando_cumple(dias):
+    """'Hoy', 'Mañana', 'En 5 días', 'Fue ayer', 'Fue hace 3 días'."""
+    if dias == 0:
+        return "Hoy"
+    if dias == 1:
+        return "Mañana"
+    if dias > 1:
+        return f"En {dias} días"
+    if dias == -1:
+        return "Fue ayer"
+    return f"Fue hace {-dias} días"
