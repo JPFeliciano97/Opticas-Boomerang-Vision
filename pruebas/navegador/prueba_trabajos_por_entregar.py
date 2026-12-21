@@ -31,7 +31,9 @@ ENTREGADO = next(v for v in TRABAJOS if v.get("estado_lab") == "Entregado"
 
 
 async def cuantos(pg):
-    m = re.search(r"(\d+)\s+trabajos?\b", await pg.inner_text("body"))
+    # El contador de la lista («18 trabajos · Página 1 de 2»), no el
+    # primer «N trabajos» de la página: el aviso de parados va antes.
+    m = re.search(r"(\d+)\s+trabajos?\s*·\s*Página", await pg.inner_text("body"))
     return int(m.group(1)) if m else None
 
 
