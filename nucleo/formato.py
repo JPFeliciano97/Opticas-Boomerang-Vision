@@ -352,3 +352,58 @@ def hace_cuanto(dias):
     if not meses:
         return "hace " + plural(anios, "año", "años")
     return f"hace {plural(anios, 'año', 'años')} y {plural(meses, 'mes', 'meses')}"
+
+
+_MESES_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+             "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+
+
+def fecha_corta(valor, vacio="—"):
+    """Una fecha guardada como 'aaaa-mm-dd...' en dd/mm/aaaa, como se lee
+    en Colombia y como la piden los date_input de la aplicación. Lo que no
+    sea una fecha se devuelve tal cual; un valor vacío, como `vacio`."""
+    t = str(valor or "")[:10]
+    if not t or t in ("None", "nan"):
+        return vacio
+    try:
+        return datetime.strptime(t, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except ValueError:
+        return t
+
+
+def nombre_mes(aaaa_mm):
+    """'2026-03' → 'Marzo 2026'. Un desplegable de meses con «2026-03» se
+    lee peor que con el nombre del mes."""
+    try:
+        a, m = str(aaaa_mm).split("-")[:2]
+        return f"{_MESES_ES[int(m) - 1].capitalize()} {int(a)}"
+    except (ValueError, IndexError):
+        return str(aaaa_mm)
+
+
+def porcentaje(valor, decimales=1):
+    """66.25 → '66,3%'. Con coma decimal, como el resto de cifras de la
+    aplicación ('66.3%' se lee a la inglesa)."""
+    try:
+        return f"{float(valor):.{decimales}f}%".replace(".", ",")
+    except (TypeError, ValueError):
+        return ""
+
+
+def pl(n, texto):
+    """
+    Resuelve los «(s)» y «(es)» de un texto según la cantidad:
+    pl(1, " trabajo(s) listo(s)") → " trabajo listo";
+    pl(3, " venta(s) menor(es)") → " ventas menores".
+    «7 día(s)» en pantalla se lee a medio hacer. «(n)» es para el verbo
+    que concuerda: pl(1, " producto(s) no cuadra(n)") → " producto no cuadra".
+    """
+    try:
+        uno = abs(float(n)) == 1
+    except (TypeError, ValueError):
+        uno = False
+    if uno:
+        return re.sub(r"\((?:e?s|n)\)", "", texto)
+    # devolución(es) → devoluciones: el plural pierde la tilde.
+    texto = re.sub(r"ión\(es\)", "iones", texto)
+    return re.sub(r"\((e?s|n)\)", r"\1", texto)

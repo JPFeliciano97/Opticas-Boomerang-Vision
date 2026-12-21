@@ -31,7 +31,7 @@ ENTREGADO = next(v for v in TRABAJOS if v.get("estado_lab") == "Entregado"
 
 
 async def cuantos(pg):
-    m = re.search(r"(\d+)\s+trabajo\(s\)", await pg.inner_text("body"))
+    m = re.search(r"(\d+)\s+trabajos?\b", await pg.inner_text("body"))
     return int(m.group(1)) if m else None
 
 

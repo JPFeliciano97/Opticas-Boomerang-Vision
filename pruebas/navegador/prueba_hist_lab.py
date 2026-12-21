@@ -68,12 +68,12 @@ async def main():
         print(f"  primeras celdas: {c[:18]}")
         ok("la tabla tiene datos", len(c) > 10, f"{len(c)} celdas")
         ok("hay una columna con el ultimo abono",
-           any(re.fullmatch(r"\d{4}-\d{2}-\d{2}", x or "") for x in c)
+           any(re.fullmatch(r"\d{2}/\d{2}/\d{4}", x or "") for x in c)
            or "sin abonos" in c,
            "sin ella no se ve POR QUE la lista va en ese orden")
 
         # Las fechas de ultimo abono, en el orden en que salen
-        fechas = [x for x in c if re.fullmatch(r"\d{4}-\d{2}-\d{2}", x or "")]
+        fechas = [x for x in c if re.fullmatch(r"\d{2}/\d{2}/\d{4}", x or "")]
         # La columna Fecha tambien es una fecha: se toman de dos en dos por
         # fila es fragil, asi que se comprueba el bloque de las que tienen
         # abono mirando la primera fila completa.
@@ -87,8 +87,11 @@ async def main():
         print(f"  columna «Último abono» en orden: {ultimos[:8]}")
         _con = [u for u in ultimos if u != "sin abonos"]
         _pos_sin = [i for i, u in enumerate(ultimos) if u == "sin abonos"]
+        # En pantalla van en dd/mm/aaaa: el orden se comprueba por la fecha
+        # de verdad (como texto, «15/01» quedaría detrás de «02/03»).
+        _iso = lambda d: d[6:10] + d[3:5] + d[:2]
         ok("las que tienen abono van de la mas reciente a la mas antigua",
-           _con == sorted(_con, reverse=True), str(_con[:8]))
+           _con == sorted(_con, key=_iso, reverse=True), str(_con[:8]))
         ok("las que nunca han recibido un abono quedan al final",
            not _pos_sin or min(_pos_sin) >= len(_con),
            f"sin abonos en las posiciones {_pos_sin[:5]} de {len(ultimos)}")

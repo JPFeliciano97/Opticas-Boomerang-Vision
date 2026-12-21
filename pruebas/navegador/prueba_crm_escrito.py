@@ -77,7 +77,7 @@ async def main(url):
         print("== control anual ==")
         cuerpo = await pg.inner_text("body")
         ok("cuenta a quién se le escribió y quién volvió",
-           "se le escribió a 2 paciente(s)" in cuerpo and "1 ya volvieron" in cuerpo,
+           "se le escribió a 2 pacientes" in cuerpo and "1 ya volvió" in cuerpo,
            re.findall(r"📊.*", cuerpo)[:1])
         ok("el 1 sale para escribirle", await pg.locator(f".st-key-escrito_anual_{P1}").count() == 1)
         ok("el 2 (escrito hace 10 días) no sale",

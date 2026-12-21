@@ -65,6 +65,10 @@ async def pestana_abierta(pg):
 async def buscar(pg, texto):
     await pg.get_by_role("tab", name=re.compile("Buscar Factura")).click()
     await quieta(pg)
+    # Con una acción abierta el buscador se esconde: se vuelve a él.
+    if await pg.locator(".st-key-bf_cerrar button").count():
+        await pg.locator(".st-key-bf_cerrar button").click()
+        await quieta(pg)
     caja = pg.get_by_label("N° de factura, cédula o nombre", exact=True)
     await caja.fill(texto)
     await caja.press("Enter")
@@ -104,7 +108,7 @@ async def main(url):
         await accion(pg, "cobrar", CON_SALDO)
         ok("Cobrar abre debajo «Recaudar Saldo», y solo esa", await panel_visible(pg) == ["cobrar"], str(await panel_visible(pg)))
         ok("con la factura y su saldo",
-           await pg.get_by_label("Ingrese el N° de Factura o Cédula a buscar:", exact=True).input_value() == CON_SALDO
+           await pg.get_by_label("Escribe el N° de Factura o Cédula a buscar:", exact=True).input_value() == CON_SALDO
            and "$300.000" in await pg.inner_text("body"))
 
         await buscar(pg, CON_SALDO)
@@ -122,18 +126,27 @@ async def main(url):
         await accion(pg, "anular", CON_SALDO)
         ok("Anular abre debajo «Anular», y solo esa", await panel_visible(pg) == ["anular"], str(await panel_visible(pg)))
         ok("con el número puesto",
-           await pg.get_by_label("Ingrese el N° de Factura a Anular:", exact=True).input_value() == CON_SALDO)
+           await pg.get_by_label("Escribe el N° de Factura a Anular:", exact=True).input_value() == CON_SALDO)
 
         print("\n== tres pestañas, y los atajos ==")
         t_fac = [(await x.inner_text()).strip() for x in await pg.get_by_role("tab").all()]
         ok("Facturación tiene tres pestañas", len(t_fac) == 3 and "Buscar" in t_fac[1], str(t_fac))
+        buscador = pg.locator(".st-key-bf_buscador")
+        ok("con una acción abierta, el buscador se esconde", not await buscador.is_visible())
         await pg.locator(".st-key-bf_cerrar button").click()
         await quieta(pg)
-        ok("«Cerrar» esconde la pantalla de la acción", await panel_visible(pg) == [])
+        ok("«Buscar otra factura» esconde la acción y vuelve al buscador",
+           await panel_visible(pg) == [] and await buscador.is_visible())
+        ok("con lo que se había escrito",
+           await pg.get_by_label("N° de factura, cédula o nombre", exact=True).input_value() == CON_SALDO)
         await pg.locator(".st-key-bf_ir_cobrar button").click()
         await quieta(pg)
         ok("el atajo «Recaudar Saldo» la abre sin buscar",
            await panel_visible(pg) == ["cobrar"] and "Corregir cobros recientes" in await pg.inner_text("body"))
+        await pg.locator(".st-key-bf_ir_cobrar button").click()
+        await quieta(pg)
+        ok("tocar otra vez el atajo abierto vuelve al buscador",
+           await panel_visible(pg) == [] and await buscador.is_visible())
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)

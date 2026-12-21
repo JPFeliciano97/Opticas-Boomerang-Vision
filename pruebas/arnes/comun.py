@@ -414,6 +414,10 @@ async def abrir_accion_factura(pg, accion):
     """
     await pg.get_by_role("tab", name=_re_comun.compile("Buscar Factura")).click()
     await quieta(pg)
+    # Tocar el atajo de la que ya está abierta la CIERRA: si ya se ve, no
+    # se toca.
+    if await pg.locator(f".st-key-bf_panel_{accion}").is_visible():
+        return
     await pg.locator(f".st-key-bf_ir_{accion} button").click()
     await quieta(pg)
     await pg.wait_for_timeout(800)

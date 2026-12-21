@@ -112,7 +112,7 @@ async def main():
         # --- anular ---
         await abrir_accion_factura(pg, "anular")
         await pg.wait_for_timeout(3000)
-        # Por el nombre parcial: la etiqueta de verdad es "Ingrese el N°
+        # Por el nombre parcial: la etiqueta de verdad es "Escribe el N°
         # de Factura a Anular:". Buscandola completa y mal escrita, la
         # prueba no encontraba el campo y se saltaba TODA la anulacion
         # sin que eso fallara.
