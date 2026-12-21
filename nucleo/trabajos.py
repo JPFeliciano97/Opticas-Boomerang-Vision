@@ -41,6 +41,20 @@ def laboratorio_de(trabajo):
     return lab if lab and lab != SIN_LAB else None
 
 
+def problema_nombre_laboratorio(nombre):
+    """Por qué lo escrito no sirve como laboratorio nuevo, o None.
+
+    El desplegable deja escribir uno nuevo, y así entró «0» al catálogo
+    y quedó como el laboratorio de un trabajo. Un nombre de verdad tiene
+    al menos dos letras."""
+    t = str(nombre or "").strip()
+    if not t or t.upper() == SIN_LAB:
+        return None
+    if sum(c.isalpha() for c in t) < 2:
+        return f"«{t}» no parece un laboratorio: escribe su nombre."
+    return None
+
+
 def texto_avanzar(trabajo):
     """Lo que dice el botón: el paso que se va a dar, en palabras."""
     sig = siguiente_estado(estado_de(trabajo))

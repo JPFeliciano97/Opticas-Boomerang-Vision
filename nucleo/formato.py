@@ -215,32 +215,48 @@ def sumar_dias_habiles(desde, dias):
             dias -= 1
     return d
 
+def _leer_entrega(valor):
+    """(fecha, trae_hora) o (None, False). Entiende las dos formas que
+    escribe la app ('YYYY-MM-DD HH:MM' y 'YYYY-MM-DD') y la que se tecleaba
+    a mano antes, día/mes/año ('6/11/2026'), que en Colombia no tiene
+    duda: el día va primero. 52 facturas la tienen y, sin leerla, un
+    trabajo así no salía nunca como atrasado."""
+    t = str(valor or "").strip()
+    if not t or t.upper() == ENTREGA_PENDIENTE:
+        return None, False
+    for formato, largo, hora in (("%Y-%m-%d %H:%M", 16, True), ("%Y-%m-%d", 10, False)):
+        try:
+            return datetime.strptime(t[:largo], formato), hora
+        except ValueError:
+            pass
+    m = re.fullmatch(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4})", t)
+    if m:
+        try:
+            return datetime(int(m.group(3)), int(m.group(2)), int(m.group(1))), False
+        except ValueError:
+            return None, False
+    return None, False
+
 def entrega_a_fecha(valor):
     """
     La fecha de entrega como fecha de verdad, o None si no se puede leer
     (las de texto libre de antes, y las que estan en PENDIENTE).
     """
-    t = str(valor or "").strip()
-    if not t or t.upper() == ENTREGA_PENDIENTE:
-        return None
-    try:
-        return datetime.strptime(t[:16], "%Y-%m-%d %H:%M")
-    except ValueError:
-        try:
-            return datetime.strptime(t[:10], "%Y-%m-%d")
-        except ValueError:
-            return None
+    return _leer_entrega(valor)[0]
 
 def formatear_entrega(valor):
-    """Como se le ensena al cliente. Lo viejo pasa tal cual."""
+    """Como se le ensena al cliente. Lo viejo pasa tal cual. Sin hora
+    acordada no se inventa una: '6/11/2026' no es «12:00 a. m.»."""
     t = str(valor or "").strip()
     if not t:
         return ""
     if t.upper() == ENTREGA_PENDIENTE:
         return ENTREGA_PENDIENTE
-    d = entrega_a_fecha(t)
+    d, trae_hora = _leer_entrega(t)
     if not d:
         return t
+    if not trae_hora:
+        return d.strftime('%d/%m/%Y')
     am_pm = "a. m." if d.hour < 12 else "p. m."
     h12 = d.hour % 12 or 12
     return f"{d.strftime('%d/%m/%Y')} {h12}:{d.strftime('%M')} {am_pm}"

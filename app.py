@@ -108,7 +108,8 @@ from nucleo.crm import (MOTIVO_CONTROL, MOTIVO_CUMPLE, dia_co, resultado_control
                         ultimo_contacto, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
-                             estado_de, problema_para_avanzar, siguiente_estado,
+                             estado_de, problema_nombre_laboratorio,
+                             problema_para_avanzar, siguiente_estado,
                              texto_avanzar)
 # Los dos filtros de Control de Trabajos que no son un estado.
 TRAB_POR_ENTREGAR, TRAB_TODOS = "Por entregar", "Todos"
@@ -2605,7 +2606,8 @@ def registrar_laboratorio(nombre):
     se pueda ELEGIR en vez de volver a escribirlo. Devuelve True si de
     verdad lo añadió."""
     nombre = str(nombre or "").strip().upper()
-    if not nombre or nombre in opciones_laboratorios(incluir_ocultos=True):
+    if (not nombre or problema_nombre_laboratorio(nombre)
+            or nombre in opciones_laboratorios(incluir_ocultos=True)):
         return False
     try:
         supabase.table("laboratorios").insert({"nombre": nombre}).execute()
@@ -9630,7 +9632,11 @@ elif modulo == "🔬 Control de Trabajos":
                         nuevo_lab_sel = str(nuevo_lab_sel or "NO ASIGNADO").strip().upper()
                         # Si se escribió uno nuevo, se avisa del parecido ANTES
                         # de guardar: es donde se cuelan las erratas.
-                        if nuevo_lab_sel not in _opc_lab_t:
+                        _lab_malo_t = (problema_nombre_laboratorio(nuevo_lab_sel)
+                                       if nuevo_lab_sel not in _opc_lab_t else None)
+                        if _lab_malo_t:
+                            st.warning(f"⚠️ {_lab_malo_t}")
+                        elif nuevo_lab_sel not in _opc_lab_t:
                             _parecido_t = laboratorio_parecido(nuevo_lab_sel)
                             if _parecido_t:
                                 st.warning(f"⚠️ «{nuevo_lab_sel}» se parece mucho a "
@@ -9652,7 +9658,7 @@ elif modulo == "🔬 Control de Trabajos":
                         _t_av = dict(t, laboratorio=_lab_av)
                         _txt_av = texto_avanzar(_t_av)
                         if _txt_av:
-                            _prob_av = problema_para_avanzar(_t_av)
+                            _prob_av = _lab_malo_t or problema_para_avanzar(_t_av)
                             if st.button(_txt_av, key=f"avanzar_{fac_id}",
                                          use_container_width=True, disabled=bool(_prob_av),
                                          help=_prob_av):
@@ -9686,7 +9692,8 @@ elif modulo == "🔬 Control de Trabajos":
                             st.caption(f"📋 Orden Lab: `{orden_lab_act}`")
 
                         if nuevo_est != est_act or nuevo_lab_sel != lab_act or nuevo_orden_lab != orden_lab_act:
-                            if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary"):
+                            if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary",
+                                         disabled=bool(_lab_malo_t)):
                                 _upd_trab = {
                                     "estado_lab": nuevo_est,
                                     "laboratorio": nuevo_lab_sel if nuevo_lab_sel != "NO ASIGNADO" else None,
@@ -10127,7 +10134,11 @@ elif modulo == "🧾 Pagos a Laboratorios":
                 key="lab_nueva_factura_sel",
                 placeholder="Elige el laboratorio, o escribe uno nuevo")
             _lab_final = str(_lab_sel or "").strip().upper()
-            if _lab_final and _lab_final not in _opciones_lab:
+            _lab_malo_f = (problema_nombre_laboratorio(_lab_final)
+                           if _lab_final not in _opciones_lab else None)
+            if _lab_malo_f:
+                st.warning(f"⚠️ {_lab_malo_f}")
+            elif _lab_final and _lab_final not in _opciones_lab:
                 _parecido_f = laboratorio_parecido(_lab_final)
                 if _parecido_f:
                     st.warning(f"⚠️ «{_lab_final}» se parece mucho a **{_parecido_f}**, "
@@ -10170,6 +10181,8 @@ elif modulo == "🧾 Pagos a Laboratorios":
                         and _num_lab]
                 if not _lab_final:
                     st.warning("⚠️ Falta el laboratorio.")
+                elif _lab_malo_f:
+                    st.warning(f"⚠️ {_lab_malo_f}")
                 elif _total_f <= 0:
                     st.warning("⚠️ El total tiene que ser mayor que cero.")
                 elif _dup:
@@ -13479,14 +13492,17 @@ elif modulo == "⚙️ Configuración":
         # El parecido se avisa mientras se escribe: después de guardar ya
         # hay dos laboratorios donde debía haber uno.
         _parecido_nuevo = laboratorio_parecido(nuevo_lab, _nombres_cat) if nuevo_lab else None
+        _lab_malo_c = problema_nombre_laboratorio(nuevo_lab)
         if nuevo_lab and nuevo_lab in _nombres_cat:
             st.info(f"**{nuevo_lab}** ya está en la lista.")
+        elif _lab_malo_c:
+            st.warning(f"⚠️ {_lab_malo_c}")
         elif _parecido_nuevo:
             st.warning(f"⚠️ «{nuevo_lab}» se parece mucho a **{_parecido_nuevo}**, "
                        f"que ya existe. Así fue como entró «CERLENS» cuando ya "
                        f"estaba CERLENTS. Si es el mismo, no lo añadas.")
         if st.button("➕ Añadir Laboratorio", type="primary", use_container_width=True,
-                     disabled=not nuevo_lab or nuevo_lab in _nombres_cat):
+                     disabled=not nuevo_lab or nuevo_lab in _nombres_cat or bool(_lab_malo_c)):
             if registrar_laboratorio(nuevo_lab):
                 st.session_state.global_toast = f"{nuevo_lab} añadido."
                 st.session_state.trigger_clear_laboratorio = True
