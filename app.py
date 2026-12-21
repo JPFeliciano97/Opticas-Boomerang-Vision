@@ -21,6 +21,7 @@ import hmac
 import hashlib
 import logging
 import contextlib
+from types import SimpleNamespace
 import sys
 
 # Streamlit Cloud, al recibir un merge, vuelve a ejecutar app.py en el
@@ -827,7 +828,66 @@ except Exception:
 def init_connection():
     return create_client(url, key)
 
-supabase = init_connection()
+
+class _EscrituraQueLimpia:
+    """Una escritura (insert/update/upsert/delete) a medio armar: al
+    ejecutarla, vacía las cachés de lectura."""
+    def __init__(self, builder):
+        self._b = builder
+
+    def __getattr__(self, nombre):
+        attr = getattr(self._b, nombre)
+        if nombre == "execute":
+            def _execute(*a, **k):
+                res = attr(*a, **k)
+                limpiar_cache_datos()
+                return res
+            return _execute
+        if callable(attr):
+            def _encadenar(*a, **k):
+                r = attr(*a, **k)
+                return _EscrituraQueLimpia(r) if hasattr(r, "execute") else r
+            return _encadenar
+        return attr
+
+
+class _TablaQueLimpia:
+    def __init__(self, tabla):
+        self._t = tabla
+
+    def __getattr__(self, nombre):
+        attr = getattr(self._t, nombre)
+        if nombre in ("insert", "update", "upsert", "delete"):
+            def _escribir(*a, **k):
+                return _EscrituraQueLimpia(attr(*a, **k))
+            return _escribir
+        return attr
+
+
+class _ClienteQueLimpia:
+    """
+    El cliente de Supabase, igual que siempre, salvo que CUALQUIER
+    escritura vacía las cachés de lectura al terminar.
+
+    Antes eso dependía de que cada guardado llamara a mano a
+    limpiar_cache_datos(), y había ~19 escrituras que no lo hacían
+    (dentro de funciones auxiliares, sobre todo). Con las lecturas en
+    caché, un guardado que se olvidara de limpiar dejaría ver datos
+    viejos hasta un minuto. Así no puede pasar: la limpieza va con la
+    escritura misma. Las cachés son de todo el servidor, así que un
+    guardado de una persona también refresca lo que ven las demás.
+    """
+    def __init__(self, cliente):
+        self._c = cliente
+
+    def table(self, nombre):
+        return _TablaQueLimpia(self._c.table(nombre))
+
+    def __getattr__(self, nombre):
+        return getattr(self._c, nombre)
+
+
+supabase = _ClienteQueLimpia(init_connection())
 
 # NOTA: aquí vivía un "parche JS global" (styleSelects + MutationObserver)
 # que pretendía reforzar el borde de los selectbox tras cada re-render.
@@ -869,6 +929,39 @@ def query_cached(tabla, filtros=None):
     if filtros:
         for col, val in filtros.items():
             q = q.eq(col, val)
+    return q.execute().data or []
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def consulta(tabla, filtros=(), columnas="*", orden=None, todas=False):
+    """
+    Lectura con caché de 60 s, para lo que cada pantalla vuelve a pedir en
+    CADA clic aunque nada haya cambiado (Streamlit corre el módulo entero,
+    con todas sus pestañas, en cada interacción).
+
+    filtros: tupla de (operación, columna, valor), con operación en
+             eq, neq, gte, lte, like o in (valor = tupla).
+    orden:   (columna, descendente) o None.
+    todas:   pagina hasta traer todas las filas (más de 1000).
+
+    La caché se vacía con cualquier escritura (ver _ClienteQueLimpia):
+    lo que se guarda se ve al instante, también desde otra sesión.
+    """
+    def _aplicar(q):
+        for op, col, val in filtros:
+            if op == "in":
+                q = q.in_(col, list(val))
+            else:
+                q = getattr(q, op)(col, val)
+        return q
+    if todas:
+        return traer_todas_las_filas(
+            tabla, filtros_fn=_aplicar, columnas=columnas,
+            orden_col=orden[0] if orden else None,
+            orden_desc=orden[1] if orden else True)
+    q = _aplicar(supabase.table(tabla).select(columnas))
+    if orden:
+        q = q.order(orden[0], desc=orden[1])
     return q.execute().data or []
 
 
@@ -1003,7 +1096,7 @@ def limpiar_cache_datos():
     """Vacía las cachés de lectura. Se llama después de cada escritura
     para que el cambio se vea de inmediato y no haya que esperar a que
     expire el minuto."""
-    for _f in (query_cached, _ventas_activas_cacheadas,
+    for _f in (query_cached, consulta, _ventas_activas_cacheadas,
                _gastos_cacheados, _max_numero_factura_real,
                _trabajos_cacheados, _indice_historias_cacheado,
                _catalogo_laboratorios):
@@ -5462,7 +5555,9 @@ elif modulo == "🛍️ Óptica y Facturación":
         if search_doc and not es_documento_numerico(search_doc):
             st.error("⚠️ El documento solo debe contener números. Ingresa un número de documento válido.")
         elif search_doc:
-            res_paciente = supabase.table("pacientes").select("*").eq("documento", search_doc).execute()
+            # consulta() y no la base directa: Nueva Venta corre entera con
+            # cada número que se escribe, y esto se pedía cada vez.
+            res_paciente = SimpleNamespace(data=consulta("pacientes", (("eq", "documento", search_doc),)))
             
             if len(res_paciente.data) == 0:
                 st.warning("⚠️ Paciente no registrado en la base de datos (Fórmula Externa o Nuevo).")
@@ -5588,7 +5683,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                             st.session_state.setdefault("ficha_ahora_no", set()).add(_doc_cf)
                             st.rerun()
                 
-                res_historias = supabase.table("historias_clinicas").select("*").eq("paciente_documento", search_doc).order("id_consulta", desc=True).execute()
+                res_historias = SimpleNamespace(data=consulta(
+                    "historias_clinicas", (("eq", "paciente_documento", search_doc),),
+                    orden=("id_consulta", True)))
                 historias_data = res_historias.data or []
                 
                 if historias_data:
@@ -6431,10 +6528,12 @@ elif modulo == "🛍️ Óptica y Facturación":
         st.divider()
         st.markdown("#### 🧾 Ventas menores de hoy")
         hoy_str = now_co().strftime("%Y-%m-%d")
-        ventas_menores_hoy = supabase.table("ventas_facturacion").select("*") \
-            .like("numero_factura", "MEN-%") \
-            .gte("fecha_venta", f"{hoy_str}T00:00:00-05:00").lte("fecha_venta", f"{hoy_str}T23:59:59-05:00") \
-            .order("fecha_venta", desc=True).execute().data or []
+        ventas_menores_hoy = consulta(
+            "ventas_facturacion",
+            (("like", "numero_factura", "MEN-%"),
+             ("gte", "fecha_venta", f"{hoy_str}T00:00:00-05:00"),
+             ("lte", "fecha_venta", f"{hoy_str}T23:59:59-05:00")),
+            orden=("fecha_venta", True))
 
         if ventas_menores_hoy:
             total_dia_menor = sum(v.get("total", 0) for v in ventas_menores_hoy)
@@ -6564,11 +6663,14 @@ elif modulo == "🛍️ Óptica y Facturación":
                       " (Para poder anular un cobro falta correr la migración "
                       "fase27_estado_de_los_cobros.sql.)"))
         _dias_cob = st.slider("Ver cobros de los últimos N días:", 1, 30, 7, key="dias_cobros")
-        _desde_cob = (now_co() - timedelta(days=_dias_cob)).isoformat()
+        # A la hora en punto: con segundos, la clave de la caché cambiaba
+        # en cada clic y la consulta se repetía siempre.
+        _desde_cob = (now_co() - timedelta(days=_dias_cob)).replace(
+            minute=0, second=0, microsecond=0).isoformat()
         try:
-            _cobros_rec = cobros_vigentes(
-                supabase.table("pagos_saldos").select("*").gte("fecha_pago", _desde_cob)
-                .order("fecha_pago", desc=True).execute().data or [])
+            _cobros_rec = cobros_vigentes(consulta(
+                "pagos_saldos", (("gte", "fecha_pago", _desde_cob),),
+                orden=("fecha_pago", True)))
         except Exception as _e_cob:
             _cobros_rec = []
             reportar_fallo("cargar los cobros recientes para corregirlos", _e_cob)
@@ -6862,10 +6964,9 @@ elif modulo == "🛍️ Óptica y Facturación":
         )
         es_categoria_menor = categoria_editar == "🧦 Ventas Menores"
 
-        todas_actual = traer_todas_las_filas(
+        todas_actual = consulta(
             "ventas_facturacion",
-            filtros_fn=lambda q: q.neq("estado", "ANULADA").eq("origen", "ACTUAL"),
-        )
+            (("neq", "estado", "ANULADA"), ("eq", "origen", "ACTUAL")), todas=True)
         if es_categoria_menor:
             candidatas = [v for v in todas_actual if str(v.get("numero_factura", "")).startswith("MEN-")]
             candidatas.sort(key=lambda v: v.get("fecha_venta") or "", reverse=True)
@@ -7699,12 +7800,16 @@ elif modulo == "💵 Caja":
     # se quitaban, y anular hoy una factura de la semana pasada le borraba
     # a aquel cuadre una entrada que había ocurrido. La devolución sale
     # aparte, como gasto del día en que se devuelve.
-    ventas = supabase.table("ventas_facturacion").select("*").gte("fecha_venta", f"{fecha_str}T00:00:00-05:00").lte("fecha_venta", f"{fecha_str}T23:59:59-05:00").execute().data or []
+    _dia_desde, _dia_hasta = f"{fecha_str}T00:00:00-05:00", f"{fecha_str}T23:59:59-05:00"
+    ventas = consulta("ventas_facturacion",
+                      (("gte", "fecha_venta", _dia_desde), ("lte", "fecha_venta", _dia_hasta)))
     # Sin los cobros anulados: un cobro deshecho no es dinero que entró.
-    recaudos = cobros_vigentes(supabase.table("pagos_saldos").select("*").gte("fecha_pago", f"{fecha_str}T00:00:00-05:00").lte("fecha_pago", f"{fecha_str}T23:59:59-05:00").execute().data or [])
+    recaudos = cobros_vigentes(consulta(
+        "pagos_saldos", (("gte", "fecha_pago", _dia_desde), ("lte", "fecha_pago", _dia_hasta))))
     # gastos_que_cuentan y no gastos_vigentes: un gasto marcado «NO ES UN
     # GASTO» no es dinero que salió de la gaveta. Antes se restaba igual.
-    gastos_todos_dia = gastos_que_cuentan(supabase.table("gastos_caja").select("*").gte("fecha_gasto", f"{fecha_str}T00:00:00-05:00").lte("fecha_gasto", f"{fecha_str}T23:59:59-05:00").execute().data or [])
+    gastos_todos_dia = gastos_que_cuentan(consulta(
+        "gastos_caja", (("gte", "fecha_gasto", _dia_desde), ("lte", "fecha_gasto", _dia_hasta))))
     # El cuadre diario solo se cierra con gastos DIARIOS (operativos).
     # Los MENSUALES (nómina, arriendo, facturas de proveedores) no
     # distorsionan el cierre de caja del día -- se reflejan aparte, en
@@ -8008,10 +8113,10 @@ elif modulo == "💵 Caja":
                    "borrarlo y volver a crearlo, o lo anulas si se anotó por error. El tipo "
                    "y la categoría también se cambian directamente en cada fila.")
         dias_reclasificar = st.slider("Ver gastos de los últimos N días:", 1, 30, 7, key="dias_reclasificar")
-        limite_reclasificar = (now_co() - timedelta(days=dias_reclasificar)).isoformat()
-        _gastos_periodo = (supabase.table("gastos_caja").select("*")
-                           .gte("fecha_gasto", limite_reclasificar)
-                           .order("fecha_gasto", desc=True).execute().data or [])
+        limite_reclasificar = (now_co() - timedelta(days=dias_reclasificar)).replace(
+            minute=0, second=0, microsecond=0).isoformat()
+        _gastos_periodo = consulta("gastos_caja", (("gte", "fecha_gasto", limite_reclasificar),),
+                                   orden=("fecha_gasto", True))
         gastos_recientes = gastos_vigentes(_gastos_periodo)
         _gastos_anulados = [g for g in _gastos_periodo if g not in gastos_recientes]
 
@@ -8336,22 +8441,21 @@ elif modulo == "💵 Caja":
         ultimo_dia = calendar.monthrange(anio_gm, mes_num_gm)[1]
         fin_mes = f"{mes_sel_gm}-{ultimo_dia:02d}T23:59:59-05:00"
 
-        gastos_mes = gastos_que_cuentan(supabase.table("gastos_caja").select("*") \
-            .eq("tipo_gasto", "MENSUAL") \
-            .gte("fecha_gasto", inicio_mes).lte("fecha_gasto", fin_mes).execute().data or [])
-        ventas_mes_gm = traer_todas_las_filas(
+        gastos_mes = gastos_que_cuentan(consulta(
+            "gastos_caja", (("eq", "tipo_gasto", "MENSUAL"),
+                            ("gte", "fecha_gasto", inicio_mes), ("lte", "fecha_gasto", fin_mes))))
+        ventas_mes_gm = consulta(
             "ventas_facturacion",
             # Con las anuladas: para lo que ENTRÓ en caja cuentan (su
             # devolución sale aparte, como gasto); para lo facturado, no.
-            filtros_fn=lambda q: q.gte("fecha_venta", inicio_mes).lte("fecha_venta", fin_mes)
-        )
+            (("gte", "fecha_venta", inicio_mes), ("lte", "fecha_venta", fin_mes)), todas=True)
         # Antes se pedía solo 'monto': sin 'estado', los anulados parecían
         # activos y se sumaban. En diciembre de 2026 inflaba esta cifra en
         # 197.000 (dos anulados y uno «NO ES UN GASTO»).
-        gastos_diarios_mes = gastos_que_cuentan(supabase.table("gastos_caja")
-            .select("monto,estado,categoria_gasto") \
-            .eq("tipo_gasto", "DIARIO") \
-            .gte("fecha_gasto", inicio_mes).lte("fecha_gasto", fin_mes).execute().data or [])
+        gastos_diarios_mes = gastos_que_cuentan(consulta(
+            "gastos_caja", (("eq", "tipo_gasto", "DIARIO"),
+                            ("gte", "fecha_gasto", inicio_mes), ("lte", "fecha_gasto", fin_mes)),
+            columnas="monto,estado,categoria_gasto"))
 
         # "Ingresos del Mes" sumaba v["total"]: lo FACTURADO, incluida la
         # plata que todavía no se ha cobrado. Y abajo se le restaban
@@ -8434,10 +8538,8 @@ elif modulo == "📦 Inventario":
     _hay_ficha_montura = columna_existe("inventario", "modelo")
     _hay_movimientos = tabla_existe("movimientos_inventario")
 
-    inventario = traer_todas_las_filas("inventario", orden_col="marca",
-                                       orden_desc=False)
-    _movs_todos = (traer_todas_las_filas("movimientos_inventario",
-                                         orden_col="fecha", orden_desc=True)
+    inventario = consulta("inventario", orden=("marca", False), todas=True)
+    _movs_todos = (consulta("movimientos_inventario", orden=("fecha", True), todas=True)
                    if _hay_movimientos else [])
 
     def _esta_activo(p):
@@ -9760,12 +9862,11 @@ elif modulo == "🧾 Pagos a Laboratorios":
         st.warning("⚠️ Faltan las tablas en Supabase. Corre "
                    "`migraciones/fase6_pagos_laboratorio.sql` y vuelve a entrar.")
     else:
-        _facturas_lab = traer_todas_las_filas(
-            "facturas_laboratorio", orden_col="fecha_factura", orden_desc=True)
+        _facturas_lab = consulta("facturas_laboratorio", orden=("fecha_factura", True), todas=True)
         # Un abono anulado se queda guardado pero deja de contar: como el
         # saldo se calcula sumando los abonos, filtrarlo aqui devuelve la
         # deuda a su sitio en todo el modulo de una vez.
-        _pagos_todos = traer_todas_las_filas("pagos_laboratorio")
+        _pagos_todos = consulta("pagos_laboratorio", todas=True)
         _pagos_lab = [p for p in _pagos_todos
                       if str(p.get("estado") or "ACTIVO").upper() != "ANULADO"]
 
@@ -10170,10 +10271,17 @@ elif modulo == "🧾 Pagos a Laboratorios":
                 if _si_fl:
                     # Se vuelve a mirar el duplicado: entre el primer clic y
                     # este, otra persona pudo registrar la misma factura.
-                    _dup2 = [f for f in _activas
-                             if str(f.get("laboratorio") or "").strip().upper() == _pend_fl["laboratorio"]
-                             and str(f.get("numero_factura_lab") or "").strip().upper() == _pend_fl["numero"]
-                             and _pend_fl["numero"]]
+                    # EN VIVO, no con la lista en caché de la pantalla: es
+                    # justo la comprobación que tiene que ver lo último.
+                    _dup2 = []
+                    if _pend_fl["numero"]:
+                        _vivas = (supabase.table("facturas_laboratorio")
+                                  .select("laboratorio,numero_factura_lab,estado")
+                                  .eq("numero_factura_lab", _pend_fl["numero"])
+                                  .execute().data or [])
+                        _dup2 = [f for f in _vivas
+                                 if str(f.get("estado") or "").upper() != "ANULADA"
+                                 and str(f.get("laboratorio") or "").strip().upper() == _pend_fl["laboratorio"]]
                     if _dup2:
                         st.session_state.pop("factura_lab_pendiente", None)
                         st.session_state.global_toast_icon = "⚠️"
@@ -11103,7 +11211,7 @@ elif modulo == "📅 CRM y Fidelización":
             # pacientes esté vacía).
             pacientes_idx = {
                 p["documento"]: p
-                for p in traer_todas_las_filas("pacientes", columnas="documento,nombre_completo,celular")
+                for p in consulta("pacientes", columnas="documento,nombre_completo,celular", todas=True)
             }
 
         # Última visita por documento (una historia puede repetirse por paciente)
@@ -11192,11 +11300,10 @@ elif modulo == "📅 CRM y Fidelización":
         compras_por_doc = {}
         if pacientes_para_llamar:
             docs_lista = [p["Documento"] for p in pacientes_para_llamar]
-            ventas_crm = traer_todas_las_filas(
+            ventas_crm = consulta(
                 "ventas_facturacion",
-                filtros_fn=lambda q: q.in_("paciente_documento", docs_lista).neq("estado", "ANULADA"),
-                columnas="paciente_documento,total",
-            )
+                (("in", "paciente_documento", tuple(docs_lista)), ("neq", "estado", "ANULADA")),
+                columnas="paciente_documento,total", todas=True)
             for v in ventas_crm:
                 doc_v = v.get("paciente_documento")
                 if not doc_v:
@@ -11280,7 +11387,7 @@ elif modulo == "📅 CRM y Fidelización":
 
     with tab_cumple:
         with st.spinner("Cargando directorio..."):
-            todos_pacientes = traer_todas_las_filas("pacientes")
+            todos_pacientes = consulta("pacientes", todas=True)
         cumpleañeros = []
         for p in todos_pacientes:
             fnac = p.get("fecha_nacimiento")

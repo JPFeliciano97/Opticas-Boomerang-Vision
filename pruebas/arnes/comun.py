@@ -436,7 +436,7 @@ async def abrir_accion_factura(pg, accion):
     await quieta(pg)
 
 
-async def quieta(pg, quietud=500, limite=45000):
+async def quieta(pg, quietud=500, limite=45000, arranque=2000):
     """
     Espera a que Streamlit termine de correr y la pantalla deje de cambiar;
     devuelve cuánto tardó (ms).
@@ -448,14 +448,16 @@ async def quieta(pg, quietud=500, limite=45000):
       · Aun terminado el script, el navegador sigue pintando un momento
         (componentes, gráficas): se espera además `quietud` ms sin cambios
         en la página.
-    Tras un clic, el script puede tardar unos ms en arrancar: por eso no
-    basta con ver "notRunning" una vez; tiene que mantenerse toda la
-    quietud. Se mide con un observador del DOM y no con una espera fija:
+    Tras un clic, el script puede tardar en ARRANCAR (con varias pruebas
+    a la vez, más de medio segundo): ese silencio inicial no es «ya
+    terminó». Por eso la quietud no empieza a contar hasta haber visto el
+    script correr, o hasta que pasen `arranque` ms sin que arranque (una
+    acción que no recarga nada, como abrir un desplegable). Se mide con un observador del DOM y no con una espera fija:
     con una espera fija el número que sale es el de la espera, no el de la
     app. (Ese error ya se cometió dos veces aquí.)
     """
     return await pg.evaluate(
-        """([quietud, limite]) => new Promise(listo => {
+        """([quietud, limite, arranque]) => new Promise(listo => {
             const t0 = performance.now();
             const app = () => document.querySelector('[data-testid="stApp"]');
             const corriendo = () => (app() && app().getAttribute('data-test-script-state') === 'running');
@@ -463,10 +465,12 @@ async def quieta(pg, quietud=500, limite=45000):
             const obs = new MutationObserver(() => { ultimoCambio = performance.now(); });
             obs.observe(document.body, {childList: true, subtree: true,
                                         attributes: true, characterData: true});
+            let vioCorrer = false;
             const mirar = () => {
                 const ahora = performance.now();
-                if (corriendo()) ultimoCambio = ahora;
-                if (ahora - ultimoCambio >= quietud || ahora - t0 >= limite) {
+                if (corriendo()) { ultimoCambio = ahora; vioCorrer = true; }
+                const arranco = vioCorrer || ahora - t0 >= arranque;
+                if ((arranco && ahora - ultimoCambio >= quietud) || ahora - t0 >= limite) {
                     obs.disconnect();
                     listo(Math.round(ahora - t0 - quietud));
                 } else {
@@ -474,7 +478,7 @@ async def quieta(pg, quietud=500, limite=45000):
                 }
             };
             setTimeout(mirar, 50);
-        })""", [quietud, limite])
+        })""", [quietud, limite, arranque])
 
 
 async def poner_fecha(pg, fecha, n=0):
