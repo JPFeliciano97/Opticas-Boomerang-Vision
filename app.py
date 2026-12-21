@@ -16,13 +16,14 @@ import pandas as pd
 import altair as alt
 from dotenv import load_dotenv
 from fpdf import FPDF
-from datetime import datetime, timezone, timedelta, time
+from datetime import date, datetime, timezone, timedelta, time
 import bcrypt
 import hmac
 import time as time_mod
 import hashlib
 import logging
 import contextlib
+import collections
 import functools
 from types import SimpleNamespace
 import sys
@@ -102,6 +103,10 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
 from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
+from nucleo.direccion import (CAMPOS_AUDITADOS, DIAGNOSTICOS, GRUPOS_DE_EDAD,
+                              completitud, dia, diagnosticos_desde_rx, dias_en_laboratorio,
+                              entregado_a_tiempo, es_consulta, grupo_de_edad,
+                              pasos_del_trabajo, tipo_de_consulta)
 from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
                             datos_de_la_otra_ficha, grupos_de_fichas_repetidas,
                             lo_que_falta, problema_en_ficha, proponer_documento)
@@ -4389,7 +4394,12 @@ if user_rol in ["admin", "asesor_limitado"]:
     operaciones_mods.append("📦 Inventario")
 # ⚙️ Configuración junta lo que se toca poco y estaba repartido en
 # tres módulos: laboratorios, plantillas de WhatsApp y el respaldo.
-admin_mods = ["📈 Analítica y Estadísticas", "📅 CRM y Fidelización", "⚙️ Configuración"] if user_rol == "admin" else []
+admin_mods = ["📈 Analítica y Estadísticas", "📅 CRM y Fidelización", "⚕️ Dirección Científica",
+              "⚙️ Configuración"] if user_rol == "admin" else []
+# La dirección científica la ven también los doctores: es lo clínico de
+# la óptica (historias, diagnósticos, trazabilidad de los lentes).
+if user_rol == "doctor_limitado":
+    admin_mods = ["⚕️ Dirección Científica"]
 
 all_mods = clinica_mods + comercial_mods + operaciones_mods + admin_mods
 if "current_module" not in st.session_state or st.session_state.current_module not in all_mods:
@@ -13917,6 +13927,301 @@ elif modulo == "📈 Analítica y Estadísticas":
     # =================================================================
     # PESTAÑA: RESPALDO
     # =================================================================
+# ------------------------------------------
+# MÓDULO: DIRECCIÓN CIENTÍFICA
+# ------------------------------------------
+# Lo que responde el director científico ante la Secretaría de Salud
+# (Decreto 1030/2007, Res. 4396/2008, Res. 1995/1999 y 839/2017, Res.
+# 4816/2008, Res. 948/2026), armado solo con lo que la app ya guarda: no
+# hay que llenar nada. Lo que la norma pide y aún no se guarda (sexo,
+# estado civil, agudeza visual y autor en la historia) se dice tal cual.
+elif modulo == "⚕️ Dirección Científica":
+    styled_header("Dirección Científica", "⚕️")
+    _hoy_dc = now_co().date()
+
+    _hist_dc = consulta(
+        "historias_clinicas",
+        columnas="id_consulta,paciente_documento,fecha,motivo_consulta,rx_final_od,"
+                 "rx_final_oi,adicion,dp,origen",
+        todas=True)
+    _pac_dc = {str(p.get("documento") or "").strip().upper(): p for p in consulta(
+        "pacientes", columnas="documento,nombre_completo,fecha_nacimiento,habeas_data",
+        todas=True)}
+    _tipo_dc = tipo_de_consulta(_hist_dc)
+    _consultas_dc = [h for h in _hist_dc if es_consulta(h) and dia(h.get("fecha"))]
+
+    # El periodo: un mes, desde el primero con consultas hechas en la app.
+    _meses_dc = sorted({dia(h["fecha"]).strftime("%Y-%m") for h in _consultas_dc}
+                       | {_hoy_dc.strftime("%Y-%m")}, reverse=True)
+    _mes_dc = st.selectbox("Mes", _meses_dc, format_func=nombre_mes, key="dc_mes")
+    _ini_dc = date(int(_mes_dc[:4]), int(_mes_dc[5:7]), 1)
+    _fin_dc = (_ini_dc + timedelta(days=32)).replace(day=1)
+    _en_mes = lambda d: d is not None and _ini_dc <= d < _fin_dc
+
+    _del_mes = [h for h in _consultas_dc if _en_mes(dia(h.get("fecha")))]
+    _externas_mes = [h for h in _hist_dc
+                     if str(h.get("motivo_consulta") or "").upper() == "FÓRMULA EXTERNA"
+                     and _en_mes(dia(h.get("fecha")))]
+
+    # Trabajos (gafas) y su paso a paso. Se traen también los de los
+    # cuatro meses anteriores: un trabajo vendido antes puede entregarse
+    # (o volver del laboratorio) en el mes que se mira.
+    _ventas_dc = consulta(
+        "ventas_facturacion",
+        (("eq", "tipo_venta", "GAFAS"), ("neq", "estado", "ANULADA"),
+         ("gte", "fecha_venta", (_ini_dc - timedelta(days=120)).isoformat())),
+        columnas="numero_factura,paciente_documento,titular_nombre,fecha_venta,rx_final_od,"
+                 "rx_final_oi,adicion,dp,origen_rx,laboratorio,numero_orden_lab,estado_lab,"
+                 "fecha_entrega,altura_focal,origen",
+        todas=True)
+    _ventas_mes = [v for v in _ventas_dc if _en_mes(dia(v.get("fecha_venta")))]
+    try:
+        _cambios_dc = consulta(
+            "historial_cambios",
+            (("eq", "tabla", "ventas_facturacion"), ("eq", "campo", "estado_lab")),
+            columnas="registro,despues,cuando", todas=True) if tabla_existe("historial_cambios") else []
+    except Exception:
+        _cambios_dc = []
+    _cambios_por_fac = {}
+    for c in _cambios_dc:
+        _cambios_por_fac.setdefault(str(c.get("registro")), []).append(c)
+    _venta_por_fac = {str(v["numero_factura"]): v for v in _ventas_dc}
+    _pasos_dc = {fac: pasos_del_trabajo(cs) for fac, cs in _cambios_por_fac.items()
+                 if fac in _venta_por_fac}
+
+    tab_dc_tab, tab_dc_hist, tab_dc_traz, tab_dc_rep, tab_dc_est = st.tabs(
+        ["📊 Tablero", "🗂️ Historias clínicas", "👓 Trazabilidad", "📤 Reportes",
+         "🏥 Establecimiento"])
+
+    # ---------------- Tablero ----------------
+    with tab_dc_tab:
+        _primeras = sum(1 for h in _del_mes if _tipo_dc.get(h.get("id_consulta")) == "Primera vez")
+        with st.container(key="cifras_dc"):
+            k1, k2, k3, k4 = st.columns(4)
+        k1.metric("🩺 Consultas", len(_del_mes))
+        k2.metric("👤 Pacientes", len({str(h.get("paciente_documento")) for h in _del_mes}))
+        k3.metric("🆕 Primera vez", _primeras,
+                  help="Pacientes sin ninguna historia anterior en la óptica (tampoco del "
+                       "cuaderno viejo). Las demás son de control.")
+        k4.metric("📄 Fórmulas externas", len(_externas_mes),
+                  help="Fórmulas de otro profesional registradas al facturar. No son "
+                       "consultas hechas aquí.")
+
+        st.markdown("#### Diagnósticos (CIE-10)")
+        st.caption("Deducidos de la fórmula: miopía o hipermetropía con un equivalente "
+                   "esférico de 0,50 D o más, astigmatismo con un cilindro de 0,50 D o más, "
+                   "anisometropía con 2,00 D de diferencia entre ojos y presbicia si lleva "
+                   "adición. Una consulta puede tener varios.")
+        _conteo_dx = collections.Counter()
+        _sin_dx = 0
+        for h in _del_mes:
+            _dx = diagnosticos_desde_rx(h.get("rx_final_od"), h.get("rx_final_oi"), h.get("adicion"))
+            if not _dx:
+                _sin_dx += 1
+            _conteo_dx.update(_dx)
+        if _del_mes:
+            st.dataframe(pd.DataFrame([
+                {"CIE-10": cod, "Diagnóstico": DIAGNOSTICOS[cod], "Consultas": _conteo_dx[cod],
+                 "% de las consultas": porcentaje(100 * _conteo_dx[cod] / len(_del_mes), 0)}
+                for cod in DIAGNOSTICOS if _conteo_dx[cod]]),
+                use_container_width=True, hide_index=True)
+            if _sin_dx:
+                st.caption(f"⚠️ {_sin_dx}{pl(_sin_dx, ' consulta(s)')} sin fórmula legible: no se "
+                           f"puede deducir su diagnóstico.")
+        else:
+            st.info("No hay consultas en este mes.")
+
+        st.markdown("#### Edad de los pacientes")
+        _edades = collections.Counter(
+            grupo_de_edad((_pac_dc.get(str(h.get("paciente_documento") or "").strip().upper()) or {})
+                          .get("fecha_nacimiento"), dia(h.get("fecha"))) or "Sin fecha de nacimiento"
+            for h in _del_mes)
+        if _del_mes:
+            st.dataframe(pd.DataFrame([
+                {"Edad": g, "Consultas": _edades[g]}
+                for g in GRUPOS_DE_EDAD + ("Sin fecha de nacimiento",) if _edades[g]]),
+                use_container_width=True, hide_index=True)
+
+        st.markdown("#### Dispensación de lentes")
+        _entregados_mes = [f for f, p in _pasos_dc.items() if _en_mes(dia(p.get("Entregado")))]
+        _a_tiempo = [r for r in (entregado_a_tiempo(_pasos_dc[f], entrega_a_fecha(
+            _venta_por_fac[f].get("fecha_entrega"))) for f in _entregados_mes) if r is not None]
+        d1, d2, d3 = st.columns(3)
+        d1.metric("👓 Gafas vendidas", len(_ventas_mes))
+        d2.metric("📦 Entregadas", len(_entregados_mes),
+                  help="Según el paso a paso de cada trabajo, que se guarda desde el 20/12/2026.")
+        d3.metric("⏱️ Entregadas a tiempo",
+                  porcentaje(100 * sum(_a_tiempo) / len(_a_tiempo), 0) if _a_tiempo else "—",
+                  help="De las entregadas en el mes con fecha de entrega acordada.")
+        _por_lab = {}
+        for f, _p in _pasos_dc.items():
+            _d = dias_en_laboratorio(_p)
+            _lab = str(_venta_por_fac[f].get("laboratorio") or "").strip().upper()
+            if _d is not None and _lab and _en_mes(dia(_p.get("Recibido en Óptica"))):
+                _por_lab.setdefault(_lab, []).append(_d)
+        if _por_lab:
+            st.dataframe(pd.DataFrame([
+                {"Laboratorio": lab, "Trabajos": len(ds),
+                 "Días en el laboratorio (promedio)": round(sum(ds) / len(ds), 1)}
+                for lab, ds in sorted(_por_lab.items())]),
+                use_container_width=True, hide_index=True)
+        else:
+            st.caption("El tiempo de cada laboratorio sale cuando haya trabajos que pasaron por "
+                       "«En Laboratorio» y «Recibido en Óptica» desde el 20/12/2026.")
+
+    # ---------------- Historias clínicas ----------------
+    with tab_dc_hist:
+        st.caption("Qué le falta a cada historia del mes. La historia se conserva 15 años "
+                   "desde la última atención (Res. 839 de 2017): aquí no se borra nada.")
+        _filas_aud = []
+        _totales_aud = collections.Counter()
+        for h in _del_mes:
+            _doc = str(h.get("paciente_documento") or "").strip().upper()
+            _c = completitud(h, _pac_dc.get(_doc))
+            _totales_aud.update(k for k, ok_ in _c.items() if ok_)
+            _faltan = [nombre for k, nombre in CAMPOS_AUDITADOS if not _c[k]]
+            if _faltan:
+                _filas_aud.append({
+                    "Fecha": dia(h.get("fecha")).strftime("%d/%m/%Y"),
+                    "Documento": _doc,
+                    "Paciente": str((_pac_dc.get(_doc) or {}).get("nombre_completo") or "—"),
+                    "Le falta": ", ".join(_faltan)})
+        if _del_mes:
+            st.dataframe(pd.DataFrame([
+                {"Dato": nombre, "Completas": f"{_totales_aud[k]} de {len(_del_mes)}",
+                 "%": porcentaje(100 * _totales_aud[k] / len(_del_mes), 0)}
+                for k, nombre in CAMPOS_AUDITADOS]),
+                use_container_width=True, hide_index=True)
+            st.caption("Aún no se guardan en la historia, y la norma los pide: **sexo**, **estado "
+                       "civil**, **agudeza visual** y **quién hizo la consulta**.")
+            if _filas_aud:
+                st.markdown(f"**{len(_filas_aud)}{pl(len(_filas_aud), ' historia(s)')} con algo pendiente**")
+                st.dataframe(pd.DataFrame(_filas_aud), use_container_width=True, hide_index=True)
+            else:
+                st.success("✅ Todas las historias del mes tienen lo que se revisa.")
+        else:
+            st.info("No hay consultas en este mes.")
+
+    # ---------------- Trazabilidad ----------------
+    with tab_dc_traz:
+        st.caption("Cada par de gafas del mes: a quién, con qué fórmula, de qué laboratorio y "
+                   "cuándo pasó por cada paso (el paso a paso se guarda desde el 20/12/2026).")
+        _fmt_dt = lambda x: x.astimezone(TZ_CO).strftime("%d/%m/%Y %H:%M") if x else ""
+        _filas_traz = []
+        for v in sorted(_ventas_mes, key=lambda v: str(v.get("fecha_venta"))):
+            _p = _pasos_dc.get(str(v["numero_factura"]), {})
+            # Primero lo del recorrido del trabajo, que es lo que se busca
+            # aquí; la fórmula y el documento, a la derecha.
+            _filas_traz.append({
+                "Factura": formatear_numero_factura_display(v["numero_factura"]),
+                "Fecha": dia(v.get("fecha_venta")).strftime("%d/%m/%Y"),
+                "Titular": str(v.get("titular_nombre") or ""),
+                "Laboratorio": str(v.get("laboratorio") or ""),
+                "Orden lab.": str(v.get("numero_orden_lab") or ""),
+                "Estado": str(v.get("estado_lab") or ""),
+                "Enviado": _fmt_dt(_p.get("En Laboratorio")),
+                "Recibido": _fmt_dt(_p.get("Recibido en Óptica")),
+                "Entregado": _fmt_dt(_p.get("Entregado")),
+                "Entrega acordada": formatear_entrega(v.get("fecha_entrega")),
+                "Fórmula OD": format_rx_ui(v.get("rx_final_od") or ""),
+                "Fórmula OI": format_rx_ui(v.get("rx_final_oi") or ""),
+                "ADD": format_add(v.get("adicion")),
+                "Origen de la fórmula": str(v.get("origen_rx") or ""),
+                "Documento": str(v.get("paciente_documento") or ""),
+            })
+        if _filas_traz:
+            _df_traz = pd.DataFrame(_filas_traz)
+            st.dataframe(_df_traz, use_container_width=True, hide_index=True)
+            st.download_button(
+                "📊 Descargar trazabilidad (.xlsx)",
+                data=functools.partial(convert_df_to_excel, _df_traz, "Trazabilidad"),
+                file_name=f"trazabilidad_{_mes_dc}.xlsx",
+                key="dc_desc_traz")
+        else:
+            st.info("No hay gafas vendidas en este mes.")
+
+    # ---------------- Reportes ----------------
+    with tab_dc_rep:
+        st.markdown("#### Informe del mes")
+        st.caption("Un Excel con los indicadores, la auditoría de historias y la trazabilidad, "
+                   "para tener a mano en una visita de la Secretaría de Salud.")
+
+        def _informe_dc():
+            salida = io.BytesIO()
+            indicadores = pd.DataFrame([
+                {"Indicador": "Consultas", "Valor": len(_del_mes)},
+                {"Indicador": "Pacientes", "Valor": len({str(h.get('paciente_documento')) for h in _del_mes})},
+                {"Indicador": "Primera vez", "Valor": _primeras},
+                {"Indicador": "Fórmulas externas", "Valor": len(_externas_mes)},
+                {"Indicador": "Gafas vendidas", "Valor": len(_ventas_mes)},
+                {"Indicador": "Gafas entregadas", "Valor": len(_entregados_mes)},
+            ] + [{"Indicador": f"{cod} {DIAGNOSTICOS[cod]}", "Valor": _conteo_dx[cod]}
+                 for cod in DIAGNOSTICOS if _conteo_dx[cod]])
+            with pd.ExcelWriter(salida, engine="openpyxl") as w:
+                indicadores.to_excel(w, index=False, sheet_name="Indicadores")
+                pd.DataFrame(_filas_aud or [{"Le falta": "Nada"}]).to_excel(
+                    w, index=False, sheet_name="Historias por completar")
+                pd.DataFrame(_filas_traz or [{"Factura": "Sin gafas en el mes"}]).to_excel(
+                    w, index=False, sheet_name="Trazabilidad")
+            return salida.getvalue()
+
+        st.download_button(
+            "📥 Descargar informe del mes (.xlsx)", data=_informe_dc,
+            file_name=f"direccion_cientifica_{_mes_dc}.xlsx",
+            type="primary", use_container_width=True, key="dc_desc_informe")
+        st.caption("Los RIPS (Resolución 948 de 2026) se generarán aquí cuando cada consulta "
+                   "guarde los datos que pide el reporte: tipo de documento, sexo y diagnóstico.")
+
+    # ---------------- Establecimiento ----------------
+    with tab_dc_est:
+        st.markdown("#### Datos del establecimiento")
+        st.caption("Quién responde ante la Secretaría de Salud y los registros del "
+                   "establecimiento. Se guardan en la configuración de la app.")
+        try:
+            _cfg_dc = consulta("configuracion", (("eq", "clave", "direccion_cientifica"),),
+                               columnas="clave,valor")
+            _datos_dc = json.loads(_cfg_dc[0]["valor"]) if _cfg_dc and _cfg_dc[0].get("valor") else {}
+        except Exception:
+            _datos_dc = {}
+        with st.form("form_direccion_cientifica"):
+            e1, e2 = st.columns(2)
+            _dc_nombre = e1.text_input("Director científico",
+                                       value=_datos_dc.get("director", "MATEO FELIPE FELICIANO LEÓN"))
+            _dc_tp = e2.text_input("Tarjeta profesional",
+                                   value=_datos_dc.get("tarjeta_profesional", "1022396649"))
+            e3, e4 = st.columns(2)
+            _dc_reps = e3.text_input("Código de habilitación (REPS)",
+                                     value=_datos_dc.get("codigo_reps", ""))
+            _dc_cert = e4.text_input("Certificado de capacidad de dispensación (número)",
+                                     value=_datos_dc.get("certificado", ""))
+            _dc_vence = st.date_input(
+                "El certificado vence el", format="DD/MM/YYYY",
+                value=date.fromisoformat(_datos_dc["certificado_vence"])
+                if _datos_dc.get("certificado_vence") else None)
+            if st.form_submit_button("💾 Guardar", type="primary", use_container_width=True):
+                _nuevo_dc = {"director": _dc_nombre.strip().upper(),
+                             "tarjeta_profesional": _dc_tp.strip(),
+                             "codigo_reps": _dc_reps.strip(),
+                             "certificado": _dc_cert.strip(),
+                             "certificado_vence": _dc_vence.isoformat() if _dc_vence else None}
+                try:
+                    supabase.table("configuracion").upsert({
+                        "clave": "direccion_cientifica",
+                        "valor": json.dumps(_nuevo_dc, ensure_ascii=False)}).execute()
+                    anotar_cambios("configuracion", "direccion_cientifica",
+                                   {k: _datos_dc.get(k) for k in _nuevo_dc}, _nuevo_dc)
+                except Exception as _e_dc:
+                    reportar_fallo("guardar los datos del establecimiento", _e_dc)
+                else:
+                    st.session_state.global_toast = "Datos del establecimiento guardados."
+                    st.rerun()
+        if _datos_dc.get("certificado_vence"):
+            _faltan_dc = (date.fromisoformat(_datos_dc["certificado_vence"]) - _hoy_dc).days
+            if _faltan_dc < 0:
+                st.error(f"⚠️ El certificado venció hace {-_faltan_dc} días.")
+            elif _faltan_dc <= 60:
+                st.warning(f"⏳ El certificado vence en {_faltan_dc} días.")
+
 elif modulo == "⚙️ Configuración":
     styled_header("Configuración", "⚙️")
     st.caption("Lo que se toca poco: la lista de laboratorios, los mensajes de "
