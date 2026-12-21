@@ -96,6 +96,16 @@ async def main(url):
         ok("se abre la ficha con lo que tiene",
            await pg.locator(f".st-key-ef_cel_{CARLOS} input").input_value() == "3001234561",
            repr(await pg.locator(f".st-key-ef_cel_{CARLOS} input").input_value()))
+        base_carlos = ficha(CARLOS)
+        abiertos = [await pg.locator(f".st-key-ef_{c}_{CARLOS} input").input_value() for c in ("dir", "ocu")]
+        ok("con su dirección y su ocupación, no vacías (el directorio traía solo 4 columnas)",
+           abiertos == [base_carlos["direccion"], base_carlos["ocupacion"]] and all(abiertos), str(abiertos))
+        tablas = await pg.evaluate("""() => Array.from(document.querySelectorAll('[data-testid="stDataFrame"]'))
+            .filter(g => g.getBoundingClientRect().height > 10)
+            .flatMap(g => Array.from(g.querySelectorAll('[role="row"]')).map(f =>
+                Array.from(f.querySelectorAll('[role="gridcell"]')).map(x => x.getAttribute('aria-label') || x.innerText).join(' ¦ ')))""")
+        fila_carlos = next((f for f in tablas if CARLOS in f), "")
+        ok("el directorio dice que autorizó el Habeas Data", fila_carlos.endswith("Sí"), fila_carlos)
         ok("sin tocar nada, «Guardar» está apagado",
            await pg.locator(".st-key-ef_guardar button").is_disabled())
 

@@ -65,6 +65,11 @@ for t in trozos:
         exec(t, ns)
     except Exception:
         pass
+# La receta busca en usuarios_app quién atendió (su nombre completo y su
+# tarjeta profesional). Aquí, una optómetra con un nombre bien largo.
+ns["_filas_usuarios"] = lambda: [{"usuario": "52000111", "nombre": "Dra. Ana",
+                                  "nombre_profesional": "ANA MARIA DE LOS ANGELES CASTAÑEDA VILLAMIZAR",
+                                  "tarjeta_profesional": "52000111-9"}]
 ok("las funciones de dibujo se pudieron aislar",
    "dibujar_media_carta" in ns and "dibujar_orden_laboratorio" in ns and "celda_ajustada" in ns)
 
@@ -99,6 +104,19 @@ pdf = PapelQueMide(orientation="P", unit="mm", format="Letter")
 pdf.add_page()
 ns["dibujar_prescripcion_clinica"](pdf, paciente, dict(historia, observaciones="USO PERMANENTE"), detalles)
 ok("en la receta ningún texto se sale de su casilla", not pdf.desbordes, str(pdf.desbordes[:4]))
+
+pdf = PapelQueMide(orientation="P", unit="mm", format="Letter")
+pdf.add_page()
+ns["dibujar_prescripcion_clinica"](pdf, paciente, dict(historia, profesional_usuario="52000111"), detalles)
+ok("ni con el nombre largo de la optómetra que atendió", not pdf.desbordes, str(pdf.desbordes[:4]))
+prof = ns["profesional_de_la_receta"]({"profesional_usuario": "52000111"})
+ok("la receta la firma quien atendió, con su tarjeta profesional",
+   prof["nombre"].startswith("ANA MARIA") and prof["tarjeta"] == "52000111-9" and prof["documento"] == "52000111",
+   str(prof))
+ok("sin saber quién atendió, la firma el director, como siempre",
+   ns["profesional_de_la_receta"]({})["firma"] == "Mateo F. Feliciano L.")
+ok("ni si quien atendió no tiene su tarjeta anotada",
+   ns["profesional_de_la_receta"]({"profesional_usuario": "otro"})["tarjeta"] == "1022396649")
 
 print("\n== la casilla ajustada ==")
 pdf = PapelQueMide(orientation="P", unit="mm", format="Letter")

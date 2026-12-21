@@ -128,7 +128,7 @@ async def admin(url, app):
         ok("diagnósticos deducidos de la fórmula",
            all(x in t for x in ("H52.1", "Miopía", "H52.0", "Hipermetropía", "H52.2", "H52.4", "Presbicia")))
         ok("sin inventar un diagnóstico a la que no tiene fórmula",
-           "Z01.0" not in t and "1 consulta sin fórmula legible" in t, t[t.find("Diagnóstico"):][:600])
+           "Z01.0" not in t and "1 consulta sin diagnóstico ni fórmula legible" in t, t[t.find("Diagnóstico"):][:600])
         ok("por grupos de edad, con la que no tiene fecha de nacimiento aparte",
            all(x in t for x in ("18 a 39", "60 y más", "Sin fecha de nacimiento")))
         disp = await pg.locator('[data-testid="stMetricValue"]').all_inner_texts()

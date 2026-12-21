@@ -21,7 +21,7 @@ import re
 from datetime import date
 
 CAMPOS_FICHA = ("nombre_completo", "celular", "direccion", "ocupacion",
-                "fecha_nacimiento")
+                "fecha_nacimiento", "tipo_documento", "sexo", "estado_civil")
 
 
 def _texto(valor):
@@ -127,7 +127,8 @@ from itertools import combinations  # noqa: E402
 
 from nucleo.nombres import cifras_distintas, normalizar_texto_busqueda  # noqa: E402
 
-CAMPOS_QUE_SE_PASAN = ("celular", "direccion", "ocupacion", "edad", "fecha_nacimiento")
+CAMPOS_QUE_SE_PASAN = ("celular", "direccion", "ocupacion", "edad", "fecha_nacimiento",
+                       "tipo_documento", "sexo", "estado_civil")
 
 
 def _vacio(campo, valor):
