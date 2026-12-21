@@ -63,7 +63,7 @@ async def main(url):
         await habeas.first.locator("label").first.click()
         await quieta(pg)
         await pg.get_by_role("button", name=re.compile("Guardar Historia Clínica")).click()
-        await pg.wait_for_timeout(3000)
+        await quieta(pg)
         await quieta(pg)
         ok("la historia se guarda", len(datos_actuales()["historias_clinicas"]) == historias_antes + 1)
         ok("y la pantalla vuelve a Admisión para el próximo", "Admisión" in await abierta(pg), await abierta(pg))

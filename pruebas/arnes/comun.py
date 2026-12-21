@@ -391,17 +391,31 @@ async def abrir_navegador(p, ancho=1500, alto=1250, movil=False):
     return nav, pg, errores
 
 
+async def app_lista(pg):
+    """Tras abrir o recargar la página: espera a que la app haya corrido
+    por primera vez (sale el login o el menú) y se quede quieta."""
+    await pg.wait_for_selector('input[aria-label="Usuario"], [data-testid="stSidebar"]', state="attached",
+                               timeout=90000)
+    await quieta(pg, quietud=1000)
+
+
 async def entrar(pg, url, segundos=6000):
     """Carga la app y pasa el login si aparece."""
     import re as _re
     await pg.goto(url, wait_until="networkidle")
-    await pg.wait_for_timeout(segundos)
+    # El primer arranque de la app sí necesita un margen: hasta que llega
+    # el primer mensaje del servidor no hay nada que observar.
+    # Hasta que el script corre por primera vez no hay nada que observar:
+    # se espera a que salga el login o el menú lateral.
+    await pg.wait_for_selector('input[aria-label="Usuario"], [data-testid="stSidebar"]', state="attached",
+                               timeout=90000)
+    await quieta(pg, quietud=1000, limite=max(segundos, 30000))
     if await pg.get_by_label("Usuario").count():
         await pg.get_by_label("Usuario").fill("admin")
         await pg.get_by_label("Contraseña").fill("admin")
         await pg.get_by_role(
             "button", name=_re.compile("Ingresar|Entrar")).first.click()
-        await pg.wait_for_timeout(8000)
+        await quieta(pg, quietud=1000)
 
 
 async def abrir_accion_factura(pg, accion):
@@ -420,33 +434,46 @@ async def abrir_accion_factura(pg, accion):
         return
     await pg.locator(f".st-key-bf_ir_{accion} button").click()
     await quieta(pg)
-    await pg.wait_for_timeout(800)
 
 
-async def quieta(pg, quietud=700, limite=25000):
+async def quieta(pg, quietud=500, limite=45000):
     """
-    Espera a que la pagina deje de cambiar y devuelve cuanto tardo.
+    Espera a que Streamlit termine de correr y la pantalla deje de cambiar;
+    devuelve cuánto tardó (ms).
 
-    Se mide con un observador de mutaciones del DOM en vez de con una
-    espera fija: con una espera fija el numero que sale es el de la
-    espera, no el de la app. (Ese error ya se cometio dos veces aqui.)
+    Dos señales, las dos necesarias:
+      · stApp lleva data-test-script-state = "running" mientras el script
+        de Python corre y "notRunning" cuando acaba. Es la señal exacta de
+        que lo que se tocó ya se procesó (una espera fija solo adivina).
+      · Aun terminado el script, el navegador sigue pintando un momento
+        (componentes, gráficas): se espera además `quietud` ms sin cambios
+        en la página.
+    Tras un clic, el script puede tardar unos ms en arrancar: por eso no
+    basta con ver "notRunning" una vez; tiene que mantenerse toda la
+    quietud. Se mide con un observador del DOM y no con una espera fija:
+    con una espera fija el número que sale es el de la espera, no el de la
+    app. (Ese error ya se cometió dos veces aquí.)
     """
     return await pg.evaluate(
         """([quietud, limite]) => new Promise(listo => {
             const t0 = performance.now();
-            let temporizador;
-            const obs = new MutationObserver(() => {
-                clearTimeout(temporizador);
-                temporizador = setTimeout(fin, quietud);
-            });
-            const fin = () => {
-                obs.disconnect();
-                listo(Math.round(performance.now() - t0 - quietud));
-            };
+            const app = () => document.querySelector('[data-testid="stApp"]');
+            const corriendo = () => (app() && app().getAttribute('data-test-script-state') === 'running');
+            let ultimoCambio = performance.now();
+            const obs = new MutationObserver(() => { ultimoCambio = performance.now(); });
             obs.observe(document.body, {childList: true, subtree: true,
                                         attributes: true, characterData: true});
-            temporizador = setTimeout(fin, quietud);
-            setTimeout(fin, limite);
+            const mirar = () => {
+                const ahora = performance.now();
+                if (corriendo()) ultimoCambio = ahora;
+                if (ahora - ultimoCambio >= quietud || ahora - t0 >= limite) {
+                    obs.disconnect();
+                    listo(Math.round(ahora - t0 - quietud));
+                } else {
+                    setTimeout(mirar, 50);
+                }
+            };
+            setTimeout(mirar, 50);
         })""", [quietud, limite])
 
 
@@ -477,7 +504,7 @@ async def poner_fecha(pg, fecha, n=0):
         await pg.keyboard.type(trozo, delay=90)
     await pg.wait_for_timeout(800)
     await pg.keyboard.press("Escape")
-    await pg.wait_for_timeout(5000)
+    await quieta(pg)
     return True
 
 

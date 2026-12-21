@@ -81,7 +81,7 @@ async def main(url):
         await quieta(pg)
         await desplegable(pg, "Categoría del gasto", "TRANSPORTE")
         await pg.get_by_role("button", name=re.compile("Guardar Gasto de Caja")).click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         await quieta(pg)
         ok("y se puede registrar un gasto", len(datos_actuales()["gastos_caja"]) == antes + 1,
            f"{antes} → {len(datos_actuales()['gastos_caja'])}")
@@ -89,7 +89,7 @@ async def main(url):
         print("\n== confirmar la base ==")
         await pg.get_by_label("Base Inicial en Gaveta ($)").fill("90000")
         await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         await quieta(pg)
         c = config()
         ok("se guarda", c.get("base_caja_inicial") == "90000" and c.get("base_caja_confirmada_fecha") != "2020-01-01", str(c))

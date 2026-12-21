@@ -66,7 +66,7 @@ async def main(url):
         await pg.get_by_label("Contraseña", exact=True).fill(CLAVE)
         await pg.get_by_label("Repite la contraseña").fill(CLAVE)
         await pg.get_by_role("button", name=re.compile("Crear usuario")).click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         await quieta(pg)
         n = usuarios().get(NUEVO, {})
         ok("se crea", n.get("nombre") == "Ana (Asesora)" and n.get("activo") is True, str({k: v for k, v in n.items() if k != "hash"}))
@@ -81,7 +81,7 @@ async def main(url):
         await pg.get_by_role("option", name="Asesor (limitado)").click()
         await quieta(pg)
         await pg.locator(f".st-key-usr_guardar_{otro} button").click()
-        await pg.wait_for_timeout(2000)
+        await quieta(pg)
         await quieta(pg)
         ok("se guarda", usuarios()[otro]["rol"] == "asesor_limitado")
         ok("y queda en el historial",
@@ -105,7 +105,7 @@ async def main(url):
         await pg.locator(f".st-key-usr_c1_{NUEVO} input").fill(CLAVE2)
         await pg.locator(f".st-key-usr_c2_{NUEVO} input").fill(CLAVE2)
         await pg.locator(f".st-key-usr_clave_{NUEVO} button").click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         await quieta(pg)
         h = usuarios()[NUEVO]["hash"]
         ok("el hash cambia y vale la nueva", bcrypt.checkpw(CLAVE2.encode(), h.encode())
@@ -133,7 +133,7 @@ async def main(url):
         await pg.get_by_label("Usuario (Documento)").fill(NUEVO)
         await pg.get_by_label("Contraseña").fill(CLAVE2)
         await pg.get_by_role("button", name=re.compile("Iniciar Sesión")).click()
-        await pg.wait_for_timeout(3000)
+        await quieta(pg)
         await quieta(pg)
         ok("y el usuario nuevo entra con su contraseña",
            "Ana (Asesora)" in await pg.inner_text("body")

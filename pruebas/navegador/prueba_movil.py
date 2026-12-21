@@ -8,7 +8,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (PANEL_FLOTANTE, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, PANEL_FLOTANTE, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -44,7 +44,7 @@ async def ir_a(pg, modulo):
         if not await abrir_menu(pg):
             return False
         await b.first.click(timeout=8000)
-    await pg.wait_for_timeout(5500)
+    await quieta(pg)
     return True
 
 async def main():
@@ -55,12 +55,12 @@ async def main():
         pg = await ctx.new_page()
         err = []; pg.on("pageerror", lambda e: err.append(str(e)))
         print(f"  pantalla: {tel['viewport']['width']}x{tel['viewport']['height']}")
-        await pg.goto(URL, wait_until="networkidle"); await pg.wait_for_timeout(5000)
+        await pg.goto(URL, wait_until="networkidle"); await app_lista(pg)
         if await pg.get_by_label("Usuario").count():
             await pg.get_by_label("Usuario").fill("admin")
             await pg.get_by_label("Contraseña").fill("admin")
             await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click()
-            await pg.wait_for_timeout(8000)
+            await quieta(pg)
         await pg.screenshot(path=f"{S}/movil_inicio.png")
 
         print("\n== el botón flotante del historial (cerrado) ==")
@@ -105,7 +105,7 @@ async def main():
 
         print("\n== el panel abierto ==")
         await ir_a(pg, "Consultorio")
-        await panel.locator("button").locator("visible=true").first.click(); await pg.wait_for_timeout(5000)
+        await panel.locator("button").locator("visible=true").first.click(); await quieta(pg)
         ab = await panel.bounding_box()
         print(f"  panel abierto: {round(ab['width'])}x{round(ab['height'])} en x={round(ab['x'])}")
         ok("abierto cabe en la pantalla",

@@ -79,7 +79,6 @@ async def buscar(pg, texto):
 async def accion(pg, acc, num):
     await pg.locator(f".st-key-bf_{acc}_{num} button").click()
     await quieta(pg)
-    await pg.wait_for_timeout(1500)
 
 
 async def main(url):

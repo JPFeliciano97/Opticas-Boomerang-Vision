@@ -11,7 +11,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (PANEL_FLOTANTE, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, PANEL_FLOTANTE, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -25,19 +25,19 @@ async def main():
         nav = await p.chromium.launch(executable_path=CHROME, args=["--no-sandbox","--headless=new"])
         pg = await (await nav.new_context(viewport={"width":1500,"height":1100})).new_page()
         err=[]; pg.on("pageerror", lambda e: err.append(str(e)))
-        await pg.goto(URL, wait_until="networkidle"); await pg.wait_for_timeout(5000)
+        await pg.goto(URL, wait_until="networkidle"); await app_lista(pg)
         if await pg.get_by_label("Usuario").count():
             await pg.get_by_label("Usuario").fill("admin"); await pg.get_by_label("Contraseña").fill("admin")
             await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click()
-            await pg.wait_for_timeout(8000)
+            await quieta(pg)
         panel = pg.locator(PANEL_FLOTANTE)
         await panel.locator("button").locator("visible=true").first.click()
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
         caja = panel.get_by_role("textbox").first
-        await caja.fill(DOC); await caja.press("Enter"); await pg.wait_for_timeout(3000)
+        await caja.fill(DOC); await caja.press("Enter"); await quieta(pg)
         b = panel.get_by_role("button", name=re.compile("Buscar"))
         if await b.count(): await b.first.click()
-        await pg.wait_for_timeout(8000)
+        await quieta(pg)
         texto = await panel.inner_text()
         print("  --- lo que muestra el panel ---")
         for l in texto.split("\n")[:28]:

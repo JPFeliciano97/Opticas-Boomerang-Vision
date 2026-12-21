@@ -70,7 +70,7 @@ async def escribir(pg, clave, texto):
     caja = pg.locator(f".st-key-{clave} input").first
     await caja.fill(texto)
     await caja.press("Tab")
-    await pg.wait_for_timeout(1500)
+    await quieta(pg)
 
 
 async def main(url):
@@ -83,19 +83,19 @@ async def main(url):
 
         print("== corregir un gasto ==")
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
         base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await base.count():
             await base.first.fill("200000")
             await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
-            await pg.wait_for_timeout(4000)
+            await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Registrar Gasto")).click()
         await quieta(pg)
         await pg.locator(f".st-key-editar_gasto_{ENEL} button").click()
         await quieta(pg)
         await escribir(pg, f"eg_monto_{ENEL}", "90000")
         await pg.locator(f".st-key-eg_guardar_{ENEL} button").click()
-        await pg.wait_for_timeout(3500)
+        await quieta(pg)
         await quieta(pg)
         f = fila("gastos_caja", ENEL, "monto")
         ok("queda el valor de antes y el de después",
@@ -117,7 +117,7 @@ async def main(url):
         await quieta(pg)
         await escribir(pg, f"ec_monto_{COBRO}", "10000")
         await pg.locator(f".st-key-ec_guardar_{COBRO} button").click()
-        await pg.wait_for_timeout(3500)
+        await quieta(pg)
         await quieta(pg)
         f = fila("pagos_saldos", COBRO, "monto_pagado")
         ok("el cobro deja su fila", f and (f["antes"], f["despues"]) == ("100000", "10000"), str(f))
@@ -131,7 +131,6 @@ async def main(url):
         await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Respaldo")).click()
         await quieta(pg)
-        await pg.wait_for_timeout(2500)
         ok("está la sección «Qué se cambió»", "Qué se cambió" in await pg.inner_text("body"))
         # La primera tabla de la página está en otra pestaña de Analítica,
         # escondida: hay que coger la que se ve.
@@ -139,7 +138,7 @@ async def main(url):
         texto = ""
         if await tabla.count():
             await tabla.scroll_into_view_if_needed()
-            await pg.wait_for_timeout(1500)
+            await quieta(pg)
             texto = " | ".join(await tabla.evaluate(
                 """t => [...t.querySelectorAll('[role="gridcell"]')]
                        .map(c => c.getAttribute('aria-label') || c.textContent)"""))

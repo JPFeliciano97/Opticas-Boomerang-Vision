@@ -26,7 +26,7 @@ import sys
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_accion_factura, app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
+from comun import (quieta, app_lista, abrir_accion_factura, app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
                    fuente_app, marco_de_impresion, ok, pdf_para_imprimir,
                    terminar, texto_de_pdf)
 
@@ -38,17 +38,17 @@ FACTURA = "F2700"
 
 async def abrir_reimpresion(pg):
     await pg.goto(URL, wait_until="networkidle")
-    await pg.wait_for_timeout(9000)
+    await app_lista(pg)
     await pg.get_by_role(
         "button", name=re.compile("Óptica y Facturación")).first.click()
-    await pg.wait_for_timeout(5000)
+    await quieta(pg)
     await abrir_accion_factura(pg, "reimprimir")
-    await pg.wait_for_timeout(2500)
+    await quieta(pg)
     await pg.locator(
         'input[aria-label="N° de Factura o Cédula del paciente:"]'
     ).first.fill(FACTURA)
     await pg.keyboard.press("Enter")
-    await pg.wait_for_timeout(8000)
+    await quieta(pg)
 
 
 async def main():
@@ -144,7 +144,7 @@ async def main():
                 catch (e) { window.__pdf = {error: String(e)}; }
                 return "about:blank"; }; }""")
         await marco.locator("#btnImp").click()
-        await pg.wait_for_timeout(3000)
+        await quieta(pg)
 
         pdf = await pg.evaluate("window.__pdf")
         veces = await pg.evaluate("window.__print || 0")

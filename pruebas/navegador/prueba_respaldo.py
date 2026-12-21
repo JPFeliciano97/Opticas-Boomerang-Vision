@@ -14,7 +14,7 @@ import sys
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
+from comun import (quieta, app_lista, app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
                    fuente_app, no_se_pudo, ok, terminar)
 
 BASE = None
@@ -40,13 +40,13 @@ async def main(url):
         errores = []
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await pg.goto(url, wait_until="networkidle")
-        await pg.wait_for_timeout(9000)
+        await app_lista(pg)
 
         await pg.get_by_role(
             "button", name=re.compile("Configuración")).first.click()
-        await pg.wait_for_timeout(8000)
+        await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Respaldo")).click()
-        await pg.wait_for_timeout(3000)
+        await quieta(pg)
 
         cuerpo = await pg.inner_text("body")
         ok("la pestaña dice cuántas tablas lleva",
@@ -57,7 +57,7 @@ async def main(url):
 
         await pg.get_by_role(
             "button", name=re.compile("Generar Respaldo Completo")).click()
-        await pg.wait_for_timeout(15000)
+        await quieta(pg)
 
         cuerpo = await pg.inner_text("body")
         print("  " + " | ".join(l.strip() for l in cuerpo.split("\n")

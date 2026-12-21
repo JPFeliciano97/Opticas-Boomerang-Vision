@@ -8,7 +8,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador,
                    fuente_app, ok, quieta, terminar)
 
@@ -30,7 +30,7 @@ async def m():
         pg = await b.new_page(viewport={"width":1500,"height":1100}, device_scale_factor=2)
         err=[]; pg.on("pageerror", lambda e: err.append(str(e)))
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(11000)
+        await app_lista(pg)
 
         # Los iconos de Streamlit Cloud ("Manage app" y el distintivo)
         # viven pegados a la esquina de abajo a la derecha y en local no
@@ -88,26 +88,26 @@ async def m():
 
         print("\n== Escribo en la historia clinica ==")
         await pg.get_by_role("button", name=re.compile("Consultorio")).first.click()
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
         caja_doc = pg.locator('input[aria-label="Documento de Identidad:"]')
         if not await caja_doc.count():
             cajas = pg.get_by_role("textbox")
             caja_doc = cajas.first
         await caja_doc.first.fill("1000000000")
-        await pg.keyboard.press("Tab"); await pg.wait_for_timeout(5000)
+        await pg.keyboard.press("Tab"); await quieta(pg)
         # Un campo cualquiera de la consulta
         escrito = None
         for etq in ("Motivo de Consulta:", "Motivo de Consulta", "Último Control:"):
             c = pg.locator(f'input[aria-label="{etq}"], textarea[aria-label="{etq}"]')
             if await c.count():
                 await c.first.fill("CONTROL ANUAL DE PRUEBA")
-                await pg.keyboard.press("Tab"); await pg.wait_for_timeout(2500)
+                await pg.keyboard.press("Tab"); await quieta(pg)
                 escrito = etq; break
         ok("pude escribir en un campo de la consulta", escrito is not None, f"campo={escrito}")
 
         print("\n== Abro el panel y busco a OTRO paciente ==")
         await pg.locator(PANEL).get_by_role("button").first.click()
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
         ok("el panel se abrio",
            await pg.locator(PANEL).get_by_role("textbox").count() > 0)
         caja2 = await pg.locator(PANEL).bounding_box()
@@ -134,7 +134,7 @@ async def m():
         # comprobacion pasaria siempre sin mirar nada. Se encoge la
         # ventana para que haya scroll de verdad.
         await pg.set_viewport_size({"width": 1500, "height": 420})
-        await pg.wait_for_timeout(1500)
+        await quieta(pg)
         bajado = await pg.locator(PANEL).first.evaluate("""el => {
             // Se baja del todo lo que se pueda bajar: el panel y el
             // cuerpo. Asi, si el que se desplaza vuelve a ser el panel
@@ -166,12 +166,12 @@ async def m():
         busc = pg.locator(PANEL).get_by_role("textbox").first
         await busc.fill("1000000001")
         await pg.keyboard.press("Enter")
-        await pg.wait_for_timeout(7000)
+        await quieta(pg)
         try:
             bb = pg.locator(PANEL).get_by_role("button", name=re.compile("Buscar"))
             if await bb.count(): await bb.first.click()
         except Exception: pass
-        await pg.wait_for_timeout(7000)
+        await quieta(pg)
         texto_panel = await pg.locator(PANEL).inner_text()
         # Con un solo resultado la app abre su ficha directamente, sin
         # pasar por la lista de coincidencias.
@@ -190,7 +190,7 @@ async def m():
         # ventana encogida -- con el panel vacio el contenido no da de si
         # y el techo no manda, asi que la comprobacion pasaria sola.
         await pg.set_viewport_size({"width": 1500, "height": 420})
-        await pg.wait_for_timeout(1500)
+        await quieta(pg)
         arriba = await pg.locator(PANEL).first.evaluate("""el => {
             const r = el.getBoundingClientRect();
             const c = el.querySelector('.st-key-bv_flotante_cuerpo');
@@ -229,7 +229,7 @@ async def m():
         ok("Consultorio ya no tiene pestaña Historial",
            not any("Historial" in t for t in pestanas), f"{pestanas}")
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
         pest2 = [t.strip() for t in await pg.get_by_role("tab").all_inner_texts()]
         print(f"  pestañas de Facturación: {pest2}")
         ok("Facturación ya no tiene pestaña Historial",

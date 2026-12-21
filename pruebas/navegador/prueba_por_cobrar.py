@@ -108,7 +108,6 @@ async def main(url, esperado):
         await entrar(pg, url)
         await pg.get_by_role("button", name=re.compile("Analítica")).first.click()
         await quieta(pg)
-        await pg.wait_for_timeout(3000)
 
         print("== la cifra y su desplegable ==")
         # Más abajo, en una pestaña del mismo módulo, hay OTRA cifra que
@@ -142,7 +141,7 @@ async def main(url, esperado):
 
         print("\n== lo que hay dentro ==")
         await etiqueta.first.click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         tabla = (pg.locator('[data-testid="stExpander"]')
                  .filter(has_text=re.compile(r"Ver las \d+ facturas"))
                  .locator('[data-testid="stDataFrame"]'))
@@ -188,7 +187,7 @@ async def main(url, esperado):
         # pegado a «Por cobrar», no al final de la pila ni después del
         # texto de lo recaudado.
         await pg.set_viewport_size({"width": 390, "height": 844})
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         caja_m = await metrica.first.bounding_box()
         caja_e = await etiqueta.first.bounding_box()
         caja_t = await pg.get_by_text(

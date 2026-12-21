@@ -69,7 +69,7 @@ def venta(num):
 
 async def guardar(pg):
     await pg.get_by_role("button", name=re.compile("Guardar Cambios")).click()
-    await pg.wait_for_timeout(2500)
+    await quieta(pg)
     await quieta(pg)
 
 

@@ -13,7 +13,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_accion_factura, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_accion_factura, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -43,7 +43,7 @@ async def esc(pg, et, v):
         return False
     await i.first.fill(v)
     await i.first.press("Tab")
-    await pg.wait_for_timeout(2300)
+    await quieta(pg)
     return True
 
 
@@ -58,11 +58,11 @@ async def main():
         err = []
         pg.on("pageerror", lambda e: err.append(str(e)))
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(10000)
+        await app_lista(pg)
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         await esc(pg, "🔍 Buscar Cédula del Paciente:", "1000000000")
-        await pg.wait_for_timeout(3500)
+        await quieta(pg)
 
         num = await pg.locator(
             'input[aria-label="N° de Factura"]').first.input_value()
@@ -82,7 +82,7 @@ async def main():
                 op = pg.get_by_role("option", name=re.compile("KNM28"))
                 if await op.count():
                     await op.first.click()
-                    await pg.wait_for_timeout(3000)
+                    await quieta(pg)
                     elegido = True
                     break
                 await pg.keyboard.press("Escape")
@@ -94,7 +94,7 @@ async def main():
 
         btn = pg.get_by_role("button", name=re.compile("Generar Factura y Órdenes"))
         await btn.first.click()
-        await pg.wait_for_timeout(11000)
+        await quieta(pg)
         print("· avisos:", [a.replace("\n", " ")[:120]
                             for a in await pg.locator('[data-testid="stAlert"]').all_inner_texts()][:3])
 
@@ -111,7 +111,7 @@ async def main():
 
         # --- anular ---
         await abrir_accion_factura(pg, "anular")
-        await pg.wait_for_timeout(3000)
+        await quieta(pg)
         # Por el nombre parcial: la etiqueta de verdad es "Escribe el N°
         # de Factura a Anular:". Buscandola completa y mal escrita, la
         # prueba no encontraba el campo y se saltaba TODA la anulacion
@@ -125,7 +125,7 @@ async def main():
         else:
             await caja.first.fill(num)
             await pg.keyboard.press("Enter")
-            await pg.wait_for_timeout(6000)
+            await quieta(pg)
             # La casilla que hay que marcar es la del "entiendo que es
             # irreversible": el boton de confirmar no aparece hasta que
             # esta puesta. Antes se marcaba la PRIMERA casilla visible
@@ -139,7 +139,7 @@ async def main():
                 texto = await chk.nth(k).inner_text()
                 if "irreversible" in texto.lower() or "anular" in texto.lower():
                     await chk.nth(k).locator("label").first.click()
-                    await pg.wait_for_timeout(2500)
+                    await quieta(pg)
                     marcada = True
                     break
             ok("se puede marcar el 'entiendo que es irreversible'", marcada,
@@ -151,7 +151,7 @@ async def main():
             ok("y el boton para confirmar la anulacion", bool(bv))
             if bv:
                 await bt.nth(bv[-1]).click()
-                await pg.wait_for_timeout(9000)
+                await quieta(pg)
             print("· avisos:", [a.replace("\n", " ")[:130]
                                 for a in await pg.locator('[data-testid="stAlert"]').all_inner_texts()][:3])
 

@@ -12,7 +12,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
+from comun import (quieta, app_lista, app_corriendo, carpeta_salida, exige_navegador,  # noqa: E402
                    ok, poner_fecha, terminar)
 
 BASE = "db_caja.json"
@@ -43,14 +43,14 @@ async def main():
         err = []
         pg.on("pageerror", lambda e: err.append(str(e)))
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(9000)
+        await app_lista(pg)
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
         # El módulo pide confirmar la base en gaveta antes de dejar ver nada.
         conf = pg.get_by_role("button", name=re.compile("Confirmar base de hoy"))
         if await conf.count():
             await conf.first.click()
-            await pg.wait_for_timeout(7000)
+            await quieta(pg)
 
         # El día 20 se cobró un abono de 100.000 en efectivo; el 25, un
         # recaudo de 200.000 por banco. Cada movimiento tiene que

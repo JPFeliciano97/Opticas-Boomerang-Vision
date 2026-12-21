@@ -3,7 +3,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (PANEL_FLOTANTE, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, PANEL_FLOTANTE, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -25,13 +25,13 @@ async def main():
         errores = []
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(4000)
+        await app_lista(pg)
         # entrar
         if await pg.get_by_label("Usuario").count():
             await pg.get_by_label("Usuario").fill("admin")
             await pg.get_by_label("Contraseña").fill("admin")
             await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click()
-            await pg.wait_for_timeout(6000)
+            await quieta(pg)
 
         # 3 en Facturación: Cobrar, Anular, Editar y Reimprimir viven
         # dentro de «Buscar Factura».

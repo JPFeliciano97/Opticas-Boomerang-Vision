@@ -53,12 +53,12 @@ async def main(url):
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await entrar(pg, url)
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await base.count():
             await base.first.fill("200000")
             await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
-            await pg.wait_for_timeout(5000)
+            await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Registrar Gasto")).click()
         await quieta(pg)
 
@@ -78,7 +78,7 @@ async def main(url):
         await pg.locator(f".st-key-eg_anular_ok_{PARQUEADERO} label").click()
         await quieta(pg)
         await boton.click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         await quieta(pg)
         g = gasto(PARQUEADERO)
         ok("queda ANULADO en la base, no se borra", g.get("estado") == "ANULADO", str(g.get("estado")))
@@ -95,7 +95,7 @@ async def main(url):
         ok("el de laboratorio anulado no se recupera aquí",
            await pg.locator(f".st-key-recuperar_gasto_{DE_LAB_ANULADO}").count() == 0)
         await pg.locator(f".st-key-recuperar_gasto_{PARQUEADERO} button").click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         await quieta(pg)
         ok("vuelve a ACTIVO", gasto(PARQUEADERO).get("estado") == "ACTIVO")
         ok("y a la lista", await pg.locator(f".st-key-editar_gasto_{PARQUEADERO}").count() == 1)

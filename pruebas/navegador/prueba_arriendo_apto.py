@@ -9,7 +9,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -40,32 +40,32 @@ async def main():
         nav = await p.chromium.launch(executable_path=CHROME, args=["--no-sandbox","--headless=new"])
         pg = await (await nav.new_context(viewport={"width":1500,"height":1250})).new_page()
         err=[]; pg.on("pageerror", lambda e: err.append(str(e)))
-        await pg.goto(URL, wait_until="networkidle"); await pg.wait_for_timeout(5000)
+        await pg.goto(URL, wait_until="networkidle"); await app_lista(pg)
         if await pg.get_by_label("Usuario").count():
             await pg.get_by_label("Usuario").fill("admin"); await pg.get_by_label("Contraseña").fill("admin")
-            await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await pg.wait_for_timeout(8000)
+            await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await quieta(pg)
 
         print("\n== la categoria existe al registrar un gasto ==")
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
-        await pg.wait_for_timeout(7000)
+        await quieta(pg)
         # Cuadre de Caja no enseña nada hasta confirmar la base en
         # gaveta del día: es una puerta del módulo, no un fallo.
         _base = pg.get_by_label("Base Inicial en Gaveta ($)").locator("visible=true")
         if await _base.count():
             await _base.first.fill("200000")
             await pg.get_by_role("button", name=re.compile("Confirmar base de hoy")).first.click()
-            await pg.wait_for_timeout(7000)
+            await quieta(pg)
         # El registro de gastos vive en una pestaña dentro del módulo.
         _tg = pg.get_by_role("tab", name=re.compile("Registrar Gasto"))
         if await _tg.count():
-            await _tg.first.click(); await pg.wait_for_timeout(4000)
+            await _tg.first.click(); await quieta(pg)
         # Los gastos MENSUALES son los que llevan categoría.
         _rm = pg.get_by_role("radio", name=re.compile("Mensual"))
         if await _rm.count():
-            await _rm.first.click(force=True); await pg.wait_for_timeout(4500)
+            await _rm.first.click(force=True); await quieta(pg)
         sel = pg.get_by_label("Categoría del gasto", exact=True).locator("visible=true").first
         if await sel.count():
-            await sel.click(); await pg.wait_for_timeout(1500)
+            await sel.click(); await quieta(pg)
             cats = [t.strip() for t in await pg.get_by_role("option").all_inner_texts()]
             await pg.keyboard.press("Escape"); await pg.wait_for_timeout(800)
             print(f"  categorias: {cats}")
@@ -76,13 +76,13 @@ async def main():
             # El atajo: al elegir el concepto, la categoria se pone sola.
             _conc = pg.get_by_label("Concepto / Descripción del Gasto",
                                     exact=True).locator("visible=true").first
-            await _conc.click(); await pg.wait_for_timeout(1500)
+            await _conc.click(); await quieta(pg)
             _ops = [t.strip() for t in await pg.get_by_role("option").all_inner_texts()]
             ok("hay un atajo «ARRIENDO APTO» entre los conceptos",
                any("ARRIENDO APTO" in o for o in _ops), str(_ops[:4]))
             if any("ARRIENDO APTO" in o for o in _ops):
                 await pg.get_by_role("option", name=re.compile("ARRIENDO APTO")).first.click()
-                await pg.wait_for_timeout(4500)
+                await quieta(pg)
                 _cat_puesta = await pg.get_by_label(
                     "Categoría del gasto", exact=True).locator("visible=true").first.input_value()
                 ok("al elegirlo, la categoría se pone sola",
@@ -92,9 +92,9 @@ async def main():
 
         print("\n== en «A quién le pagas» cuenta mitad a cada uno ==")
         await pg.get_by_role("button", name=re.compile("Analítica")).first.click()
-        await pg.wait_for_timeout(8000)
+        await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Nómina")).first.click()
-        await pg.wait_for_timeout(7000)
+        await quieta(pg)
         c = await celdas(pg)
         print(f"  celdas: {c[:26]}")
         cuerpo = await pg.inner_text("body")

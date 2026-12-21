@@ -3,7 +3,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -28,11 +28,11 @@ async def cargar(pg, doc):
     # foco o se pulsa Enter. Sin esto, el clic en Buscar llegaba con el
     # documento ANTERIOR y la prueba medía la busqueda equivocada.
     await caja.press("Enter")
-    await pg.wait_for_timeout(4000)
+    await quieta(pg)
     ok(f"el campo quedo con {doc}", (await caja.input_value()) == doc,
        await caja.input_value())
     await pg.get_by_role("button", name="Buscar", exact=True).first.click()
-    await pg.wait_for_timeout(6000)
+    await quieta(pg)
 
 async def main():
     async with async_playwright() as p:
@@ -42,14 +42,14 @@ async def main():
         errores = []
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(4000)
+        await app_lista(pg)
         if await pg.get_by_label("Usuario").count():
             await pg.get_by_label("Usuario").fill("admin")
             await pg.get_by_label("Contraseña").fill("admin")
             await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click()
-            await pg.wait_for_timeout(6000)
+            await quieta(pg)
         await pg.get_by_role("button", name=re.compile("Consultorio")).first.click()
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
 
         print("\n== 1. Paciente registrado con historia: la formula se carga ==")
         await cargar(pg, "1000000001")
@@ -57,7 +57,7 @@ async def main():
            "CARLOS" in (await valor(pg, "Nombre Completo *")).upper(),
            await valor(pg, "Nombre Completo *"))
         await pg.get_by_role("tab", name=re.compile("Refracción")).first.click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         leido = {e: await valor(pg, e) for e in
                  ("Esfera OD", "Cilindro OD", "Eje OD", "Esfera OI", "Cilindro OI", "Eje OI")}
         print(f"  campos: {leido}")
@@ -76,13 +76,13 @@ async def main():
 
         print("\n== 2. Documento que solo esta en el registro antiguo ==")
         await pg.get_by_role("tab", name=re.compile("Admisión")).first.click()
-        await pg.wait_for_timeout(1500)
+        await quieta(pg)
         await cargar(pg, "1000000020")
         cuerpo = await pg.inner_text("body")
         ok("avisa que lo encontro en el registro antiguo",
            "registro antiguo" in cuerpo, "")
         await pg.get_by_role("tab", name=re.compile("Refracción")).first.click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         leido2 = {e: await valor(pg, e) for e in
                   ("Esfera OD", "Cilindro OD", "Eje OD", "Esfera OI", "Cilindro OI", "Eje OI")}
         print(f"  campos: {leido2}")
@@ -93,10 +93,10 @@ async def main():
 
         print("\n== 3. Solo hay formula de CERCA: NO se siembra en los campos de lejos ==")
         await pg.get_by_role("tab", name=re.compile("Admisión")).first.click()
-        await pg.wait_for_timeout(1500)
+        await quieta(pg)
         await cargar(pg, "1000000021")
         await pg.get_by_role("tab", name=re.compile("Refracción")).first.click()
-        await pg.wait_for_timeout(2500)
+        await quieta(pg)
         leido3 = {e: await valor(pg, e) for e in ("Esfera OD", "Esfera OI")}
         print(f"  campos: {leido3}")
         ok("no mete la formula de cerca en los campos de lejos",
@@ -110,7 +110,7 @@ async def main():
 
         print("\n== 4. El aviso se va al cambiar de modulo ==")
         await pg.get_by_role("button", name=re.compile("Inventario|Caja|Reportes")).first.click()
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
         # Con datos cargados, salir del modulo pide confirmacion. Eso ya
         # pasaba antes de este cambio (el nombre y el documento tambien
         # cuentan como "algo escrito"), asi que la prueba confirma.
@@ -118,9 +118,9 @@ async def main():
         if await salir.count():
             print("  (salta el aviso de cambios sin guardar, como se espera)")
             await salir.first.click()
-            await pg.wait_for_timeout(5000)
+            await quieta(pg)
         await pg.get_by_role("button", name=re.compile("Consultorio")).first.click()
-        await pg.wait_for_timeout(6000)
+        await quieta(pg)
         cuerpo = await pg.inner_text("body")
         ok("ya no queda el aviso de la graduacion anterior",
            "graduación anterior" not in cuerpo)

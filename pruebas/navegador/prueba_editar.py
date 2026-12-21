@@ -13,7 +13,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_accion_factura, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_accion_factura, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -34,11 +34,11 @@ async def main():
         pg.on("pageerror", lambda e: err.append(str(e)))
 
         await pg.goto(URL, wait_until="networkidle")
-        await pg.wait_for_timeout(9000)
+        await app_lista(pg)
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         await abrir_accion_factura(pg, "editar")
-        await pg.wait_for_timeout(4000)
+        await quieta(pg)
 
         # Se elige con un botón "Editar" dentro de la tarjeta de cada factura
         botones = pg.get_by_role("button", name=re.compile("Editar"))
@@ -63,7 +63,7 @@ async def main():
             await b.close()
             return
         await elegido.click()
-        await pg.wait_for_timeout(6500)
+        await quieta(pg)
 
         cuerpo = await pg.inner_text("body")
         ok("se abre el formulario de edicion", "Editando Factura" in cuerpo)
@@ -96,12 +96,12 @@ async def main():
             inp = pg.locator(f'input[aria-label="{et_od}"]')
             await inp.fill("-2.25")
             await inp.press("Tab")
-            await pg.wait_for_timeout(1500)
+            await quieta(pg)
 
         guardar = pg.get_by_role("button", name=re.compile("Guardar Cambios"))
         ok("existe el boton de guardar los cambios", await guardar.count() > 0)
         await guardar.first.click()
-        await pg.wait_for_timeout(8000)
+        await quieta(pg)
 
         exc = await pg.locator('[data-testid="stException"]').all_inner_texts()
         cuerpo = await pg.inner_text("body")

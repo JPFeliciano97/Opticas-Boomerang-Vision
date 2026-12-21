@@ -65,7 +65,7 @@ async def confirmacion(pg, clave):
 async def factura_de_laboratorio(pg):
     print("== factura de laboratorio ==")
     await pg.get_by_role("button", name=re.compile("Pagos a Laboratorios")).first.click()
-    await pg.wait_for_timeout(3000)
+    await quieta(pg)
     await pg.get_by_role("tab", name=re.compile("Registrar factura")).click()
     await quieta(pg)
 
@@ -97,7 +97,7 @@ async def factura_de_laboratorio(pg):
     caja = await confirmacion(pg, "confirmar_factura_lab")
     ok("el resumen trae el total corregido", "$152.000" in await caja.inner_text())
     await caja.get_by_role("button", name=re.compile("Sí, registrar")).click()
-    await pg.wait_for_timeout(2500)
+    await quieta(pg)
     await quieta(pg)
     nuevas = [f for f in facturas_lab() if f.get("numero_factura_lab") == "LB-9001"]
     ok("«Sí» la guarda una vez", len(nuevas) == 1 and len(facturas_lab()) == antes + 1,
@@ -125,7 +125,7 @@ async def factura_de_laboratorio(pg):
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
     caja = await confirmacion(pg, "confirmar_factura_lab")
     await caja.get_by_role("button", name=re.compile("Sí, registrar")).click()
-    await pg.wait_for_timeout(2500)
+    await quieta(pg)
     await quieta(pg)
     ok("no se duplica",
        len([f for f in facturas_lab() if f.get("numero_factura_lab") == "LB-9002"]) == 1)
@@ -134,7 +134,7 @@ async def factura_de_laboratorio(pg):
 async def venta_menor(pg):
     print("\n== venta menor ==")
     await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
-    await pg.wait_for_timeout(3000)
+    await quieta(pg)
     await pg.get_by_role("tab", name=re.compile("Venta Menor")).click()
     await quieta(pg)
 
@@ -166,7 +166,7 @@ async def venta_menor(pg):
     caja = await confirmacion(pg, "confirmar_venta_menor")
     ok("el resumen trae la cantidad corregida", "$18.000" in await caja.inner_text())
     await caja.get_by_role("button", name=re.compile("Sí, registrar")).click()
-    await pg.wait_for_timeout(2500)
+    await quieta(pg)
     await quieta(pg)
     nuevas = menores()[antes:] if len(menores()) > antes else []
     ok("«Sí» la guarda una vez", len(menores()) == antes + 1, str(len(menores()) - antes))

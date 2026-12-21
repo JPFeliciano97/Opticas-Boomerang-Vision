@@ -9,7 +9,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
+from comun import (app_lista, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
 
@@ -40,7 +40,7 @@ async def elegir(pg, etiqueta, texto):
     sel = pg.get_by_label(etiqueta, exact=True).locator("visible=true").first
     await sel.click(); await pg.wait_for_timeout(1200)
     await pg.get_by_role("option", name=re.compile(re.escape(texto))).first.click()
-    await pg.wait_for_timeout(5000)
+    await quieta(pg)
     for _ in range(8):
         if not await pg.get_by_role("option").count(): break
         await pg.keyboard.press("Escape"); await pg.wait_for_timeout(400)
@@ -50,14 +50,14 @@ async def main():
         nav = await p.chromium.launch(executable_path=CHROME, args=["--no-sandbox","--headless=new"])
         pg = await (await nav.new_context(viewport={"width":1500,"height":1200})).new_page()
         err=[]; pg.on("pageerror", lambda e: err.append(str(e)))
-        await pg.goto(URL, wait_until="networkidle"); await pg.wait_for_timeout(5000)
+        await pg.goto(URL, wait_until="networkidle"); await app_lista(pg)
         if await pg.get_by_label("Usuario").count():
             await pg.get_by_label("Usuario").fill("admin"); await pg.get_by_label("Contraseña").fill("admin")
-            await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await pg.wait_for_timeout(8000)
+            await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await quieta(pg)
         await pg.get_by_role("button", name=re.compile("Pagos a Laboratorios")).first.click()
-        await pg.wait_for_timeout(7000)
+        await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Historial")).first.click()
-        await pg.wait_for_timeout(5000)
+        await quieta(pg)
         cuerpo = await pg.inner_text("body")
 
         print("\n== lo que hay al entrar ==")
