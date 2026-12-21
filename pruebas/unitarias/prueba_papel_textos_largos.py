@@ -60,6 +60,16 @@ ns = {"re": re, "os": os, "datetime": datetime.datetime, "timezone": datetime.ti
       "timedelta": datetime.timedelta, "time": datetime.time, "FPDF": PapelQueMide,
       "unicodedata": unicodedata, "difflib": difflib, "calendar": calendar,
       "base64": base64, "io": io, "urllib": urllib, "_html": _html}
+class _StFalso:
+    """Lo único de streamlit que necesitan las funciones de dibujo: el
+    decorador de caché, que aquí no hace nada."""
+    @staticmethod
+    def cache_data(*a, **k):
+        return (lambda f: f) if not a or not callable(a[0]) else a[0]
+
+
+ns["st"] = _StFalso()
+ns["json"] = __import__("json")
 for t in trozos:
     try:
         exec(t, ns)
@@ -117,6 +127,20 @@ ok("sin saber quién atendió, la firma el director, como siempre",
    ns["profesional_de_la_receta"]({})["firma"] == "Mateo F. Feliciano L.")
 ok("ni si quien atendió no tiene su tarjeta anotada",
    ns["profesional_de_la_receta"]({"profesional_usuario": "otro"})["tarjeta"] == "1022396649")
+
+print("\n== el listado de control de calidad ==")
+fila = ("21/12/2026 17:30", "5612", NOMBRE, "CC 1020304050", "-3.25 -1.75 x 175°", "-2.75 -2.00 x 5°",
+        "+2.50", "LABORATORIO OFTALMICO DEL SUR", "INVIMA 2019DM-0012345-R1", "L-2026-0457-AB",
+        "NO CUMPLE", "EL EJE DEL OJO DERECHO LLEGÓ A 20 GRADOS Y SE PIDIÓ A 10", "Dra. Ana María")
+datos = ns["pdf_listado_calidad"](tuple([fila] * 30), "Diciembre 2026", "{}")
+paginas = datos.count(b"/Type /Page") - datos.count(b"/Type /Pages")
+ok("30 controles, en 3 hojas de 14", paginas == 3, str(paginas))
+pdf_l = PapelQueMide(orientation="L", unit="mm", format="Letter")
+ns_l = dict(ns, FPDF=lambda *a, **k: pdf_l)
+exec(next(t for t in trozos if t.lstrip().startswith(("@st.cache_data(ttl=300, show_spinner=False, max_entries=20)\ndef pdf_listado_calidad",
+                                                    "def pdf_listado_calidad"))), ns_l)
+ns_l["pdf_listado_calidad"](tuple([fila] * 15), "Diciembre 2026", "{}")
+ok("y en el listado ningún texto se sale de su casilla", not pdf_l.desbordes, str(pdf_l.desbordes[:4]))
 
 print("\n== la casilla ajustada ==")
 pdf = PapelQueMide(orientation="P", unit="mm", format="Letter")

@@ -158,8 +158,9 @@ async def admin(url, app):
         destino = carpeta_salida() / descarga.suggested_filename
         await descarga.save_as(str(destino))
         libro = openpyxl.load_workbook(io.BytesIO(destino.read_bytes()))
-        ok("el informe trae indicadores, historias por completar y trazabilidad",
-           libro.sheetnames == ["Indicadores", "Historias por completar", "Trazabilidad"], str(libro.sheetnames))
+        ok("el informe trae indicadores, historias por completar, trazabilidad y control de calidad",
+           libro.sheetnames == ["Indicadores", "Historias por completar", "Trazabilidad", "Control de calidad"],
+           str(libro.sheetnames))
         ind = {r[0]: r[1] for r in libro["Indicadores"].iter_rows(min_row=2, values_only=True)}
         ok("con las mismas cifras de la pantalla", ind.get("Consultas") == 3 and ind.get("Primera vez") == 2
            and ind.get("H52.1 Miopía") == 1, str(ind))

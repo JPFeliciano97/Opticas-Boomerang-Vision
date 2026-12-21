@@ -1,0 +1,206 @@
+"""
+El formato de control de calidad se llena solo; lo único que se escribe
+es el lote.
+
+  · El registro sanitario se anota una vez por laboratorio, en
+    Configuración › Laboratorios.
+  · En Control de Trabajos, un trabajo «Recibido en Óptica» avisa de que
+    le falta el control; «Cumple» pide el lote y nada más, y guarda el
+    registro sanitario del laboratorio, quién revisó y cuándo.
+  · El formato en PDF trae la fórmula, el lente, el laboratorio, la orden,
+    el registro sanitario, el lote, el paciente y el resultado.
+  · «No cumple» pide qué no cumple y devuelve el trabajo al laboratorio.
+  · Dirección Científica cuenta entregadas con control y devueltas, y da
+    los formatos del mes en un PDF.
+"""
+import asyncio
+import io
+import json
+import pathlib
+import re
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+
+import openpyxl
+from playwright.async_api import async_playwright
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
+from comun import (DATOS, app_corriendo, carpeta_salida, entrar, exige_navegador,  # noqa: E402
+                   ok, quieta, terminar, texto_de_pdf)
+
+CO = timezone(timedelta(hours=-5))
+HOY = datetime.now(CO).date()
+BUENO, MALO = "F2702", "F2706"
+REGISTRO = "INVIMA 2019DM-0012345"
+
+
+def base(carpeta):
+    db = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
+    for l in db["laboratorios"]:
+        l["registro_sanitario"] = None
+    for v in db["ventas_facturacion"]:
+        if v["numero_factura"] in (BUENO, MALO):
+            v.update(laboratorio="FALCON", numero_orden_lab="ORD-" + v["numero_factura"],
+                     estado_lab="Recibido en Óptica", rx_final_od="-2.00 -1.00 x 10°",
+                     rx_final_oi="-1.75", adicion="+2.00", dp="31/32", altura_focal="18 MM",
+                     fecha_venta=f"{HOY.isoformat()}T09:00:00-05:00",
+                     descripcion="PROGRESIVO DIGITAL ANTIRREFLEJO + MONTURA REF. DZM110")
+    db["control_calidad"] = []
+    ruta = pathlib.Path(carpeta) / "calidad.json"
+    ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+    return ruta
+
+
+async def texto(pg):
+    return (await pg.inner_text('[data-testid="stMain"]')).replace("**", "")
+
+
+async def buscar(pg, num):
+    caja = pg.get_by_label(re.compile("Buscar por N° Factura"))
+    await caja.fill(num)
+    await caja.press("Enter")
+    await quieta(pg)
+
+
+async def main(url, app):
+    async with async_playwright() as p:
+        nav = await p.chromium.launch(executable_path=exige_navegador())
+        pg = await nav.new_page(viewport={"width": 1450, "height": 1400}, accept_downloads=True)
+        errores = []
+        pg.on("pageerror", lambda e: errores.append(str(e)))
+        await entrar(pg, url)
+        lateral = pg.locator('[data-testid="stSidebar"]')
+
+        print("== el registro sanitario, una vez por laboratorio ==")
+        await lateral.get_by_role("button", name=re.compile("Configuración")).click()
+        await quieta(pg)
+        await pg.get_by_role("tab", name=re.compile("Laboratorios")).click()
+        await quieta(pg)
+        ok("dice qué laboratorio no tiene registro sanitario", "Sin registro sanitario" in await texto(pg))
+        falcon = next(l for l in app.tabla("laboratorios") if l["nombre"] == "FALCON")["id"]
+        tarjeta = pg.locator(f".st-key-tarjeta_lab_{falcon}")
+        await tarjeta.get_by_role("button", name=re.compile("Registro sanitario")).click()
+        await pg.wait_for_timeout(400)
+        caja = pg.locator(f".st-key-rs_lab_{falcon} input")
+        await caja.fill(REGISTRO.lower())
+        await caja.press("Tab")
+        await quieta(pg)
+        await pg.locator(f".st-key-btn_rs_{falcon} button").click()
+        await quieta(pg)
+        lab = next(l for l in app.tabla("laboratorios") if l["nombre"] == "FALCON")
+        ok("queda guardado en el laboratorio", lab.get("registro_sanitario") == REGISTRO,
+           str(lab.get("registro_sanitario")))
+
+        print("\n== en Control de Trabajos: solo el lote ==")
+        await lateral.get_by_role("button", name=re.compile("Control de Trabajos")).click()
+        await quieta(pg)
+        await buscar(pg, BUENO)
+        t = await texto(pg)
+        ok("avisa de que falta el control de calidad", "Falta el control de calidad" in t)
+        ok("con el registro sanitario del laboratorio ya puesto", f"Registro sanitario de FALCON: {REGISTRO}" in t)
+        await pg.locator(f".st-key-cc_cumple_{BUENO} button").click()
+        await quieta(pg)
+        ok("sin lote no se guarda", "Escribe el lote" in await texto(pg) and not app.tabla("control_calidad"))
+        caja = pg.locator(f".st-key-cc_lote_{BUENO} input")
+        await caja.fill("l-2026-0457")
+        await caja.press("Tab")
+        await quieta(pg)
+        await pg.locator(f".st-key-cc_cumple_{BUENO} button").click()
+        await quieta(pg)
+        cc = app.tabla("control_calidad")
+        ok("se guarda con el lote, el registro, el laboratorio y quién revisó",
+           len(cc) == 1 and cc[0].get("lote") == "L-2026-0457" and cc[0].get("registro_sanitario") == REGISTRO
+           and cc[0].get("laboratorio") == "FALCON" and cc[0].get("resultado") == "CUMPLE"
+           and cc[0].get("verificado_por") == "Dr. Mateo F.", str(cc))
+        await buscar(pg, BUENO)
+        t = await texto(pg)
+        ok("la tarjeta lo dice, y ya no avisa", "Control de calidad: cumple · lote L-2026-0457" in t
+           and "Falta el control de calidad" not in t)
+
+        async with pg.expect_download(timeout=60000) as espera:
+            await pg.locator(f".st-key-cc_pdf_{BUENO} button").click()
+        papel = texto_de_pdf(pathlib.Path(await (await espera.value).path()).read_bytes())
+        (carpeta_salida() / "control_calidad.txt").write_text(papel, encoding="utf-8")
+        for que, buscado in (("el título", "FORMATO DE CONTROL DE CALIDAD"), ("el lote", "L-2026-0457"),
+                             ("el registro sanitario", REGISTRO), ("el laboratorio y la orden", "ORD-F2702"),
+                             ("la fórmula", "-2.00"), ("el cilindro y el eje", "10°"),
+                             ("la adición", "+2.00"), ("la DNP", "32"), ("la altura", "18 MM"),
+                             ("el lente", "PROGRESIVO DIGITAL"), ("el resultado", "CUMPLE"),
+                             ("quién revisó", "Dr. Mateo F."), ("el director científico", "T.P. 1022396649")):
+            ok(f"el formato trae {que}", buscado in papel, papel[:300] if que == "el título" else "")
+
+        print("\n== si no cumple, vuelve al laboratorio ==")
+        await buscar(pg, MALO)
+        await pg.get_by_role("button", name=re.compile("No cumple")).first.click()
+        await pg.wait_for_timeout(400)
+        await pg.locator(f".st-key-cc_devolver_{MALO} button").click()
+        await quieta(pg)
+        ok("sin decir qué no cumple no se devuelve", "Escribe qué no cumple" in await pg.inner_text("body")
+           and len(app.tabla("control_calidad")) == 1)
+        if not await pg.locator(f".st-key-cc_motivo_{MALO} textarea").is_visible():
+            await pg.get_by_role("button", name=re.compile("No cumple")).first.click()
+            await pg.wait_for_timeout(400)
+        await pg.locator(f".st-key-cc_motivo_{MALO} textarea").fill("eje del OD a 20 grados — rayado 😞")
+        await pg.locator(f".st-key-cc_motivo_{MALO} textarea").press("Tab")
+        await quieta(pg)
+        await pg.locator(f".st-key-cc_devolver_{MALO} button").click()
+        await quieta(pg)
+        cc = app.tabla("control_calidad")
+        venta = next(v for v in app.tabla("ventas_facturacion") if v["numero_factura"] == MALO)
+        ok("queda el rechazo con su motivo", cc[-1].get("resultado") == "NO CUMPLE"
+           and cc[-1].get("motivo") == "EJE DEL OD A 20 GRADOS — RAYADO 😞", str(cc[-1]))
+        ok("y el trabajo vuelve a «En Laboratorio»", venta.get("estado_lab") == "En Laboratorio")
+        ok("con su rastro en el historial", any(
+            h.get("registro") == MALO and h.get("campo") == "estado_lab" and h.get("despues") == "En Laboratorio"
+            for h in app.tabla("historial_cambios")))
+        await buscar(pg, MALO)
+        ok("la tarjeta dice por qué volvió", "Devuelto al laboratorio" in await texto(pg)
+           and "EJE DEL OD A 20 GRADOS" in await texto(pg))
+
+        print("\n== en Dirección Científica ==")
+        await lateral.get_by_role("button", name=re.compile("Dirección Científica")).click()
+        await quieta(pg)
+        cifras = await pg.locator('.st-key-cifras_cc [data-testid="stMetricValue"]').all_inner_texts()
+        ok("cuenta las devueltas al laboratorio", cifras[1:] == ["1"], str(cifras))
+        await pg.get_by_role("tab", name=re.compile("Reportes")).click()
+        await quieta(pg)
+        async with pg.expect_download(timeout=60000) as espera:
+            await pg.get_by_role("button", name=re.compile("Descargar listado")).click()
+        lista = texto_de_pdf(pathlib.Path(await (await espera.value).path()).read_bytes())
+        (carpeta_salida() / "listado_control_calidad.txt").write_text(lista, encoding="utf-8")
+        ok("el listado: varios trabajos en una tabla", "LISTADO DE CONTROL DE CALIDAD" in lista
+           and BUENO in lista and MALO in lista and "Hoja 1 de 1" in lista, lista[:400])
+        ok("con lote, registro sanitario y resultado de cada uno", "L-2026-0457" in lista
+           and REGISTRO in lista and "NO CUMPLE" in lista)
+        ok("y el total al pie", "Total: 2 control(es) · 1 cumplen · 1 devuelto(s)" in lista,
+           lista[lista.find("Total"):][:80])
+        ok("el listado también se imprime desde aquí",
+           await pg.frame_locator("iframe").locator("button", has_text="Imprimir listado").count() == 1)
+        async with pg.expect_download(timeout=60000) as espera:
+            await pg.get_by_role("button", name=re.compile("Formatos de control de calidad del mes")).click()
+        papel = texto_de_pdf(pathlib.Path(await (await espera.value).path()).read_bytes())
+        ok("los formatos del mes, uno por control (también con una raya y un emoji escritos a mano)",
+           papel.count("FORMATO DE CONTROL DE CALIDAD") == 2
+           and "NO CUMPLE" in papel, str(papel.count("FORMATO DE CONTROL DE CALIDAD")))
+        async with pg.expect_download(timeout=60000) as espera:
+            await pg.get_by_role("button", name=re.compile("Descargar informe del mes")).click()
+        libro = openpyxl.load_workbook(io.BytesIO(pathlib.Path(await (await espera.value).path()).read_bytes()))
+        ok("y el informe trae su hoja", "Control de calidad" in libro.sheetnames, str(libro.sheetnames))
+        traz = libro["Trazabilidad"]
+        cab = [c.value for c in traz[1]]
+        fila = next((dict(zip(cab, r)) for r in traz.iter_rows(min_row=2, values_only=True) if r[0] == BUENO), {})
+        ok("la trazabilidad lleva lote y registro sanitario", fila.get("Lote") == "L-2026-0457"
+           and fila.get("Registro sanitario") == REGISTRO and fila.get("Control de calidad") == "CUMPLE", str(fila))
+
+        ok("ningún error de Streamlit en pantalla",
+           await pg.locator('[data-testid="stException"]').count() == 0)
+        ok("sin errores de javascript", not errores, str(errores[:2]))
+        await nav.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as carpeta:
+        with app_corriendo(base(carpeta)) as app:
+            asyncio.run(main(app.url, app))
+    terminar()
