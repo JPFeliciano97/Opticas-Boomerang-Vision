@@ -8979,9 +8979,18 @@ elif modulo == "💵 Caja":
         # Fichas y no una rejilla de botones: un bloque de atajos aparte
         # ya se probó y se quitó porque ocupaba media pantalla.
         try:
-            _frec = pagos_frecuentes(_gastos_cacheados(), now_co(),
-                                     conocidos=CAT_POR_CONCEPTO,
-                                     metodos=METODOS_PAGO_GASTO)
+            # Solo los gastos de esos 90 días (desde el comienzo de aquel
+            # día, para que la clave de la caché no cambie en cada clic).
+            # Antes se traían los ~5.200 gastos enteros, y como cada gasto
+            # guardado refresca la caché, registrar uno costaba seis viajes
+            # a la base en la vuelta siguiente.
+            _desde_frec = (now_co() - timedelta(days=91)).replace(
+                hour=0, minute=0, second=0, microsecond=0)
+            _frec = pagos_frecuentes(
+                consulta("gastos_caja", (("gte", "fecha_gasto", _desde_frec.isoformat()),),
+                         columnas="descripcion,monto,categoria_gasto,tipo_gasto,metodo_pago,"
+                                  "fecha_gasto,estado", todas=True),
+                now_co(), conocidos=CAT_POR_CONCEPTO, metodos=METODOS_PAGO_GASTO)
         except Exception as _e_frec:
             _frec = []
             reportar_fallo("calcular los pagos frecuentes", _e_frec, aviso=False)
