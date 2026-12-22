@@ -175,6 +175,7 @@ Las del navegador (la app de verdad, con clics de verdad):
 | `prueba_cache_por_tabla.py` | La caché por tabla: cambiar de pestaña no vuelve a leer la base, y guardar una queja relee solo «quejas» (no historias, pacientes ni ventas) y la queja se ve en el acto. Cuenta las lecturas con `CONTAR_CONSULTAS`. |
 | `prueba_sin_conexion.py` | Con la tabla de ventas sin responder (`FAKE_FALLA`), cada módulo que la lee dice «la base de datos no respondió» con un botón para volver a intentar, y no el error genérico de Streamlit. |
 | `prueba_aviso_al_cerrar.py` | El aviso nativo del navegador al cerrar o recargar la pestaña se prende con algo escrito sin guardar en el Consultorio y se apaga al borrarlo. |
+| `prueba_completar_identificacion.py` | Dirección Científica › Historias: la tabla para completar la ficha de los pacientes del mes a los que les falta algo de la identificación; lo escrito va a la ficha en mayúsculas, con quién lo cambió y su rastro, y lo que nadie tocó (un celular viejo) sigue igual. |
 | `prueba_cumpleanos.py` | CRM › Cumpleaños: primero el de hoy y luego los que vienen, con la edad que cumple (no la de hoy), de 10 en 10. |
 | `prueba_dp_y_altura.py` | La DP (DNP de cada ojo) se avisa si falta en el Consultorio y se puede anotar en la venta; la altura focal se recuerda al facturar con adición y se anota después en Control de Trabajos. |
 | `prueba_estancados.py` | El aviso de trabajos parados: por paso (sin enviar, en el laboratorio, sin recoger), con sus facturas, sin los migrados, y el filtro «⏳ Parados». |

@@ -135,7 +135,7 @@ async def main(url, app):
         await lienzo.wait_for(state="visible", timeout=30000)
         # Con varias pruebas a la vez, la tabla puede tardar en aceptar el
         # teclado: si la edición no llegó, se repite una vez, más despacio.
-        for pausa in (500, 1500):
+        for pausa in (500, 1500, 3000):
             await lienzo.scroll_into_view_if_needed()
             await pg.wait_for_timeout(pausa)
             caja = await lienzo.bounding_box()

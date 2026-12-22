@@ -126,7 +126,8 @@ from nucleo.direccion import (CAMPOS_AUDITADOS, CAMPOS_FASE_33, ESTADOS_CIVILES,
                               dias_en_laboratorio, entregado_a_tiempo, es_consulta,
                               grupo_de_edad, leer_diagnostico, pasos_del_trabajo,
                               tipo_de_consulta, tipo_documento_probable,
-                              cumplieron_retencion)
+                              cumplieron_retencion, identificacion_para_guardar,
+                              cambios_de_identificacion)
 from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
                             datos_de_la_otra_ficha, grupos_de_fichas_repetidas,
                             lo_que_falta, problema_en_ficha, proponer_documento)
@@ -15379,6 +15380,134 @@ elif modulo == "⚕️ Dirección Científica":
             st.caption("El tiempo de cada laboratorio sale cuando haya trabajos que pasaron por "
                        "«En Laboratorio» y «Recibido en Óptica» desde el 20/12/2026.")
 
+    # Anchos fijos de la tabla para completar la identificación: caben en
+    # un portátil de 1366 px, y las pruebas saben dónde está cada columna.
+    ANCHOS_IDENTIFICACION = {"Documento": 100, "Paciente": 190, "Nacimiento": 110, "Sexo": 100,
+                             "Estado civil": 120, "Ocupación": 150, "Dirección": 180,
+                             "Teléfono": 110}
+
+    def _completar_identificacion_dc():
+        """
+        La identificación que falta de los pacientes del mes, para
+        completarla aquí mismo (antes solo se decía qué faltaba, y había
+        que ir paciente por paciente al Directorio). Lo de la consulta
+        (motivo, fórmula, DP, diagnóstico) es de la historia y se corrige
+        en Consultorio › Editar Historia; aquí, solo lo de la ficha.
+        """
+        for _err in st.session_state.pop("dc_ident_errores", []):
+            st.error(f"⚠️ {_err}")
+        _cols = [("Nacimiento", "nacimiento")] + (
+            [("Sexo", "sexo"), ("Estado civil", "estado_civil")] if _hay_f33_dc else []) + [
+            ("Ocupación", "ocupacion"), ("Dirección", "direccion"), ("Teléfono", "telefono")]
+        _filas, _pacs = [], {}
+        for _doc in dict.fromkeys(str(h.get("paciente_documento") or "").strip().upper()
+                                  for h in _del_mes):
+            _p = _pac_dc.get(_doc)
+            if not _p:
+                continue
+            _c = completitud({}, _p, con_fase_33=_hay_f33_dc)
+            if all(_c.get(k, True) for _, k in _cols):
+                continue
+            _pacs[_doc] = _p
+            _filas.append({
+                "Documento": _doc,
+                "Paciente": str(_p.get("nombre_completo") or "—"),
+                "Nacimiento": dia(_p.get("fecha_nacimiento")),
+                **({"Sexo": SEXOS.get(_p.get("sexo")) or CELDA_SIN_ELEGIR,
+                    "Estado civil": (_p.get("estado_civil") if _p.get("estado_civil") in ESTADOS_CIVILES
+                                     else CELDA_SIN_ELEGIR)} if _hay_f33_dc else {}),
+                "Ocupación": str(_p.get("ocupacion") or ""),
+                "Dirección": str(_p.get("direccion") or ""),
+                "Teléfono": str(_p.get("celular") or ""),
+            })
+        if not _filas:
+            return
+        with st.expander(f"✏️ Completar los datos de {len(_filas)}"
+                         f"{pl(len(_filas), ' paciente(s)')} del mes"):
+            st.caption("Lo que se escriba aquí va a la ficha del paciente, con el rastro de "
+                       "quién lo cambió. Lo que se deje vacío no borra nada.")
+            _an = ANCHOS_IDENTIFICACION
+            _ed = st.data_editor(
+                pd.DataFrame(_filas), key=f"dc_ident_{_mes_dc}", hide_index=True,
+                width="content", num_rows="fixed", disabled=["Documento", "Paciente"],
+                column_config={
+                    "Documento": st.column_config.TextColumn(width=_an["Documento"]),
+                    "Paciente": st.column_config.TextColumn(width=_an["Paciente"]),
+                    "Nacimiento": st.column_config.DateColumn(format="DD/MM/YYYY", max_value=_hoy_dc,
+                                                              width=_an["Nacimiento"]),
+                    "Sexo": st.column_config.SelectboxColumn(options=list(SEXOS.values()),
+                                                             width=_an["Sexo"]),
+                    "Estado civil": st.column_config.SelectboxColumn(options=list(ESTADOS_CIVILES),
+                                                                     width=_an["Estado civil"]),
+                    "Ocupación": st.column_config.TextColumn(max_chars=60, width=_an["Ocupación"]),
+                    "Dirección": st.column_config.TextColumn(max_chars=120, width=_an["Dirección"]),
+                    "Teléfono": st.column_config.TextColumn(max_chars=20, width=_an["Teléfono"]),
+                })
+
+            def _fecha_celda(v):
+                try:
+                    if v is None or pd.isna(v):
+                        return None
+                except (TypeError, ValueError):
+                    pass
+                if hasattr(v, "to_pydatetime"):
+                    v = v.to_pydatetime()
+                return v.date() if isinstance(v, datetime) else v
+
+            def _tocado(antes, despues, col):
+                """Lo escrito en esa celda si se cambió; '' si quedó igual.
+                Solo cuenta lo que se tocó: un celular viejo mal escrito que
+                nadie cambió no frena el guardado de lo demás."""
+                if col not in despues:
+                    return ""
+                if col == "Nacimiento":
+                    d = _fecha_celda(despues[col])
+                    return d if d != antes.get(col) else ""
+                if col in ("Sexo", "Estado civil"):
+                    v = celda_elegida(despues[col])
+                    return v if v != celda_elegida(antes.get(col)) else ""
+                v = celda_elegida(despues[col])
+                return v if v != str(antes.get(col) or "").strip() else ""
+
+            _cambios, _problemas = [], []
+            for _antes_f, _desp_f in zip(_filas, _ed.to_dict("records")):
+                _t = {col: _tocado(_antes_f, _desp_f, col) for col in
+                      ("Nacimiento", "Sexo", "Estado civil", "Ocupación", "Dirección", "Teléfono")}
+                _nuevo, _prob = identificacion_para_guardar(
+                    _t["Nacimiento"] or None, _t["Sexo"], _t["Estado civil"], _t["Ocupación"],
+                    _t["Dirección"], _t["Teléfono"])
+                if _prob:
+                    _problemas.append(f"{_antes_f['Paciente']}: {_prob}.")
+                    continue
+                _p = _pacs[_antes_f["Documento"]]
+                _hay = cambios_de_identificacion(
+                    {"fecha_nacimiento": str(_p.get("fecha_nacimiento") or "")[:10] or None,
+                     "sexo": _p.get("sexo"), "estado_civil": _p.get("estado_civil"),
+                     "ocupacion": _p.get("ocupacion"), "direccion": _p.get("direccion"),
+                     "celular": _p.get("celular")}, _nuevo)
+                if _hay:
+                    _cambios.append((_antes_f["Documento"], _p, _hay))
+            for _pr in _problemas:
+                st.caption(f"⚠️ {_pr}")
+            if _cambios and st.button(
+                    f"💾 Guardar ({len(_cambios)}{pl(len(_cambios), ' paciente(s)')})",
+                    type="primary", key="dc_ident_guardar"):
+                _hechos, _errores = 0, []
+                for _doc, _p, _hay in _cambios:
+                    try:
+                        supabase.table("pacientes").update({**_hay, **sello_auditoria()}).eq(
+                            "documento", _doc).execute()
+                        anotar_cambios("pacientes", _doc, _p, _hay)
+                        _hechos += 1
+                    except Exception as _e_id:
+                        reportar_fallo(f"completar la ficha de {_doc}", _e_id)
+                        _errores.append(f"{_p.get('nombre_completo') or _doc}: no se pudo guardar.")
+                st.session_state.dc_ident_errores = _errores
+                if _hechos:
+                    st.session_state.global_toast = (
+                        f"Fichas completadas: {_hechos}{pl(_hechos, ' paciente(s)')}.")
+                st.rerun()
+
     # ---------------- Historias clínicas ----------------
     with tab_dc_hist:
         st.caption("Qué le falta a cada historia del mes. La historia se conserva 15 años "
@@ -15418,6 +15547,7 @@ elif modulo == "⚕️ Dirección Científica":
             if _filas_aud:
                 st.markdown(f"**{len(_filas_aud)}{pl(len(_filas_aud), ' historia(s)')} con algo pendiente**")
                 st.dataframe(pd.DataFrame(_filas_aud), width="stretch", hide_index=True)
+                _completar_identificacion_dc()
             else:
                 st.success("✅ Todas las historias del mes tienen lo que se revisa.")
         else:
