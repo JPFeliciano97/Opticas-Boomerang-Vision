@@ -26,7 +26,7 @@ from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
 from comun import (DATOS, app_corriendo, carpeta_salida, entrar, exige_navegador,  # noqa: E402
-                   ok, poner_fecha, quieta, terminar)
+                   ok, quieta, terminar)
 
 CO = timezone(timedelta(hours=-5))
 HOY = datetime.now(CO).date()
@@ -159,7 +159,7 @@ async def admin(url, app):
         await descarga.save_as(str(destino))
         libro = openpyxl.load_workbook(io.BytesIO(destino.read_bytes()))
         ok("el informe trae indicadores, historias por completar, trazabilidad y control de calidad",
-           libro.sheetnames == ["Indicadores", "Historias por completar", "Trazabilidad", "Control de calidad"],
+           libro.sheetnames[:4] == ["Indicadores", "Historias por completar", "Trazabilidad", "Control de calidad"],
            str(libro.sheetnames))
         ind = {r[0]: r[1] for r in libro["Indicadores"].iter_rows(min_row=2, values_only=True)}
         ok("con las mismas cifras de la pantalla", ind.get("Consultas") == 3 and ind.get("Primera vez") == 2
@@ -179,7 +179,15 @@ async def admin(url, app):
            valores == ["MATEO FELIPE FELICIANO LEÓN", "1022396649"], str(valores))
         await pg.get_by_label("Código de habilitación (REPS)").fill("257540000001")
         vence = HOY + timedelta(days=30)
-        await poner_fecha(pg, vence.strftime("%d/%m/%Y"))
+        # El campo por su clave: en la página hay otros de fecha (los de
+        # tecnovigilancia, en su pestaña).
+        trozos = pg.locator(".st-key-dc_cert_vence [role='spinbutton']")
+        await trozos.nth(0).click()
+        for trozo in vence.strftime("%d/%m/%Y").split("/"):
+            await pg.keyboard.type(trozo, delay=90)
+        await pg.wait_for_timeout(800)
+        await pg.keyboard.press("Tab")
+        await quieta(pg)
         await pg.get_by_role("button", name=re.compile("Guardar")).click()
         await quieta(pg)
         fila = next((f for f in app.tabla("configuracion") if f.get("clave") == "direccion_cientifica"), None)

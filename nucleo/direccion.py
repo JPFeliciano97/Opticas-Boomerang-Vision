@@ -61,7 +61,9 @@ TIPOS_DOCUMENTO = {
     "PE": "Permiso especial de permanencia",
     "DE": "Documento extranjero",
 }
-SEXOS = {"M": "Mujer", "H": "Hombre", "I": "Indeterminado"}
+# Los códigos del RIPS (tabla «Sexo», columna Extra III, Documento Técnico
+# 1 de la Res. 948 de 2026): M masculino, F femenino, I indeterminado.
+SEXOS = {"F": "Mujer", "M": "Hombre", "I": "Indeterminado"}
 ESTADOS_CIVILES = ("SOLTERO(A)", "CASADO(A)", "UNIÓN LIBRE", "SEPARADO(A)", "DIVORCIADO(A)",
                    "VIUDO(A)")
 

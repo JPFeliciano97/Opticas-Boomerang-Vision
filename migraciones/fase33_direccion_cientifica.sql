@@ -13,7 +13,7 @@
 -- la columna está antes de usarla).
 --
 --   pacientes            tipo_documento   CC, TI, RC, CE, PA, PT, PE, DE
---                        sexo             M (mujer), H (hombre),
+--                        sexo             F (femenino), M (masculino),
 --                                         I (indeterminado), como en RIPS
 --                        estado_civil     SOLTERO(A), CASADO(A), ...
 --
