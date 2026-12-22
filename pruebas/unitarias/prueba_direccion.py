@@ -13,7 +13,7 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.direccion import (completitud, dia, diagnosticos_desde_rx,  # noqa: E402
+from nucleo.direccion import (completitud, cumplieron_retencion, dia, diagnosticos_desde_rx,  # noqa: E402
                               dias_en_laboratorio, entregado_a_tiempo, es_consulta,
                               grupo_de_edad, pasos_del_trabajo, tipo_de_consulta,
                               ultima_atencion_hace_anios)
@@ -92,5 +92,10 @@ ok("sin fecha acordada no se sabe", entregado_a_tiempo(p, None) is None)
 print("\n== conservación ==")
 ok("última atención hace 15 años",
    ultima_atencion_hace_anios(["2010-01-01", "2011-12-20"], D(2026, 12, 20)) == 15)
+ok("cumplieron los 15 años: cuenta la atención más reciente de cada paciente",
+   cumplieron_retencion([{"paciente_documento": "1", "fecha": "2010-01-01"},
+                         {"paciente_documento": "2", "fecha": "2010-01-01"},
+                         {"paciente_documento": " 2 ", "fecha": "2020-05-05"},
+                         {"paciente_documento": "3", "fecha": None}], D(2026, 12, 20)) == ["1"])
 
 terminar()

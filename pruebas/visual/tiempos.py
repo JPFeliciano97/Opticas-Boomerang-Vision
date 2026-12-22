@@ -36,7 +36,11 @@ from comun import app_corriendo, entrar, exige_navegador, quieta  # noqa: E402
 from playwright.async_api import async_playwright  # noqa: E402
 
 MODULOS = ["Consultorio", "Óptica y Facturación", "Caja", "Control de Trabajos",
-           "Pagos a Laboratorios", "Inventario", "Analítica", "CRM", "Configuración"]
+           "Pagos a Laboratorios", "Inventario", "Analítica", "CRM", "Dirección Científica",
+           "Configuración"]
+# Cuánto tardó el código en el servidor en cada vuelta (lo anota
+# arnes/servidor.py): sin la red de por medio, es el cálculo puro.
+PERF = pathlib.Path(tempfile.mkdtemp(prefix="bv-perf-")) / "perf.tsv"
 
 
 def leer(registro):
@@ -49,11 +53,14 @@ def leer(registro):
 
 async def medir(pg, registro, accion):
     leer(registro)
+    leer(PERF)
     await accion()
     ms = await quieta(pg)
     filas = leer(registro)
+    vueltas = [float(f[1]) for f in leer(PERF) if len(f) > 1]
     lecturas = [f for f in filas if f[0] == "select"]
-    return {"ms": ms, "consultas": len(filas), "lecturas": len(lecturas),
+    return {"ms": ms, "servidor_ms": int(1000 * sum(vueltas)), "vueltas": len(vueltas),
+            "consultas": len(filas), "lecturas": len(lecturas),
             "por_linea": collections.Counter(f"{f[1]} ({f[2]})" for f in filas).most_common(8)}
 
 
@@ -73,7 +80,8 @@ async def main(url, registro, salida):
             otra = await medir(pg, registro, boton.click)
             res[m] = {"al_entrar": entrada, "cada_clic": otra}
             print(f"{m:24s} entrar: {entrada['consultas']:3d} consultas {entrada['ms']:5d} ms"
-                  f" · cada clic: {otra['consultas']:3d} consultas {otra['ms']:5d} ms")
+                  f" · cada clic: {otra['consultas']:3d} consultas {otra['ms']:5d} ms"
+                  f" (servidor {otra['servidor_ms']:5d} ms)")
 
         # Dos acciones de Nueva Venta, la pantalla que más se usa.
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
@@ -105,5 +113,6 @@ if __name__ == "__main__":
         tempfile.mkdtemp(prefix="bv-tiempos-")) / "tiempos.json"
     registro = pathlib.Path(tempfile.mkdtemp(prefix="bv-consultas-")) / "consultas.tsv"
     base = sys.argv[2] if len(sys.argv) > 2 else None
-    with app_corriendo(base, entorno_extra={"CONTAR_CONSULTAS": str(registro)}) as app:
+    with app_corriendo(base, entorno_extra={"CONTAR_CONSULTAS": str(registro),
+                                            "PERF_LOG": str(PERF)}) as app:
         asyncio.run(main(app.url, registro, salida))

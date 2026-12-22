@@ -125,7 +125,8 @@ from nucleo.direccion import (CAMPOS_AUDITADOS, CAMPOS_FASE_33, ESTADOS_CIVILES,
                               diagnosticos_de_historia, diagnosticos_desde_rx,
                               dias_en_laboratorio, entregado_a_tiempo, es_consulta,
                               grupo_de_edad, leer_diagnostico, pasos_del_trabajo,
-                              tipo_de_consulta, tipo_documento_probable)
+                              tipo_de_consulta, tipo_documento_probable,
+                              cumplieron_retencion)
 from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
                             datos_de_la_otra_ficha, grupos_de_fichas_repetidas,
                             lo_que_falta, problema_en_ficha, proponer_documento)
@@ -1172,9 +1173,11 @@ def _max_numero_factura_real():
     segundo: antes de guardar se comprueba en la base, en vivo, que el
     número no exista, y si existe se bloquea el botón.
     """
+    # Sin las migradas (origen LEGADO): no pasan de BASE_FACTURACION. Son
+    # ~340 filas en vez de ~1.360 (una página en vez de dos).
     filas = traer_todas_las_filas(
         "ventas_facturacion",
-        filtros_fn=lambda q: q.not_.like("numero_factura", "LEG-%"),
+        filtros_fn=lambda q: q.not_.like("numero_factura", "LEG-%").neq("origen", "LEGADO"),
         columnas="numero_factura")
     return max((int(c["numero_factura"]) for c in filas
                 if str(c.get("numero_factura", "")).strip().isdigit()),
@@ -5493,9 +5496,12 @@ modulo = st.session_state.current_module
 # ------------------------------------------
 if modulo == "👨‍⚕️ Consultorio":
     try:
-        pendientes_revisar = supabase.table("historias_clinicas").select(
-            "paciente_documento,nombre_legado,celular_legado,fecha,motivo_consulta"
-        ).eq("pendiente_revisar", True).order("fecha", desc=True).execute().data
+        # Con caché (se leía en cada clic del Consultorio); guardar una
+        # historia la refresca.
+        pendientes_revisar = consulta(
+            "historias_clinicas", (("eq", "pendiente_revisar", True),),
+            columnas="paciente_documento,nombre_legado,celular_legado,fecha,motivo_consulta",
+            orden=("fecha", True))
     except Exception:
         pendientes_revisar = []
 
@@ -6690,7 +6696,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                 factura_existe = False
                 if num_factura:
                     try:
-                        if len(supabase.table("ventas_facturacion").select("numero_factura").eq("numero_factura", num_factura).execute().data) > 0:
+                        # Con caché: esto corría en CADA clic del formulario
+                        # (un viaje a la base por tecla). Una venta guardada
+                        # desde la app la refresca al instante, y la base
+                        # rechaza igual un número repetido (es la llave).
+                        if consulta("ventas_facturacion", (("eq", "numero_factura", num_factura),),
+                                    columnas="numero_factura"):
                             st.error(f"⚠️ El número de factura **{num_factura}** ya existe.")
                             factura_existe = True
                     except Exception:
@@ -15046,9 +15057,13 @@ elif modulo == "⚕️ Dirección Científica":
         todas=True)
     _ventas_mes = [v for v in _ventas_dc if _en_mes(dia(v.get("fecha_venta")))]
     try:
+        # Solo los cambios desde la venta más vieja que se mira: un paso
+        # no puede ser anterior a su venta. Antes se traía el historial
+        # entero de estados, que crece con cada trabajo para siempre.
         _cambios_dc = consulta(
             "historial_cambios",
-            (("eq", "tabla", "ventas_facturacion"), ("eq", "campo", "estado_lab")),
+            (("eq", "tabla", "ventas_facturacion"), ("eq", "campo", "estado_lab"),
+             ("gte", "cuando", (_ini_dc - timedelta(days=120)).isoformat())),
             columnas="registro,despues,cuando", todas=True) if tabla_existe("historial_cambios") else []
     except Exception:
         _cambios_dc = []
@@ -15271,6 +15286,11 @@ elif modulo == "⚕️ Dirección Científica":
     with tab_dc_hist:
         st.caption("Qué le falta a cada historia del mes. La historia se conserva 15 años "
                    "desde la última atención (Res. 839 de 2017): aquí no se borra nada.")
+        _retenidas = cumplieron_retencion(_hist_dc, _hoy_dc)
+        if _retenidas:
+            st.caption(f"🗄️ {len(_retenidas)}{pl(len(_retenidas), ' paciente(s)')} con la última "
+                       "atención hace 15 años o más: ya cumplieron el tiempo mínimo de "
+                       "conservación. La app no borra ninguna.")
         _filas_aud = []
         _totales_aud = collections.Counter()
         for h in _del_mes:
@@ -16643,9 +16663,13 @@ elif modulo == "⚙️ Configuración":
             _dias_h = hc1.selectbox("Periodo", [7, 30, 90, 365], index=1, key="hist_dias",
                                     format_func=lambda d: f"Últimos {d} días")
             try:
-                _hist = (supabase.table("historial_cambios").select("*")
-                         .gte("cuando", (now_co() - timedelta(days=_dias_h)).isoformat())
-                         .order("cuando", desc=True).limit(2000).execute().data or [])
+                # Desde el comienzo de aquel día, para que la clave de la
+                # caché no cambie en cada clic (se leía en cada uno).
+                _hist = consulta(
+                    "historial_cambios",
+                    (("gte", "cuando", (now_co() - timedelta(days=_dias_h)).replace(
+                        hour=0, minute=0, second=0, microsecond=0).isoformat()),),
+                    orden=("cuando", True))
             except Exception as _e_h:
                 _hist = []
                 reportar_fallo("leer el historial de cambios", _e_h)

@@ -6,7 +6,7 @@ servidor: registrar una queja hacía que el siguiente clic volviera a traer
 de la base las historias, los pacientes, las ventas... aunque nada de eso
 hubiera cambiado (en producción, miles de filas por clic).
 
-Aquí se cuenta cada viaje a la base (FAKE_CONTEO) y se comprueba:
+Aquí se cuenta cada viaje a la base (CONTAR_CONSULTAS) y se comprueba:
   · con la caché ya llena, cambiar de pestaña no lee nada;
   · al guardar una queja se vuelve a leer «quejas», y NO las historias,
     los pacientes ni las ventas;
@@ -43,7 +43,7 @@ def lecturas(conteo):
         return {}
     c = collections.Counter()
     for linea in conteo.read_text(encoding="utf-8").splitlines():
-        tabla, _, op = linea.partition("\t")
+        op, tabla = (linea.split("\t") + ["", ""])[:2]
         if op == "select":
             c[tabla] += 1
     return dict(c)
@@ -108,6 +108,6 @@ async def main(url, app, conteo):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as carpeta:
         conteo = pathlib.Path(carpeta) / "conteo.txt"
-        with app_corriendo(base(carpeta), entorno_extra={"FAKE_CONTEO": str(conteo)}) as app:
+        with app_corriendo(base(carpeta), entorno_extra={"CONTAR_CONSULTAS": str(conteo)}) as app:
             asyncio.run(main(app.url, app, conteo))
     terminar()

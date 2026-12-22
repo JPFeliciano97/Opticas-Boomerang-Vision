@@ -46,6 +46,10 @@ OTROS_DIAGNOSTICOS = {
     "H11.0": "Pterigión",
     "H25.9": "Catarata senil",
     "H40.0": "Sospecha de glaucoma",
+    "H53.1": "Alteraciones visuales subjetivas (astenopía)",
+    "H51.1": "Insuficiencia y exceso de convergencia",
+    "H01.0": "Blefaritis",
+    "H18.6": "Queratocono",
 }
 TODOS_LOS_DIAGNOSTICOS = {**DIAGNOSTICOS, **OTROS_DIAGNOSTICOS}
 
@@ -323,3 +327,18 @@ def ultima_atencion_hace_anios(fechas, hoy):
         return None
     ultima = max(dias_)
     return hoy.year - ultima.year - ((hoy.month, hoy.day) < (ultima.month, ultima.day))
+
+
+def cumplieron_retencion(historias, hoy, anios=ANIOS_DE_RETENCION):
+    """
+    Los documentos cuya última atención (de todas sus historias, también
+    las del cuaderno viejo) fue hace `anios` o más: ya cumplieron el tiempo
+    mínimo de conservación de la historia clínica (Res. 839 de 2017).
+    """
+    por_doc = {}
+    for h in historias or []:
+        doc = str(h.get("paciente_documento") or "").strip().upper()
+        if doc:
+            por_doc.setdefault(doc, []).append(h.get("fecha"))
+    return sorted(doc for doc, fechas in por_doc.items()
+                  if (ultima_atencion_hace_anios(fechas, hoy) or 0) >= anios)
