@@ -9,7 +9,8 @@ Dirección Científica: se llena sola con lo que ya está guardado.
     orden y paso a paso.
   · Informe del mes en Excel, con una hoja por cosa.
   · Datos del establecimiento: director científico y tarjeta profesional
-    ya puestos, código REPS y vencimiento del certificado.
+    ya puestos, código REPS y vencimiento de la inscripción en el REPS (sin
+    certificado de capacidad: no aplica a la óptica).
   · La ven los administradores y los doctores; nadie más.
 """
 import asyncio
@@ -184,7 +185,9 @@ async def admin(url, app):
         vence = HOY + timedelta(days=30)
         # El campo por su clave: en la página hay otros de fecha (los de
         # tecnovigilancia, en su pestaña).
-        trozos = pg.locator(".st-key-dc_cert_vence [role='spinbutton']")
+        ok("sin el campo del certificado, que no aplica a la óptica",
+           "Certificado de capacidad" not in t and await pg.locator(".st-key-dc_cert_vence").count() == 0)
+        trozos = pg.locator(".st-key-dc_reps_vence [role='spinbutton']")
         await trozos.nth(0).click()
         for trozo in vence.strftime("%d/%m/%Y").split("/"):
             await pg.keyboard.type(trozo, delay=90)
@@ -196,10 +199,11 @@ async def admin(url, app):
         fila = next((f for f in app.tabla("configuracion") if f.get("clave") == "direccion_cientifica"), None)
         datos = json.loads(fila["valor"]) if fila else {}
         ok("se guarda en la configuración", datos.get("codigo_reps") == "257540000001"
-           and datos.get("certificado_vence") == vence.isoformat()
+           and datos.get("reps_vence") == vence.isoformat() and "certificado" not in datos
            and datos.get("tarjeta_profesional") == "1022396649", str(datos))
         t = await pestana(pg, "Establecimiento")
-        ok("avisa cuando el certificado está por vencer", "vence en 30 días" in t)
+        ok("avisa cuando la inscripción en el REPS está por vencer",
+           "La inscripción en el REPS vence en 30 días" in t)
         ok("y lo guardado se queda", await pg.get_by_label("Código de habilitación (REPS)").input_value()
            == "257540000001")
         ok("ningún error de Streamlit en pantalla",
