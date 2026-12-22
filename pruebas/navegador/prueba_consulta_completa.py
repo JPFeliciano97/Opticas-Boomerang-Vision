@@ -29,7 +29,8 @@ from comun import (DATOS, app_corriendo, entrar, exige_navegador, ok,  # noqa: E
 DOC = "88100001"
 COLUMNAS = {"pacientes": ("tipo_documento", "sexo", "estado_civil"),
             "historias_clinicas": ("profesional", "profesional_usuario", "av_sc_od", "av_sc_oi",
-                                   "av_od", "av_oi", "av_cerca_od", "av_cerca_oi", "diagnostico"),
+                                   "av_od", "av_oi", "av_cerca_od", "av_cerca_oi", "diagnostico",
+                                   "valor_consulta"),
             "usuarios_app": ("nombre_profesional", "tarjeta_profesional")}
 
 
@@ -131,6 +132,12 @@ async def main(url, app):
         ok("y se puede añadir uno a mano", any("H04.1" in x for x in await chips(pg)))
         ok("que queda como cambiado a mano", "Cambiado a mano" in await pg.inner_text("body"))
 
+        ok("la consulta empieza en 0 (gratis si compra las gafas)",
+           await pg.locator(".st-key-valor_cons_input input").input_value() in ("0", "0.00"))
+        caja = pg.locator(".st-key-valor_cons_input input")
+        await caja.fill("50000")
+        await caja.press("Tab")
+        await quieta(pg)
         habeas = pg.locator('[data-testid="stCheckbox"], [data-testid="stToggle"]').filter(has_text="Habeas")
         await habeas.first.locator("label").first.click()
         await quieta(pg)
@@ -146,6 +153,7 @@ async def main(url, app):
            str({k: h.get(k) for k in COLUMNAS["historias_clinicas"]}))
         ok("y el diagnóstico, el principal primero", h.get("diagnostico") == "H52.1, H52.2, H52.4, H04.1",
            str(h.get("diagnostico")))
+        ok("y lo que pagó por la consulta, para el RIPS", h.get("valor_consulta") == 50000, str(h.get("valor_consulta")))
         pac = next((x for x in app.tabla("pacientes") if x.get("documento") == DOC), {})
         ok("la ficha guarda sexo y estado civil, con los códigos del RIPS (F: femenino)", pac.get("sexo") == "F" and pac.get("estado_civil") == "CASADO(A)",
            str({k: pac.get(k) for k in COLUMNAS["pacientes"]}))

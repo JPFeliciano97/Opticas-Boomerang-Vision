@@ -4580,6 +4580,7 @@ if "trigger_clear_doc" in st.session_state and st.session_state.trigger_clear_do
               "av_vp_od_input", "av_vp_oi_input"]: st.session_state[k] = ""
     st.session_state.dx_sel = []
     st.session_state.dx_tocado = False
+    st.session_state.valor_cons_input = 0
     # Por seguridad: el habeas data NUNCA debe quedar "encendido" para el
     # siguiente paciente sin su confirmación verbal real.
     st.session_state.habeas_check = False
@@ -5597,6 +5598,15 @@ if modulo == "👨‍⚕️ Consultorio":
                        "El primero es el principal.")
             st.caption(f"🩺 Atiende: **{st.session_state.user_info['nombre']}** "
                        f"(queda en la historia).")
+        # Lo que pagó por la consulta: lo pide el RIPS. Casi siempre 0
+        # (es gratis si compra las gafas); si no las compra y la paga, se
+        # anota aquí, y si no, se puede corregir en el RIPS del mes.
+        valor_consulta = 0
+        if _hay_f33_hc and columna_existe("historias_clinicas", "valor_consulta"):
+            vc1, _ = st.columns([1, 2])
+            valor_consulta = int(vc1.number_input(
+                "Valor que pagó por la consulta", min_value=0, step=5000, key="valor_cons_input",
+                help="0 si es gratis porque compra las gafas.") or 0)
         obs = st.text_area("Observaciones Clínicas", height=100, key="obs_input")
 
         # Lentes de contacto. Va plegado porque se usa en pocos pacientes,
@@ -5769,6 +5779,8 @@ if modulo == "👨‍⚕️ Consultorio":
                         "av_cerca_od": av_vp_od or None, "av_cerca_oi": av_vp_oi or None,
                         "diagnostico": ", ".join(dx_final) or None,
                     }
+                    if columna_existe("historias_clinicas", "valor_consulta"):
+                        _f33_guardar["valor_consulta"] = valor_consulta
                 supabase.table("historias_clinicas").insert({"paciente_documento": doc_up, "motivo_consulta": str(motivo).upper(), "rx_final_od": rx_od_final, "rx_final_oi": rx_oi_final, "dp": dp_combined, "ultimo_control": str(ultimo_control).upper(), "observaciones": str(obs).upper(), "adicion": f"{adicion:+.2f}" if adicion > 0.0 else "", "fecha": now_co().isoformat(), **_lc_guardar, **_f33_guardar}).execute()
 
                 # El paciente acaba de ser reatendido con una historia real:
@@ -14769,6 +14781,19 @@ elif modulo == "⚕️ Dirección Científica":
                 _pend_dc.append(("error" if _est_e == "vencido" else "warning",
                                  f"🔧 {_eqp.get('nombre')}: la calibración o el mantenimiento "
                                  f"{'venció' if _est_e == 'vencido' else 'vence'} el {_prox_e:%d/%m/%Y}."))
+        # El RIPS del mes anterior se carga en el MUV en los 5 primeros
+        # días del mes: si hubo consultas y no se ha generado, se avisa.
+        if _hay_rips_dc and tabla_existe("rips_reportados"):
+            _ant_dc = (_hoy_dc.replace(day=1) - timedelta(days=1))
+            _per_ant = _ant_dc.strftime("%Y-%m")
+            _hubo_ant = any(dia(h.get("fecha")) and dia(h["fecha"]).strftime("%Y-%m") == _per_ant
+                            for h in _consultas_dc)
+            if _hubo_ant and not any(r.get("periodo") == _per_ant
+                                     for r in _registros_dc("rips_reportados")):
+                _pend_dc.append(("error" if _hoy_dc.day > 5 else "warning",
+                                 f"📨 Falta generar el RIPS de {nombre_mes(_per_ant)} y cargarlo en el "
+                                 f"MUV (a más tardar el 5 de {nombre_mes(_hoy_dc.strftime('%Y-%m')).split()[0].lower()}). "
+                                 f"Se genera en 📤 Reportes, eligiendo ese mes arriba."))
         for _clave_v, _que_v in (("certificado_vence", "El certificado de dispensación"),
                                  ("reps_vence", "La inscripción en el REPS")):
             _vence_v = datos_direccion_cientifica().get(_clave_v)
@@ -15495,6 +15520,29 @@ elif modulo == "⚕️ Dirección Científica":
                             "CUV": r.get("cuv") or ""}
                             for r in sorted(_hist_rips, key=lambda r: str(r.get("generado")), reverse=True)]),
                             use_container_width=True, hide_index=True)
+                        # El CUV es la constancia de que el Ministerio validó
+                        # el archivo: se anota en el último RIPS de cada mes.
+                        _ult_r = {}
+                        for r in sorted(_hist_rips, key=lambda r: str(r.get("generado"))):
+                            _ult_r[r.get("periodo")] = r
+                        cu1, cu2, cu3 = st.columns([1, 2, 1], vertical_alignment="bottom")
+                        _per_cuv = cu1.selectbox("Mes", sorted(_ult_r, reverse=True), format_func=nombre_mes,
+                                                 key="rips_cuv_mes")
+                        _cuv_txt = cu2.text_input("CUV que dio el MUV", key="rips_cuv_txt",
+                                                  placeholder="El código único de validación").strip()
+                        if cu3.button("💾 Anotar CUV", key="rips_cuv_guardar", use_container_width=True,
+                                      disabled=not _cuv_txt or not _per_cuv):
+                            _fila_cuv = _ult_r[_per_cuv]
+                            try:
+                                supabase.table("rips_reportados").update({"cuv": _cuv_txt}).eq(
+                                    "id", _fila_cuv["id"]).execute()
+                                anotar_cambios("rips_reportados", _fila_cuv["id"], _fila_cuv, {"cuv": _cuv_txt})
+                            except Exception as _e_cuv:
+                                reportar_fallo("anotar el CUV", _e_cuv)
+                            else:
+                                st.session_state.global_toast = f"CUV de {nombre_mes(_per_cuv)} anotado."
+                                limpiar_cache_datos()
+                                st.rerun()
 
     # ---------------- Establecimiento ----------------
     with tab_dc_est:

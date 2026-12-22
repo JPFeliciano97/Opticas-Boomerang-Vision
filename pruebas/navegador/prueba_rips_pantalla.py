@@ -44,6 +44,10 @@ def base(carpeta):
         "profesional_usuario": "1000000000", "valor_consulta": None}
     db["historias_clinicas"] = [h(9301, "88200001", "09:00", "H52.1, H52.2"),
                                 h(9302, "88200002", "10:00", "H52.4")]
+    # Una consulta del mes pasado cuyo RIPS no se ha generado.
+    pasado = HOY.replace(day=1) - timedelta(days=3)
+    db["historias_clinicas"].append(dict(h(9300, "88200002", "09:00", "H52.4"),
+                                         fecha=f"{pasado.isoformat()}T09:00:00-05:00"))
     db["historias_clinicas"][0].update(av_sc_od=None)
     db["rips_reportados"] = []
     # El REPS anotado en Establecimiento: el RIPS toma de ahí el código de
@@ -171,10 +175,23 @@ async def main(url, app):
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
+        print("\n== el CUV ==")
+        await pg.get_by_text(re.compile("RIPS generados")).first.click()
+        await quieta(pg)
+        await pg.locator(".st-key-rips_cuv_txt input").fill("CUV-PRUEBA-0001")
+        await pg.locator(".st-key-rips_cuv_txt input").press("Tab")
+        await quieta(pg)
+        await pg.locator(".st-key-rips_cuv_guardar button").click()
+        await quieta(pg)
+        rr = app.tabla("rips_reportados")
+        ok("el CUV que da el MUV queda anotado en el RIPS del mes", rr and rr[-1].get("cuv") == "CUV-PRUEBA-0001", str(rr))
+
         await pg.get_by_role("tab", name=re.compile("Tablero")).click()
         await quieta(pg)
-        ok("el Tablero avisa que la inscripción en el REPS vence pronto",
-           "La inscripción en el REPS vence el" in await texto(pg))
+        t = await texto(pg)
+        ok("el Tablero avisa que la inscripción en el REPS vence pronto", "La inscripción en el REPS vence el" in t)
+        pasado = (HOY.replace(day=1) - timedelta(days=3)).strftime("%Y-%m")
+        ok("y que falta el RIPS del mes pasado", "Falta generar el RIPS de" in t, t[t.find("pendiente"):][:400])
         ok("sin errores de javascript", not errores, str(errores[:2]))
         await nav.close()
 
