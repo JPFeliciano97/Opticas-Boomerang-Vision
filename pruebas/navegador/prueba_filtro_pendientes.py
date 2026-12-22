@@ -37,6 +37,13 @@ async def main():
             await pg.get_by_role("button", name=re.compile("Ingresar|Entrar")).first.click(); await quieta(pg)
         await pg.get_by_role("button", name=re.compile("Pagos a Laboratorios")).first.click()
         await quieta(pg)
+        # Con el CI cargado (tres pruebas a la vez), la página puede seguir
+        # dibujándose después de quedar quieta: se espera a la fila de
+        # botones, que va justo encima de las facturas.
+        try:
+            await pg.get_by_role("radio").first.wait_for(state="visible", timeout=30000)
+        except Exception:
+            pass
         cuerpo = await pg.inner_text("body")
 
         print("\n== los botones ==")
