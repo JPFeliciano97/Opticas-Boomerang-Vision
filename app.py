@@ -125,7 +125,8 @@ from nucleo.direccion import (CAMPOS_AUDITADOS, CAMPOS_FASE_33, ESTADOS_CIVILES,
                               diagnosticos_de_historia, diagnosticos_desde_rx,
                               dias_en_laboratorio, entregado_a_tiempo, es_consulta,
                               grupo_de_edad, leer_diagnostico, pasos_del_trabajo,
-                              tipo_de_consulta, tipo_documento_probable)
+                              tipo_de_consulta, tipo_documento_probable,
+                              cumplieron_retencion)
 from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
                             datos_de_la_otra_ficha, grupos_de_fichas_repetidas,
                             lo_que_falta, problema_en_ficha, proponer_documento)
@@ -584,14 +585,19 @@ st.markdown("""
         .stButton > button:active {
             background-color: #f58888 !important;
         }
-        /* Botón primario explícito (type="primary") */
+        /* Botón primario explícito (type="primary"). También los de
+           descarga: sin ellos, «Descargar informe del mes» y los demás
+           botones de descarga principales salían con el texto negro sobre
+           el rojo, que casi no se lee. */
         .stButton > button[kind="primary"],
+        .stDownloadButton > button[kind="primary"],
         .stFormSubmitButton > button[kind="primaryFormSubmit"] {
             background-color: #d50000 !important;
             color: #ffffff !important;
             border-color: #a80000 !important;
         }
         .stButton > button[kind="primary"]:hover,
+        .stDownloadButton > button[kind="primary"]:hover,
         .stFormSubmitButton > button[kind="primaryFormSubmit"]:hover {
             background-color: #a80000 !important;
             color: #ffffff !important;
@@ -607,6 +613,8 @@ st.markdown("""
         .stButton > button[kind="primary"] p,
         .stButton > button[kind="primary"] div,
         .stButton > button[kind="primary"] label,
+        .stDownloadButton > button[kind="primary"] p,
+        .stDownloadButton > button[kind="primary"] div,
         .stFormSubmitButton > button[kind="primaryFormSubmit"] p,
         .stFormSubmitButton > button[kind="primaryFormSubmit"] div,
         .stFormSubmitButton > button[kind="primaryFormSubmit"] label,
@@ -892,35 +900,37 @@ def init_connection():
 
 class _EscrituraQueLimpia:
     """Una escritura (insert/update/upsert/delete) a medio armar: al
-    ejecutarla, vacía las cachés de lectura."""
-    def __init__(self, builder):
+    ejecutarla, vacía las cachés de lectura DE ESA TABLA."""
+    def __init__(self, builder, tabla):
         self._b = builder
+        self._tabla = tabla
 
     def __getattr__(self, nombre):
         attr = getattr(self._b, nombre)
         if nombre == "execute":
             def _execute(*a, **k):
                 res = attr(*a, **k)
-                limpiar_cache_datos()
+                limpiar_cache_datos(self._tabla)
                 return res
             return _execute
         if callable(attr):
             def _encadenar(*a, **k):
                 r = attr(*a, **k)
-                return _EscrituraQueLimpia(r) if hasattr(r, "execute") else r
+                return _EscrituraQueLimpia(r, self._tabla) if hasattr(r, "execute") else r
             return _encadenar
         return attr
 
 
 class _TablaQueLimpia:
-    def __init__(self, tabla):
+    def __init__(self, tabla, nombre_tabla):
         self._t = tabla
+        self._nombre = nombre_tabla
 
     def __getattr__(self, nombre):
         attr = getattr(self._t, nombre)
         if nombre in ("insert", "update", "upsert", "delete"):
             def _escribir(*a, **k):
-                return _EscrituraQueLimpia(attr(*a, **k))
+                return _EscrituraQueLimpia(attr(*a, **k), self._nombre)
             return _escribir
         return attr
 
@@ -928,7 +938,7 @@ class _TablaQueLimpia:
 class _ClienteQueLimpia:
     """
     El cliente de Supabase, igual que siempre, salvo que CUALQUIER
-    escritura vacía las cachés de lectura al terminar.
+    escritura vacía al terminar las cachés de lectura de su tabla.
 
     Antes eso dependía de que cada guardado llamara a mano a
     limpiar_cache_datos(), y había ~19 escrituras que no lo hacían
@@ -942,7 +952,7 @@ class _ClienteQueLimpia:
         self._c = cliente
 
     def table(self, nombre):
-        return _TablaQueLimpia(self._c.table(nombre))
+        return _TablaQueLimpia(self._c.table(nombre), nombre)
 
     def __getattr__(self, nombre):
         return getattr(self._c, nombre)
@@ -959,33 +969,70 @@ supabase = _ClienteQueLimpia(init_connection())
 # El CSS equivalente (sección 4c/4d del bloque de estilos) sí funciona y es
 # quien realmente da el borde a los selectbox.
 
-@st.cache_data(ttl=300, show_spinner=False)
+def _falta_en_la_base(error):
+    """¿El error dice que la tabla o la columna NO EXISTE (y no que la base
+    no respondió)? Postgres: 42703 columna, 42P01 tabla; PostgREST:
+    PGRST204/PGRST205 («Could not find ... in the schema cache»)."""
+    t = str(error).lower()
+    return any(s in t for s in ("does not exist", "42703", "42p01", "pgrst204", "pgrst205",
+                                "could not find"))
+
+
+@st.cache_resource
+def _esquema_conocido():
+    """{(tabla, columna o None): (existe, cuándo se supo)}, de todo el servidor."""
+    return {}
+
+
+# Lo que existe se recuerda una hora (una columna no desaparece); lo que
+# falta, 5 minutos: después de correr una migración, lo nuevo aparece solo.
+_RECORDAR_SI_EXISTE, _RECORDAR_SI_FALTA = 3600, 300
+
+
+def _existe_en_la_base(tabla, columna=None):
+    """
+    ¿Existe la tabla (o su columna)? Si la base no responde (un corte de
+    red), no se concluye nada: se dice lo último que se supo, o «no», y NO
+    se guarda. Antes un fallo de un segundo se recordaba 5 minutos como
+    «no existe», y la app escondía Control de calidad, el RIPS o los
+    registros de Dirección Científica diciendo que faltaba la migración.
+    """
+    clave = (tabla, columna)
+    sabido = _esquema_conocido().get(clave)
+    if sabido is not None:
+        existe, cuando = sabido
+        if time_mod.time() - cuando < (_RECORDAR_SI_EXISTE if existe else _RECORDAR_SI_FALTA):
+            return existe
+    try:
+        supabase.table(tabla).select(columna or "*").limit(1).execute()
+        existe = True
+    except Exception as e:
+        if not _falta_en_la_base(e):
+            logging.getLogger("boomerang").warning(
+                "no se pudo saber si existe %s%s: %s", tabla, f".{columna}" if columna else "", e)
+            return sabido[0] if sabido else False
+        existe = False
+    _esquema_conocido()[clave] = (existe, time_mod.time())
+    return existe
+
+
 def columna_existe(tabla, columna):
     """¿La tabla tiene esa columna? Permite que el código funcione tanto
     antes como después de correr la migración, sin romperse si todavía
     no se ha añadido la columna en Supabase."""
-    try:
-        supabase.table(tabla).select(columna).limit(1).execute()
-        return True
-    except Exception:
-        return False
+    return _existe_en_la_base(tabla, columna)
 
 
-@st.cache_data(ttl=300, show_spinner=False)
 def tabla_existe(tabla):
     """¿Existe la tabla en Supabase? Mismo propósito que columna_existe:
     que la app funcione antes y después de correr la migración, y que si
     falta, lo diga en vez de reventar."""
-    try:
-        supabase.table(tabla).select("*").limit(1).execute()
-        return True
-    except Exception:
-        return False
+    return _existe_en_la_base(tabla)
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def query_cached(tabla, filtros=None):
-    """Cache de 60 s para consultas de solo lectura frecuentes."""
+    """Caché de 10 minutos para el inventario; una escritura en él la vacía."""
     q = supabase.table(tabla).select("*")
     if filtros:
         for col, val in filtros.items():
@@ -993,10 +1040,35 @@ def query_cached(tabla, filtros=None):
     return q.execute().data or []
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def consulta(tabla, filtros=(), columnas="*", orden=None, todas=False):
+@st.cache_resource
+def _versiones_de_tablas():
     """
-    Lectura con caché de 5 minutos, para lo que cada pantalla vuelve a pedir en
+    Una versión por tabla, la misma para todo el servidor (todas las
+    sesiones). Cada escritura en una tabla sube su versión, y consulta()
+    la lleva en su clave de caché: lo que se leyó de ESA tabla se vuelve a
+    leer, y lo de las demás sigue en caché.
+
+    Antes cualquier escritura vaciaba TODAS las cachés: registrar un gasto
+    en Caja hacía que el siguiente clic en Dirección Científica volviera a
+    traer de Supabase las 3.572 historias y los 2.910 pacientes, y en
+    Analítica las 6.476 ventas, aunque nada de eso hubiera cambiado.
+    """
+    return {}
+
+
+def consulta(tabla, filtros=(), columnas="*", orden=None, todas=False):
+    """Lectura con caché (ver _consulta_en_cache). La versión de la tabla
+    entra en la clave: una escritura en ella la vuelve a leer. (Se llama
+    «version» y no «_version»: Streamlit deja fuera de la clave de caché
+    los parámetros que empiezan por guion bajo.)"""
+    return _consulta_en_cache(tabla, filtros, columnas, orden, todas,
+                              _versiones_de_tablas().get(tabla, 0))
+
+
+@st.cache_data(ttl=900, show_spinner=False, max_entries=400)
+def _consulta_en_cache(tabla, filtros=(), columnas="*", orden=None, todas=False, version=0):
+    """
+    Lectura con caché de 15 minutos, para lo que cada pantalla vuelve a pedir en
     CADA clic aunque nada haya cambiado (Streamlit corre el módulo entero,
     con todas sus pestañas, en cada interacción).
 
@@ -1005,8 +1077,8 @@ def consulta(tabla, filtros=(), columnas="*", orden=None, todas=False):
     orden:   (columna, descendente) o None.
     todas:   pagina hasta traer todas las filas (más de 1000).
 
-    La caché se vacía con cualquier escritura (ver _ClienteQueLimpia):
-    lo que se guarda se ve al instante, también desde otra sesión. Los 5
+    Una escritura en la tabla cambia su versión (ver _ClienteQueLimpia):
+    lo que se guarda se ve al instante, también desde otra sesión. Los 15
     minutos solo cuentan para cambios hechos POR FUERA de la app (el
     panel de Supabase, una migración).
     """
@@ -1028,19 +1100,18 @@ def consulta(tabla, filtros=(), columnas="*", orden=None, todas=False):
     return q.execute().data or []
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def _ventas_activas_cacheadas():
-    """Todas las ventas no anuladas, con 60 s de caché.
+    """Todas las ventas no anuladas, con 10 minutos de caché (una venta nueva la refresca al guardarse).
 
     Streamlit vuelve a ejecutar el archivo entero en CADA interacción, y
     esta tabla se releía completa cada vez: 6.420 filas son 7 viajes a
     la base por cada clic dentro de Analítica. Con la caché, los clics
     siguientes no tocan la red.
 
-    La caché se vacía en cada escritura (ver limpiar_cache_datos), así
-    que lo más viejo que se puede ver es una venta registrada por OTRA
-    persona en los últimos 60 segundos -- en una pantalla de informes,
-    eso no cambia ninguna decisión.
+    La caché se vacía con cada escritura en la tabla, venga de la sesión
+    que venga (ver limpiar_cache_datos): los 10 minutos solo cuentan para
+    un cambio hecho por fuera de la app.
     """
     return traer_todas_las_filas(
         "ventas_facturacion",
@@ -1048,9 +1119,9 @@ def _ventas_activas_cacheadas():
         orden_col="fecha_venta", orden_desc=True)
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def _trabajos_cacheados(filtro_estado, numero_factura):
-    """Los trabajos del Control de Trabajos, con 60 s de caché. Mismo
+    """Los trabajos del Control de Trabajos, con 10 minutos de caché. Mismo
     motivo que arriba: se releía la tabla de ventas entera en cada
     interacción de la pantalla (cambiar un filtro, pasar de página)."""
     def _filtros(q):
@@ -1073,18 +1144,18 @@ def _trabajos_cacheados(filtro_estado, numero_factura):
     return traer_todas_las_filas("ventas_facturacion", filtros_fn=_filtros)
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def _indice_historias_cacheado():
-    """Índice de historias para el CRM (3.540 filas), con 60 s de caché.
+    """Índice de historias para el CRM (3.540 filas), con 10 minutos de caché.
     Solo las cuatro columnas que esa pantalla necesita."""
     return traer_todas_las_filas(
         "historias_clinicas",
         columnas="paciente_documento,nombre_legado,celular_legado,fecha")
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def _gastos_cacheados():
-    """Todos los gastos, con 60 s de caché. Mismo motivo que arriba:
+    """Todos los gastos, con 10 minutos de caché. Mismo motivo que arriba:
     5.050 filas, 6 viajes a la base por clic."""
     return traer_todas_las_filas("gastos_caja")
 
@@ -1101,9 +1172,11 @@ def _max_numero_factura_real():
     segundo: antes de guardar se comprueba en la base, en vivo, que el
     número no exista, y si existe se bloquea el botón.
     """
+    # Sin las migradas (origen LEGADO): no pasan de BASE_FACTURACION. Son
+    # ~340 filas en vez de ~1.360 (una página en vez de dos).
     filas = traer_todas_las_filas(
         "ventas_facturacion",
-        filtros_fn=lambda q: q.not_.like("numero_factura", "LEG-%"),
+        filtros_fn=lambda q: q.not_.like("numero_factura", "LEG-%").neq("origen", "LEGADO"),
         columnas="numero_factura")
     return max((int(c["numero_factura"]) for c in filas
                 if str(c.get("numero_factura", "")).strip().isdigit()),
@@ -1156,16 +1229,53 @@ def abono_inicial(venta, recaudos):
                - (recaudos or {}).get(venta.get("numero_factura"), 0))
 
 
-def limpiar_cache_datos():
-    """Vacía las cachés de lectura. Se llama después de cada escritura
-    para que el cambio se vea de inmediato y no haya que esperar a que
-    expire el minuto."""
-    for _f in (query_cached, consulta, _ventas_activas_cacheadas,
-               _gastos_cacheados, _max_numero_factura_real,
-               _trabajos_cacheados, _indice_historias_cacheado,
-               _catalogo_laboratorios):
+# Lo que lleva una celda de lista (SelectboxColumn) que aún no tiene
+# valor. Vacía, la tabla escribe «None» en gris; con un valor que no está
+# en la lista la deja en blanco. Es un espacio de ancho cero: no se ve, y
+# lo leído de la tabla se vuelve a dejar vacío antes de comparar o guardar.
+CELDA_SIN_ELEGIR = "\u200b"
+
+
+def celda_elegida(v):
+    """Lo que devolvió una celda de lista: '' si quedó sin elegir."""
+    try:
+        if v is None or bool(pd.isna(v)):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    return "" if str(v) == CELDA_SIN_ELEGIR else str(v).strip()
+
+
+# Las cachés hechas a mano para una tabla: se vacían cuando se escribe
+# en ella. (consulta() no está: va por la versión de la tabla.)
+_CACHES_DE_TABLA = {
+    "ventas_facturacion": ("_ventas_activas_cacheadas", "_max_numero_factura_real",
+                           "_trabajos_cacheados"),
+    "gastos_caja": ("_gastos_cacheados",),
+    "historias_clinicas": ("_indice_historias_cacheado",),
+    "laboratorios": ("_catalogo_laboratorios",),
+    "inventario": ("query_cached",),
+    "usuarios_app": ("_filas_usuarios",),
+}
+
+
+def limpiar_cache_datos(tabla=None):
+    """
+    Lo leído de `tabla` se vuelve a leer en el siguiente clic. La llama
+    sola cada escritura (ver _ClienteQueLimpia), con su tabla.
+
+    Sin tabla (las llamadas a mano que quedan después de guardar) no hace
+    nada más: la escritura ya refrescó lo suyo. Antes vaciaba todas las
+    cachés del servidor, y cada guardado obligaba a todas las pantallas
+    de todos los usuarios a volver a leer la base entera.
+    """
+    if tabla is None:
+        return
+    _v = _versiones_de_tablas()
+    _v[tabla] = _v.get(tabla, 0) + 1
+    for _nombre in _CACHES_DE_TABLA.get(tabla, ()):
         try:
-            _f.clear()
+            globals()[_nombre].clear()
         except Exception:
             pass
 
@@ -2667,7 +2777,7 @@ def normalizar_lab(x):
 # Ahora el catálogo es la única fuente, y todo lo que se escribe una
 # vez entra en él para poder ELEGIRLO la siguiente.
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def _catalogo_laboratorios():
     """El catálogo completo: [{'nombre', 'activo', 'id'}, ...]."""
     try:
@@ -3089,6 +3199,23 @@ AV_CERCA_DEFECTO = "0.50M"
 
 
 
+def pacientes_para_listas():
+    """
+    Todas las fichas, con las columnas del Directorio. El CRM (Control
+    Anual, Cumpleaños, Fichas repetidas, Directorio) y el aviso de
+    homónimos pedían la tabla entera tres veces con columnas distintas
+    (tres entradas de caché y nueve viajes a la base con ~2.900 fichas);
+    con las mismas columnas es una sola lectura para todos.
+    """
+    columnas = ("documento,nombre_completo,celular,fecha_nacimiento,direccion,ocupacion,"
+                "habeas_data,modificado_por,modificado_fecha")
+    if columna_existe("pacientes", "sexo"):
+        columnas += ",tipo_documento,sexo,estado_civil"
+    if columna_existe("pacientes", "cod_municipio_residencia"):
+        columnas += ",cod_municipio_residencia,zona_residencia"
+    return consulta("pacientes", columnas=columnas, todas=True)
+
+
 def avisar_homonimos(nombre, documento):
     """
     Al registrar un paciente, avisa si ya hay otra ficha con el mismo
@@ -3102,7 +3229,7 @@ def avisar_homonimos(nombre, documento):
     if not str(nombre or "").strip() or not str(documento or "").strip():
         return
     try:
-        _pac = consulta("pacientes", columnas="documento,nombre_completo,celular", todas=True)
+        _pac = pacientes_para_listas()
     except Exception:
         return
     _doc = str(documento).strip().upper()
@@ -5385,9 +5512,12 @@ modulo = st.session_state.current_module
 # ------------------------------------------
 if modulo == "👨‍⚕️ Consultorio":
     try:
-        pendientes_revisar = supabase.table("historias_clinicas").select(
-            "paciente_documento,nombre_legado,celular_legado,fecha,motivo_consulta"
-        ).eq("pendiente_revisar", True).order("fecha", desc=True).execute().data
+        # Con caché (se leía en cada clic del Consultorio); guardar una
+        # historia la refresca.
+        pendientes_revisar = consulta(
+            "historias_clinicas", (("eq", "pendiente_revisar", True),),
+            columnas="paciente_documento,nombre_legado,celular_legado,fecha,motivo_consulta",
+            orden=("fecha", True))
     except Exception:
         pendientes_revisar = []
 
@@ -6582,7 +6712,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                 factura_existe = False
                 if num_factura:
                     try:
-                        if len(supabase.table("ventas_facturacion").select("numero_factura").eq("numero_factura", num_factura).execute().data) > 0:
+                        # Con caché: esto corría en CADA clic del formulario
+                        # (un viaje a la base por tecla). Una venta guardada
+                        # desde la app la refresca al instante, y la base
+                        # rechaza igual un número repetido (es la llave).
+                        if consulta("ventas_facturacion", (("eq", "numero_factura", num_factura),),
+                                    columnas="numero_factura"):
                             st.error(f"⚠️ El número de factura **{num_factura}** ya existe.")
                             factura_existe = True
                     except Exception:
@@ -8844,9 +8979,18 @@ elif modulo == "💵 Caja":
         # Fichas y no una rejilla de botones: un bloque de atajos aparte
         # ya se probó y se quitó porque ocupaba media pantalla.
         try:
-            _frec = pagos_frecuentes(_gastos_cacheados(), now_co(),
-                                     conocidos=CAT_POR_CONCEPTO,
-                                     metodos=METODOS_PAGO_GASTO)
+            # Solo los gastos de esos 90 días (desde el comienzo de aquel
+            # día, para que la clave de la caché no cambie en cada clic).
+            # Antes se traían los ~5.200 gastos enteros, y como cada gasto
+            # guardado refresca la caché, registrar uno costaba seis viajes
+            # a la base en la vuelta siguiente.
+            _desde_frec = (now_co() - timedelta(days=91)).replace(
+                hour=0, minute=0, second=0, microsecond=0)
+            _frec = pagos_frecuentes(
+                consulta("gastos_caja", (("gte", "fecha_gasto", _desde_frec.isoformat()),),
+                         columnas="descripcion,monto,categoria_gasto,tipo_gasto,metodo_pago,"
+                                  "fecha_gasto,estado", todas=True),
+                now_co(), conocidos=CAT_POR_CONCEPTO, metodos=METODOS_PAGO_GASTO)
         except Exception as _e_frec:
             _frec = []
             reportar_fallo("calcular los pagos frecuentes", _e_frec, aviso=False)
@@ -9059,10 +9203,8 @@ elif modulo == "💵 Caja":
                       .eq("monto", gasto["monto"]))
             q.execute()
             anotar_cambios("gastos_caja", id_g, gasto, cambios)
-            # La analítica lee los gastos con 60 s de caché. Antes solo
-            # «Pasar a Mensual» la vaciaba: pasar a diario o cambiar la
-            # categoría dejaba las gráficas con el dato viejo un minuto.
-            limpiar_cache_datos()
+            # La analítica lee los gastos de una caché: el update de arriba
+            # la vacía solo (ver _ClienteQueLimpia).
 
         # Qué gastos nacieron de un pago a laboratorio. El pago guarda el
         # id de su gasto, y su valor, forma de pago y día se corrigen desde
@@ -12342,9 +12484,7 @@ elif modulo == "📅 CRM y Fidelización":
     except Exception:
         _fichas_distintas = set()
     try:
-        _grupos_rep = grupos_de_fichas_repetidas(
-            consulta("pacientes", columnas="documento,nombre_completo,celular,fecha_nacimiento",
-                     todas=True), _fichas_distintas)
+        _grupos_rep = grupos_de_fichas_repetidas(pacientes_para_listas(), _fichas_distintas)
     except Exception as _e_gr:
         _grupos_rep = []
         reportar_fallo("buscar fichas repetidas", _e_gr, aviso=False)
@@ -12421,10 +12561,7 @@ elif modulo == "📅 CRM y Fidelización":
             # miles de historias migradas, eso podía disparar cientos de
             # consultas innecesarias y, además, siempre fallaba mientras
             # pacientes esté vacía).
-            pacientes_idx = {
-                p["documento"]: p
-                for p in consulta("pacientes", columnas="documento,nombre_completo,celular", todas=True)
-            }
+            pacientes_idx = {p["documento"]: p for p in pacientes_para_listas()}
 
         # Última visita por documento (una historia puede repetirse por paciente)
         ultima_visita = {}
@@ -12507,23 +12644,7 @@ elif modulo == "📅 CRM y Fidelización":
                     c for c in pacientes_para_llamar
                     if not ya_escrito(_ult_control.get(str(c["Documento"])), MOTIVO_CONTROL, hoy.date())]
 
-        # Historial de compras por documento -- se trae UNA sola vez para
-        # todos los pacientes de la lista (evita una consulta por tarjeta).
         compras_por_doc = {}
-        if pacientes_para_llamar:
-            docs_lista = [p["Documento"] for p in pacientes_para_llamar]
-            ventas_crm = consulta(
-                "ventas_facturacion",
-                (("in", "paciente_documento", tuple(docs_lista)), ("neq", "estado", "ANULADA")),
-                columnas="paciente_documento,total", todas=True)
-            for v in ventas_crm:
-                doc_v = v.get("paciente_documento")
-                if not doc_v:
-                    continue
-                reg = compras_por_doc.setdefault(doc_v, {"cantidad": 0, "total": 0})
-                reg["cantidad"] += 1
-                reg["total"] += v.get("total", 0) or 0
-
         if pacientes_para_llamar:
             st.info(f"Se encontraron **{len(pacientes_para_llamar)}** pacientes para control anual.")
 
@@ -12534,6 +12655,24 @@ elif modulo == "📅 CRM y Fidelización":
             pag_anual = min(st.session_state.anual_pagina, total_pags_anual)
             inicio_anual = (pag_anual - 1) * POR_PAGINA_ANUAL
             pagina_anual_actual = pacientes_para_llamar[inicio_anual:inicio_anual + POR_PAGINA_ANUAL]
+
+            # Las compras de los pacientes de ESTA página, en una consulta.
+            # Antes se pedían las de todo el tramo: más de 2.000 cédulas en
+            # una sola dirección de consulta para enseñar diez tarjetas.
+            try:
+                for v in consulta(
+                        "ventas_facturacion",
+                        (("in", "paciente_documento", tuple(p["Documento"] for p in pagina_anual_actual)),
+                         ("neq", "estado", "ANULADA")),
+                        columnas="paciente_documento,total", todas=True):
+                    doc_v = v.get("paciente_documento")
+                    if not doc_v:
+                        continue
+                    reg = compras_por_doc.setdefault(doc_v, {"cantidad": 0, "total": 0})
+                    reg["cantidad"] += 1
+                    reg["total"] += v.get("total", 0) or 0
+            except Exception as _e_cp:
+                reportar_fallo("leer las compras de los pacientes del control anual", _e_cp)
 
             st.caption(f"Página **{pag_anual}** de **{total_pags_anual}**")
 
@@ -12598,10 +12737,7 @@ elif modulo == "📅 CRM y Fidelización":
             st.info("No hay pacientes cumpliendo un año de su última consulta.")
 
     with tab_cumple:
-        # Las mismas cuatro columnas que «Fichas repetidas»: una sola
-        # entrada en la caché para las dos.
-        todos_pacientes = consulta(
-            "pacientes", columnas="documento,nombre_completo,celular,fecha_nacimiento", todas=True)
+        todos_pacientes = pacientes_para_listas()
         _cumples = cumpleanos_del_mes(todos_pacientes, hoy.date())
         if not _cumples:
             st.info("No hay pacientes registrados con fecha de nacimiento en el mes actual.")
@@ -12662,8 +12798,11 @@ elif modulo == "📅 CRM y Fidelización":
     # no había una lista de a quién escribirle.
     with tab_cobrar:
         try:
+            # Sin las del cuaderno viejo desde la base: por_cobrar() las
+            # descarta igual, y eran ~2.000 de ~2.020 filas traídas.
             _con_saldo = consulta(
-                "ventas_facturacion", (("gte", "saldo", 1), ("neq", "estado", "ANULADA")),
+                "ventas_facturacion", (("gte", "saldo", 1), ("neq", "estado", "ANULADA"),
+                                       ("neq", "origen", "LEGADO")),
                 columnas=("numero_factura,paciente_documento,titular_nombre,titular_tel,"
                           "saldo,total,fecha_venta,estado_lab,estado,origen"),
                 todas=True)
@@ -12728,18 +12867,12 @@ elif modulo == "📅 CRM y Fidelización":
                                    help="Sin celular registrado")
 
     with tab_directorio:
-        # La ficha entera, y no la lista de Cumpleaños: esa trae solo
-        # cuatro columnas, y con ella el directorio decía «No» al Habeas
-        # Data de todos y la ficha se abría sin dirección ni ocupación.
+        # La ficha entera (Habeas Data, dirección, ocupación...): con solo
+        # cuatro columnas el directorio decía «No» al Habeas Data de todos
+        # y la ficha se abría sin dirección ni ocupación.
         _hay_f33_dir = columna_existe("pacientes", "sexo")
         _hay_muni_dir = columna_existe("pacientes", "cod_municipio_residencia")
-        todos_pacientes = consulta(
-            "pacientes",
-            columnas="documento,nombre_completo,celular,fecha_nacimiento,direccion,ocupacion,"
-                     "habeas_data,modificado_por,modificado_fecha"
-                     + (",tipo_documento,sexo,estado_civil" if _hay_f33_dir else "")
-                     + (",cod_municipio_residencia,zona_residencia" if _hay_muni_dir else ""),
-            todas=True)
+        todos_pacientes = pacientes_para_listas()
         # Se detectan pacientes con documento inválido (el mismo tipo de
         # error que se encontró: un nombre tecleado por accidente en el
         # campo Documento) para poder corregirlos aquí mismo, sin depender
@@ -14852,12 +14985,8 @@ elif modulo == "⚕️ Dirección Científica":
                  + (",diagnostico,profesional,av_sc_od,av_sc_oi,av_od,av_oi" if _hay_f33_dc else "")
                  + (",profesional_usuario,valor_consulta" if _hay_rips_dc else ""),
         todas=True)
-    _pac_dc = {str(p.get("documento") or "").strip().upper(): p for p in consulta(
-        "pacientes", columnas="documento,nombre_completo,fecha_nacimiento,habeas_data"
-                              + (",sexo,estado_civil" if _hay_f33_dc else "")
-                              + (",tipo_documento,cod_municipio_residencia,zona_residencia"
-                                 if _hay_rips_dc else ""),
-        todas=True)}
+    # La misma lectura de pacientes que el CRM (una sola en la caché).
+    _pac_dc = {str(p.get("documento") or "").strip().upper(): p for p in pacientes_para_listas()}
     _campos_aud_dc = CAMPOS_AUDITADOS + (CAMPOS_FASE_33 if _hay_f33_dc else ())
 
     # ---- Registros a mano (fase 35): tecnovigilancia, quejas, equipos,
@@ -14916,7 +15045,8 @@ elif modulo == "⚕️ Dirección Científica":
     # El periodo: un mes, desde el primero con consultas hechas en la app.
     _meses_dc = sorted({dia(h["fecha"]).strftime("%Y-%m") for h in _consultas_dc}
                        | {_hoy_dc.strftime("%Y-%m")}, reverse=True)
-    _mes_dc = st.selectbox("Mes", _meses_dc, format_func=nombre_mes, key="dc_mes")
+    _col_mes_dc, _ = st.columns([1, 3])
+    _mes_dc = _col_mes_dc.selectbox("Mes", _meses_dc, format_func=nombre_mes, key="dc_mes")
     _ini_dc = date(int(_mes_dc[:4]), int(_mes_dc[5:7]), 1)
     _fin_dc = (_ini_dc + timedelta(days=32)).replace(day=1)
     _en_mes = lambda d: d is not None and _ini_dc <= d < _fin_dc
@@ -14939,9 +15069,13 @@ elif modulo == "⚕️ Dirección Científica":
         todas=True)
     _ventas_mes = [v for v in _ventas_dc if _en_mes(dia(v.get("fecha_venta")))]
     try:
+        # Solo los cambios desde la venta más vieja que se mira: un paso
+        # no puede ser anterior a su venta. Antes se traía el historial
+        # entero de estados, que crece con cada trabajo para siempre.
         _cambios_dc = consulta(
             "historial_cambios",
-            (("eq", "tabla", "ventas_facturacion"), ("eq", "campo", "estado_lab")),
+            (("eq", "tabla", "ventas_facturacion"), ("eq", "campo", "estado_lab"),
+             ("gte", "cuando", (_ini_dc - timedelta(days=120)).isoformat())),
             columnas="registro,despues,cuando", todas=True) if tabla_existe("historial_cambios") else []
     except Exception:
         _cambios_dc = []
@@ -14967,8 +15101,11 @@ elif modulo == "⚕️ Dirección Científica":
 
     (tab_dc_tab, tab_dc_hist, tab_dc_traz, tab_dc_cc, tab_dc_tv, tab_dc_q, tab_dc_rep,
      tab_dc_est) = st.tabs(
-        ["📊 Tablero", "🗂️ Historias clínicas", "👓 Trazabilidad", "🔬 Control de calidad",
-         "⚠️ Tecnovigilancia", "🗣️ Quejas y garantías", "📤 Reportes", "🏥 Establecimiento"])
+        # Nombres cortos: con los largos («Historias clínicas», «Control de
+        # calidad», «Quejas y garantías») la última pestaña quedaba fuera
+        # de la pantalla en un portátil de 1366 px.
+        ["📊 Tablero", "🗂️ Historias", "👓 Trazabilidad", "🔬 Calidad",
+         "⚠️ Tecnovigilancia", "🗣️ Quejas", "📤 Reportes", "🏥 Establecimiento"])
 
     # ---------------- Tablero ----------------
     with tab_dc_tab:
@@ -15046,12 +15183,12 @@ elif modulo == "⚕️ Dirección Científica":
                   help="Fórmulas de otro profesional registradas al facturar. No son "
                        "consultas hechas aquí.")
 
-        st.markdown("#### Diagnósticos (CIE-10)")
-        st.caption("El que anotó el optómetra; si la historia no lo tiene, el que se deduce "
-                   "de la fórmula: miopía o hipermetropía con un equivalente esférico de "
-                   "0,50 D o más, astigmatismo con un cilindro de 0,50 D o más, anisometropía "
-                   "con 2,00 D de diferencia entre ojos y presbicia si lleva adición. Una "
-                   "consulta puede tener varios.")
+        st.markdown("#### Diagnósticos (CIE-10)",
+                    help="El que anotó el optómetra; si la historia no lo tiene, el que se "
+                         "deduce de la fórmula: miopía o hipermetropía con un equivalente "
+                         "esférico de 0,50 D o más, astigmatismo con un cilindro de 0,50 D o "
+                         "más, anisometropía con 2,00 D de diferencia entre ojos y presbicia si "
+                         "lleva adición. Una consulta puede tener varios.")
         _conteo_dx = collections.Counter()
         _sin_dx = _deducidos_dx = 0
         for h in _del_mes:
@@ -15076,38 +15213,44 @@ elif modulo == "⚕️ Dirección Científica":
         else:
             st.info("No hay consultas en este mes.")
 
-        if _hay_f33_dc and _del_mes:
-            st.markdown("#### Quién atendió")
-            _por_prof = collections.Counter(
-                str(h.get("profesional") or "").strip() or "Sin anotar (antes de anotarlo)"
-                for h in _del_mes)
-            st.dataframe(pd.DataFrame([{"Profesional": p, "Consultas": n}
-                                       for p, n in _por_prof.most_common()]),
-                         use_container_width=True, hide_index=True)
-
-        st.markdown("#### Edad de los pacientes")
-        _edades = collections.Counter(
-            grupo_de_edad((_pac_dc.get(str(h.get("paciente_documento") or "").strip().upper()) or {})
-                          .get("fecha_nacimiento"), dia(h.get("fecha"))) or "Sin fecha de nacimiento"
-            for h in _del_mes)
+        # Edad, sexo y quién atendió: tres tablas de pocas filas, una al
+        # lado de la otra (apiladas a lo ancho ocupaban media pantalla).
         if _del_mes:
-            st.dataframe(pd.DataFrame([
-                {"Edad": g, "Consultas": _edades[g]}
-                for g in GRUPOS_DE_EDAD + ("Sin fecha de nacimiento",) if _edades[g]]),
-                use_container_width=True, hide_index=True)
-        if _hay_f33_dc and _del_mes:
-            _sexos = collections.Counter(
-                SEXOS.get((_pac_dc.get(str(h.get("paciente_documento") or "").strip().upper()) or {})
-                          .get("sexo"), "Sin anotar") for h in _del_mes)
-            st.dataframe(pd.DataFrame([{"Sexo": s, "Consultas": _sexos[s]}
-                                       for s in list(SEXOS.values()) + ["Sin anotar"] if _sexos[s]]),
-                         use_container_width=True, hide_index=True)
+            _cols_pob = st.columns(3 if _hay_f33_dc else 1)
+            _edades = collections.Counter(
+                grupo_de_edad((_pac_dc.get(str(h.get("paciente_documento") or "").strip().upper()) or {})
+                              .get("fecha_nacimiento"), dia(h.get("fecha"))) or "Sin fecha de nacimiento"
+                for h in _del_mes)
+            with _cols_pob[0]:
+                st.markdown("#### Edad")
+                st.dataframe(pd.DataFrame([
+                    {"Edad": g, "Consultas": _edades[g]}
+                    for g in GRUPOS_DE_EDAD + ("Sin fecha de nacimiento",) if _edades[g]]),
+                    use_container_width=True, hide_index=True)
+            if _hay_f33_dc:
+                _sexos = collections.Counter(
+                    SEXOS.get((_pac_dc.get(str(h.get("paciente_documento") or "").strip().upper()) or {})
+                              .get("sexo"), "Sin anotar") for h in _del_mes)
+                with _cols_pob[1]:
+                    st.markdown("#### Sexo")
+                    st.dataframe(pd.DataFrame([{"Sexo": s, "Consultas": _sexos[s]}
+                                               for s in list(SEXOS.values()) + ["Sin anotar"] if _sexos[s]]),
+                                 use_container_width=True, hide_index=True)
+                _por_prof = collections.Counter(
+                    str(h.get("profesional") or "").strip() or "Sin anotar"
+                    for h in _del_mes)
+                with _cols_pob[2]:
+                    st.markdown("#### Quién atendió")
+                    st.dataframe(pd.DataFrame([{"Profesional": p, "Consultas": n}
+                                               for p, n in _por_prof.most_common()]),
+                                 use_container_width=True, hide_index=True)
 
         st.markdown("#### Dispensación de lentes")
         _entregados_mes = [f for f, p in _pasos_dc.items() if _en_mes(dia(p.get("Entregado")))]
         _a_tiempo = [r for r in (entregado_a_tiempo(_pasos_dc[f], entrega_a_fecha(
             _venta_por_fac[f].get("fecha_entrega"))) for f in _entregados_mes) if r is not None]
-        d1, d2, d3 = st.columns(3)
+        with st.container(key="cifras_disp"):
+            d1, d2, d3, e1, e2 = st.columns(5)
         d1.metric("👓 Gafas vendidas", len(_ventas_mes))
         d2.metric("📦 Entregadas", len(_entregados_mes),
                   help="Según el paso a paso de cada trabajo, que se guarda desde el 20/12/2026.")
@@ -15117,12 +15260,11 @@ elif modulo == "⚕️ Dirección Científica":
         if _hay_cc_dc:
             _ind_cc = indicadores_calidad(_controles_dc, _entregados_mes)
             _devueltos_mes = [c for c in _controles_mes if c.get("resultado") == NO_CUMPLE]
-            with st.container(key="cifras_cc"):
-                e1, e2, _ = st.columns(3)
-            e1.metric("🔍 Entregadas con control de calidad",
+            e1.metric("🔍 Revisadas",
                       f"{_ind_cc['con_control']} de {_ind_cc['entregados']}",
-                      help="Las entregadas en el mes cuyo último control de calidad dice que cumple.")
-            e2.metric("↩️ Devueltas al laboratorio", len(_devueltos_mes),
+                      help="Las entregadas en el mes con control de calidad: su último control "
+                           "dice que cumple.")
+            e2.metric("↩️ Devueltas", len(_devueltos_mes),
                       help="Controles del mes que no cumplieron: el trabajo volvió al laboratorio.")
             if _ind_cc["sin_control"]:
                 st.caption("⚠️ Entregadas sin control de calidad: " + ", ".join(
@@ -15157,6 +15299,11 @@ elif modulo == "⚕️ Dirección Científica":
     with tab_dc_hist:
         st.caption("Qué le falta a cada historia del mes. La historia se conserva 15 años "
                    "desde la última atención (Res. 839 de 2017): aquí no se borra nada.")
+        _retenidas = cumplieron_retencion(_hist_dc, _hoy_dc)
+        if _retenidas:
+            st.caption(f"🗄️ {len(_retenidas)}{pl(len(_retenidas), ' paciente(s)')} con la última "
+                       "atención hace 15 años o más: ya cumplieron el tiempo mínimo de "
+                       "conservación. La app no borra ninguna.")
         _filas_aud = []
         _totales_aud = collections.Counter()
         for h in _del_mes:
@@ -15237,14 +15384,13 @@ elif modulo == "⚕️ Dirección Científica":
     # ---------------- Control de calidad ----------------
     with tab_dc_cc:
         st.caption(
-            "El formato de control de calidad del mes, un trabajo por renglón. Casi todo sale "
-            "solo: el ingreso es la fecha de la venta, la salida la de entrega, la fórmula y el "
-            "laboratorio los de la factura, y el registro sanitario el del laboratorio "
-            "(⚙️ Configuración › Laboratorios). La **lensometría** es la misma fórmula "
-            "solicitada; si el lente midió distinto, se corrige ahí mismo. Se escriben el "
-            "**lote** y el **material** (viene sugerido cuando la factura lo dice) y se marca "
-            "**Aprobado**. El lote, el material y la aprobación también se pueden hacer en "
-            "Control de Trabajos al recibir el trabajo.")
+            "El formato del mes, un trabajo por renglón. Lo demás sale solo de la factura y del "
+            "laboratorio; la **lensometría** es la fórmula solicitada (si el lente midió distinto, "
+            "se corrige ahí mismo). Se escriben el **lote** y el **material** y se marca "
+            "**Aprobado**: también se hace en Control de Trabajos al recibir el trabajo.",
+            help="Ingreso: la fecha de la venta. Salida: la de entrega. Fórmula y laboratorio: "
+                 "los de la factura. Registro sanitario: el del laboratorio (⚙️ Configuración › "
+                 "Laboratorios). El material viene sugerido cuando la factura lo dice.")
         for _err_cc in st.session_state.pop("dc_cc_errores", []):
             st.error(f"⚠️ {_err_cc}")
         if not _hay_cc_dc:
@@ -15259,9 +15405,9 @@ elif modulo == "⚕️ Dirección Científica":
                          for v in _vent_cc]
             _mat_cc = list(MATERIALES) + sorted(
                 {f["Material"] for f in _filas_cc if f["Material"]} - set(MATERIALES))
-            # Sin material, vacío (y no «None» en gris).
+            # Sin material, en blanco (y no «None» en gris).
             _df_cc = pd.DataFrame(_filas_cc).drop(columns=["Resultado"])
-            _df_cc["Material"] = _df_cc["Material"].map(lambda m: m or None)
+            _df_cc["Material"] = _df_cc["Material"].map(lambda m: m or CELDA_SIN_ELEGIR)
             # Anchos fijos: la fórmula se lee entera (las pruebas saben
             # además dónde está cada columna).
             _ed_cc = st.data_editor(
@@ -15290,7 +15436,7 @@ elif modulo == "⚕️ Dirección Científica":
             for _v_cc, _antes_cc, _desp_cc in zip(_vent_cc, _filas_cc, _ed_cc.to_dict("records")):
                 # La lensometría se guarda solo si difiere de la fórmula.
                 _form_cc = _antes_cc["Fórmula solicitada"]
-                _nuevo_cc = (_celda_cc(_desp_cc["Lote"]).upper(), _celda_cc(_desp_cc["Material"]),
+                _nuevo_cc = (_celda_cc(_desp_cc["Lote"]).upper(), celda_elegida(_desp_cc["Material"]),
                              bool(_desp_cc["Aprobado"]),
                              lensometria_a_guardar(_celda_cc(_desp_cc["Lensometría"]), _form_cc))
                 if _nuevo_cc != (_antes_cc["Lote"].upper(), _antes_cc["Material"], _antes_cc["Aprobado"],
@@ -15365,6 +15511,43 @@ elif modulo == "⚕️ Dirección Científica":
                 use_container_width=True, key="dc_desc_formato_cc_xlsx")
             with fc3:
                 panel_impresion(_pdf_fcc, "🖨️ Imprimir formato")
+
+        # Las revisiones hechas en el mes (aprobadas y devueltas), que
+        # antes estaban aparte en Reportes: todo el control de calidad,
+        # en una sola pestaña. Una revisión del mes puede ser de una venta
+        # de un mes anterior.
+        if _hay_cc_dc and _controles_mes:
+            def _formatos_cc_mes():
+                facs = {str(c.get("numero_factura")) for c in _controles_mes}
+                ventas = {f: _venta_por_fac[f] for f in facs if f in _venta_por_fac}
+                faltan = tuple(sorted(facs - set(ventas)))
+                if faltan:
+                    for v in consulta("ventas_facturacion", (("in", "numero_factura", faltan),)):
+                        ventas[str(v["numero_factura"])] = v
+                return pdf_control_calidad([
+                    (ventas[str(c.get("numero_factura"))], c)
+                    for c in sorted(_controles_mes, key=lambda c: str(c.get("fecha")))
+                    if str(c.get("numero_factura")) in ventas])
+
+            st.markdown(f"##### 📋 Revisiones del mes ({len(_controles_mes)})",
+                        help=f"El listado: los trabajos revisados en una tabla, {LISTADO_CC_POR_HOJA} "
+                             "por hoja (fecha, factura, paciente, fórmula, laboratorio, registro "
+                             "sanitario, lote, resultado y quién revisó). Los formatos: una hoja "
+                             "por revisión, con lo que no cumplió.")
+            _pdf_listado = pdf_listado_calidad(
+                tuple(filas_listado_calidad(_controles_mes, _venta_por_fac)),
+                nombre_mes(_mes_dc), json.dumps(datos_direccion_cientifica(), sort_keys=True))
+            lc_a, lc_b, lc_c = st.columns(3)
+            lc_a.download_button(
+                "📥 Descargar listado (PDF)", data=_pdf_listado,
+                file_name=f"listado_control_calidad_{_mes_dc}.pdf", mime="application/pdf",
+                use_container_width=True, key="dc_desc_listado_cc")
+            lc_b.download_button(
+                "📄 Formatos de control de calidad del mes (PDF)",
+                data=_formatos_cc_mes, file_name=f"control_calidad_{_mes_dc}.pdf",
+                mime="application/pdf", use_container_width=True, key="dc_desc_cc")
+            with lc_c:
+                panel_impresion(_pdf_listado, "🖨️ Imprimir listado")
 
     # ---------------- Tecnovigilancia ----------------
     with tab_dc_tv:
@@ -15683,47 +15866,10 @@ elif modulo == "⚕️ Dirección Científica":
                             w, index=False, sheet_name=_hoja)
             return salida.getvalue()
 
-        def _formatos_cc_mes():
-            facs = {str(c.get("numero_factura")) for c in _controles_mes}
-            ventas = {f: _venta_por_fac[f] for f in facs if f in _venta_por_fac}
-            faltan = tuple(sorted(facs - set(ventas)))
-            if faltan:
-                for v in consulta("ventas_facturacion", (("in", "numero_factura", faltan),)):
-                    ventas[str(v["numero_factura"])] = v
-            return pdf_control_calidad([
-                (ventas[str(c.get("numero_factura"))], c)
-                for c in sorted(_controles_mes, key=lambda c: str(c.get("fecha")))
-                if str(c.get("numero_factura")) in ventas])
-
         st.download_button(
             "📥 Descargar informe del mes (.xlsx)", data=_informe_dc,
             file_name=f"direccion_cientifica_{_mes_dc}.xlsx",
             type="primary", use_container_width=True, key="dc_desc_informe")
-        if _hay_cc_dc:
-            st.markdown("#### 🔍 Control de calidad")
-            st.markdown("**📋 Listado del mes**")
-            st.caption(f"Los trabajos revisados en una tabla, {LISTADO_CC_POR_HOJA} por hoja: "
-                       "fecha, factura, paciente, fórmula, laboratorio, registro sanitario, lote, "
-                       "resultado y quién revisó.")
-            if _controles_mes:
-                _pdf_listado = pdf_listado_calidad(
-                    tuple(filas_listado_calidad(_controles_mes, _venta_por_fac)),
-                    nombre_mes(_mes_dc), json.dumps(datos_direccion_cientifica(), sort_keys=True))
-                lc_a, lc_b = st.columns(2)
-                lc_a.download_button(
-                    "📥 Descargar listado (PDF)", data=_pdf_listado,
-                    file_name=f"listado_control_calidad_{_mes_dc}.pdf", mime="application/pdf",
-                    use_container_width=True, key="dc_desc_listado_cc")
-                with lc_b:
-                    panel_impresion(_pdf_listado, "🖨️ Imprimir listado")
-            else:
-                st.caption("No hay controles de calidad en este mes.")
-            st.markdown("**📄 Formato de cada trabajo**")
-            st.download_button(
-                f"📄 Formatos de control de calidad del mes ({len(_controles_mes)}, PDF)",
-                data=_formatos_cc_mes, file_name=f"control_calidad_{_mes_dc}.pdf",
-                mime="application/pdf", use_container_width=True, key="dc_desc_cc",
-                disabled=not _controles_mes)
         # ---- RIPS ----
         st.markdown("#### 📨 RIPS del mes")
         if not _hay_rips_dc:
@@ -15737,9 +15883,15 @@ elif modulo == "⚕️ Dirección Científica":
                 "el paciente (0 si la consulta fue gratis con las gafas). Se carga en el "
                 "Mecanismo Único de Validación (MUV) del Ministerio, a más tardar en los 5 "
                 "primeros días del mes siguiente.")
-            if _faltan_r:
-                st.warning(f"⚠️ Faltan {len(_faltan_r)} códigos para poder generar el archivo: "
-                           + "; ".join(_faltan_r).lower()
+            if _faltan_r and not _cfg_rips:
+                # Nada guardado todavía: la lista de los 14 no dice nada
+                # útil, todos vienen sugeridos y se guardan de una vez.
+                st.warning("⚠️ Faltan los códigos del RIPS para poder generar el archivo. Ya "
+                           "vienen sugeridos: se revisan y se guardan una sola vez en "
+                           "🏥 Establecimiento › Datos › Códigos del RIPS.")
+            elif _faltan_r:
+                st.warning(f"⚠️ Faltan {len(_faltan_r)}{pl(len(_faltan_r), ' código(s)')} para poder "
+                           "generar el archivo: " + "; ".join(_faltan_r).lower()
                            + ". Se ponen en 🏥 Establecimiento › Datos › Códigos del RIPS.")
             _items_r = consultas_del_periodo(
                 _del_mes, _pac_dc, _tipo_dc,
@@ -15763,9 +15915,9 @@ elif modulo == "⚕️ Dirección Científica":
                         "Fecha": dia(it["historia"].get("fecha")).strftime("%d/%m/%Y"),
                         "Paciente": str(_p_r.get("nombre_completo") or "—"),
                         "Documento": it["documento"],
-                        "Sexo": _sexo_et.get(_p_r.get("sexo")),
+                        "Sexo": _sexo_et.get(_p_r.get("sexo")) or CELDA_SIN_ELEGIR,
                         "Nacimiento": dia(_p_r.get("fecha_nacimiento")),
-                        "Municipio": nombre_municipio(_muni_r) if _muni_r else None,
+                        "Municipio": nombre_municipio(_muni_r) if _muni_r else CELDA_SIN_ELEGIR,
                         "Valor pagado": it["valor"],
                         "Diagnóstico": ", ".join(it["diagnosticos"]),
                         "Le falta": ", ".join(_falta_r + ([f"revisar el documento: {_aviso_td}"]
@@ -15797,7 +15949,7 @@ elif modulo == "⚕️ Dirección Científica":
                 for _antes_r, _despues_r in zip(_filas_r, _ed_r.to_dict("records")):
                     _doc_r = _antes_r["Documento"]
                     _cp, _ch = {}, {}
-                    _sx_n = None if _vacio_r(_despues_r["Sexo"]) else _despues_r["Sexo"]
+                    _sx_n = celda_elegida(_despues_r["Sexo"]) or None
                     if _sx_n and _sx_n != _antes_r["Sexo"]:
                         _cp["sexo"] = _et_sexo[_sx_n]
                     _nac_n = None if _vacio_r(_despues_r["Nacimiento"]) else _despues_r["Nacimiento"]
@@ -15807,7 +15959,7 @@ elif modulo == "⚕️ Dirección Científica":
                         _nac_n = _nac_n.to_pydatetime().date()
                     if _nac_n and _nac_n != _antes_r["Nacimiento"]:
                         _cp["fecha_nacimiento"] = _nac_n.isoformat()
-                    _mu_n = None if _vacio_r(_despues_r["Municipio"]) else _despues_r["Municipio"]
+                    _mu_n = celda_elegida(_despues_r["Municipio"]) or None
                     if _mu_n and _mu_n != _antes_r["Municipio"] and codigo_municipio(_mu_n):
                         _cp["cod_municipio_residencia"] = codigo_municipio(_mu_n)
                     _vr_n = 0 if _vacio_r(_despues_r["Valor pagado"]) else int(_despues_r["Valor pagado"])
@@ -15920,21 +16072,23 @@ elif modulo == "⚕️ Dirección Científica":
                                            value=_datos_dc.get("director", "MATEO FELIPE FELICIANO LEÓN"))
                 _dc_tp = e2.text_input("Tarjeta profesional",
                                        value=_datos_dc.get("tarjeta_profesional", "1022396649"))
+                # Cada registro al lado de su vencimiento.
                 e3, e4 = st.columns(2)
                 _dc_reps = e3.text_input("Código de habilitación (REPS)",
                                          value=_datos_dc.get("codigo_reps", ""))
-                _dc_cert = e4.text_input("Certificado de capacidad de dispensación (número)",
-                                         value=_datos_dc.get("certificado", ""))
-                _dc_vence = st.date_input(
-                    "El certificado vence el", format="DD/MM/YYYY", key="dc_cert_vence",
-                    value=date.fromisoformat(_datos_dc["certificado_vence"])
-                    if _datos_dc.get("certificado_vence") else None)
                 # La inscripción en el REPS también vence (la «Fecha de
                 # Vencimiento» de la consulta pública del REPS).
-                _dc_reps_vence = st.date_input(
+                _dc_reps_vence = e4.date_input(
                     "La inscripción en el REPS vence el", format="DD/MM/YYYY", key="dc_reps_vence",
                     value=date.fromisoformat(_datos_dc["reps_vence"])
                     if _datos_dc.get("reps_vence") else None)
+                e5, e6 = st.columns(2)
+                _dc_cert = e5.text_input("Certificado de capacidad de dispensación (número)",
+                                         value=_datos_dc.get("certificado", ""))
+                _dc_vence = e6.date_input(
+                    "El certificado vence el", format="DD/MM/YYYY", key="dc_cert_vence",
+                    value=date.fromisoformat(_datos_dc["certificado_vence"])
+                    if _datos_dc.get("certificado_vence") else None)
                 if st.form_submit_button("💾 Guardar", type="primary", use_container_width=True):
                     _nuevo_dc = {"director": _dc_nombre.strip().upper(),
                                  "tarjeta_profesional": _dc_tp.strip(),
@@ -16522,9 +16676,13 @@ elif modulo == "⚙️ Configuración":
             _dias_h = hc1.selectbox("Periodo", [7, 30, 90, 365], index=1, key="hist_dias",
                                     format_func=lambda d: f"Últimos {d} días")
             try:
-                _hist = (supabase.table("historial_cambios").select("*")
-                         .gte("cuando", (now_co() - timedelta(days=_dias_h)).isoformat())
-                         .order("cuando", desc=True).limit(2000).execute().data or [])
+                # Desde el comienzo de aquel día, para que la clave de la
+                # caché no cambie en cada clic (se leía en cada uno).
+                _hist = consulta(
+                    "historial_cambios",
+                    (("gte", "cuando", (now_co() - timedelta(days=_dias_h)).replace(
+                        hour=0, minute=0, second=0, microsecond=0).isoformat()),),
+                    orden=("cuando", True))
             except Exception as _e_h:
                 _hist = []
                 reportar_fallo("leer el historial de cambios", _e_h)

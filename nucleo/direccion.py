@@ -46,6 +46,10 @@ OTROS_DIAGNOSTICOS = {
     "H11.0": "Pterigión",
     "H25.9": "Catarata senil",
     "H40.0": "Sospecha de glaucoma",
+    "H53.1": "Alteraciones visuales subjetivas (astenopía)",
+    "H51.1": "Insuficiencia y exceso de convergencia",
+    "H01.0": "Blefaritis",
+    "H18.6": "Queratocono",
 }
 TODOS_LOS_DIAGNOSTICOS = {**DIAGNOSTICOS, **OTROS_DIAGNOSTICOS}
 
@@ -219,13 +223,18 @@ def tipo_de_consulta(historias):
     return out
 
 
-# Lo que la auditoría mira de cada historia.
+# Lo que la auditoría mira de cada historia. La identificación del
+# paciente es la que pide el artículo 10 de la Res. 1995 de 1999
+# (nacimiento, sexo, estado civil, ocupación, dirección y teléfono).
 CAMPOS_AUDITADOS = (
     ("motivo", "Motivo de consulta"),
     ("formula", "Fórmula legible"),
     ("dp", "Distancia pupilar"),
     ("diagnostico", "Diagnóstico"),
     ("nacimiento", "Fecha de nacimiento del paciente"),
+    ("ocupacion", "Ocupación del paciente"),
+    ("direccion", "Dirección del paciente"),
+    ("telefono", "Teléfono del paciente"),
     ("habeas", "Autorización de datos (Habeas Data)"),
 )
 # Los que se empezaron a guardar con la fase 33. Las historias de antes
@@ -236,6 +245,13 @@ CAMPOS_FASE_33 = (
     ("sexo", "Sexo del paciente"),
     ("estado_civil", "Estado civil del paciente"),
 )
+
+
+def _anotado(valor):
+    """Un dato escrito de verdad: ni vacío ni un «N/A» o «NO REFIERE» de relleno."""
+    texto = " ".join(str(valor or "").split()).upper().strip(" .-")
+    return bool(texto) and texto not in ("N/A", "NA", "NO", "NINGUNO", "NINGUNA", "NO REFIERE",
+                                         "NO APLICA", "SIN DATO", "SIN DATOS", "NAN", "NONE", "0")
 
 
 def completitud(historia, paciente, con_fase_33=False):
@@ -249,6 +265,9 @@ def completitud(historia, paciente, con_fase_33=False):
         "dp": not falta_dnp(*dnp_de(historia.get("dp"))),
         "diagnostico": bool(diagnosticos_de_historia(historia)[0]),
         "nacimiento": dia(paciente.get("fecha_nacimiento")) is not None,
+        "ocupacion": _anotado(paciente.get("ocupacion")),
+        "direccion": _anotado(paciente.get("direccion")),
+        "telefono": _anotado(paciente.get("celular")),
         "habeas": bool(paciente.get("habeas_data")),
     }
     if con_fase_33:
@@ -308,3 +327,18 @@ def ultima_atencion_hace_anios(fechas, hoy):
         return None
     ultima = max(dias_)
     return hoy.year - ultima.year - ((hoy.month, hoy.day) < (ultima.month, ultima.day))
+
+
+def cumplieron_retencion(historias, hoy, anios=ANIOS_DE_RETENCION):
+    """
+    Los documentos cuya última atención (de todas sus historias, también
+    las del cuaderno viejo) fue hace `anios` o más: ya cumplieron el tiempo
+    mínimo de conservación de la historia clínica (Res. 839 de 2017).
+    """
+    por_doc = {}
+    for h in historias or []:
+        doc = str(h.get("paciente_documento") or "").strip().upper()
+        if doc:
+            por_doc.setdefault(doc, []).append(h.get("fecha"))
+    return sorted(doc for doc, fechas in por_doc.items()
+                  if (ultima_atencion_hace_anios(fechas, hoy) or 0) >= anios)

@@ -163,9 +163,10 @@ async def main(url, app):
         print("\n== en Dirección Científica ==")
         await lateral.get_by_role("button", name=re.compile("Dirección Científica")).click()
         await quieta(pg)
-        cifras = await pg.locator('.st-key-cifras_cc [data-testid="stMetricValue"]').all_inner_texts()
-        ok("cuenta las devueltas al laboratorio", cifras[1:] == ["1"], str(cifras))
-        await pg.get_by_role("tab", name=re.compile("Reportes")).click()
+        cifras = await pg.locator('.st-key-cifras_disp [data-testid="stMetricValue"]').all_inner_texts()
+        ok("cuenta las devueltas al laboratorio", cifras[-1:] == ["1"], str(cifras))
+        # El listado y los formatos de las revisiones están en la pestaña de Calidad.
+        await pg.get_by_role("tab", name=re.compile("Calidad")).click()
         await quieta(pg)
         # El clic de descarga vuelve a cargar la app: se espera a que
         # acabe antes del siguiente, o ese clic se pierde (pasó en el CI).
@@ -196,6 +197,8 @@ async def main(url, app):
            and "NO CUMPLE" in papel, str(papel.count("FORMATO DE CONTROL DE CALIDAD")))
         # El clic de descarga vuelve a cargar la app: se espera a que
         # acabe antes del siguiente, o ese clic se pierde (pasó en el CI).
+        await quieta(pg)
+        await pg.get_by_role("tab", name=re.compile("Reportes")).click()
         await quieta(pg)
         async with pg.expect_download(timeout=60000) as espera:
             await pg.get_by_role("button", name=re.compile("Descargar informe del mes")).click()

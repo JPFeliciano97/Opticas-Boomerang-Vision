@@ -13,7 +13,7 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.direccion import (completitud, dia, diagnosticos_desde_rx,  # noqa: E402
+from nucleo.direccion import (completitud, cumplieron_retencion, dia, diagnosticos_desde_rx,  # noqa: E402
                               dias_en_laboratorio, entregado_a_tiempo, es_consulta,
                               grupo_de_edad, pasos_del_trabajo, tipo_de_consulta,
                               ultima_atencion_hace_anios)
@@ -61,8 +61,15 @@ ok("la segunda (aunque el documento venga con espacios): control", t[4] == "Cont
 
 print("\n== qué le falta a la historia ==")
 c = completitud({"motivo_consulta": "CONTROL", "rx_final_od": "-1.00", "rx_final_oi": "-1.00",
-                 "dp": "31/31"}, {"fecha_nacimiento": "1990-01-01", "habeas_data": True})
+                 "dp": "31/31"}, {"fecha_nacimiento": "1990-01-01", "habeas_data": True,
+                                  "ocupacion": "DOCENTE", "direccion": "CALLE 1 # 2-3",
+                                  "celular": "3000000000"})
 ok("completa", all(c.values()), str(c))
+c = completitud({"motivo_consulta": "CONTROL", "rx_final_od": "-1.00", "rx_final_oi": "-1.00",
+                 "dp": "31/31"}, {"fecha_nacimiento": "1990-01-01", "habeas_data": True,
+                                  "ocupacion": "N/A", "direccion": " ", "celular": "3000000000"})
+ok("un «N/A» o un espacio no cuentan como ocupación ni dirección",
+   not c["ocupacion"] and not c["direccion"] and c["telefono"], str(c))
 c = completitud({"motivo_consulta": "", "rx_final_od": "N/A", "rx_final_oi": "", "dp": ""}, None)
 ok("sin nada: falta todo", not any(c.values()), str(c))
 
@@ -85,5 +92,10 @@ ok("sin fecha acordada no se sabe", entregado_a_tiempo(p, None) is None)
 print("\n== conservación ==")
 ok("última atención hace 15 años",
    ultima_atencion_hace_anios(["2010-01-01", "2011-12-20"], D(2026, 12, 20)) == 15)
+ok("cumplieron los 15 años: cuenta la atención más reciente de cada paciente",
+   cumplieron_retencion([{"paciente_documento": "1", "fecha": "2010-01-01"},
+                         {"paciente_documento": "2", "fecha": "2010-01-01"},
+                         {"paciente_documento": " 2 ", "fecha": "2020-05-05"},
+                         {"paciente_documento": "3", "fecha": None}], D(2026, 12, 20)) == ["1"])
 
 terminar()

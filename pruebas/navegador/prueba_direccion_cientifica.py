@@ -40,9 +40,11 @@ def base(carpeta, rol="admin"):
     db = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
     db["pacientes"] += [
         {"documento": "88000001", "nombre_completo": "DC PRIMERA VEZ", "fecha_nacimiento": "1990-05-05",
-         "habeas_data": True, "celular": "3005550001"},
+         "habeas_data": True, "celular": "3005550001",
+         "ocupacion": "DOCENTE", "direccion": "CALLE 1 # 2-3"},
         {"documento": "88000002", "nombre_completo": "DC DE CONTROL", "fecha_nacimiento": "1950-01-01",
-         "habeas_data": True, "celular": "3005550002"},
+         "habeas_data": True, "celular": "3005550002",
+         "ocupacion": "DOCENTE", "direccion": "CALLE 1 # 2-3"},
         {"documento": "88000003", "nombre_completo": "DC SIN DATOS", "habeas_data": False,
          "celular": "3005550003"},
     ]
@@ -137,12 +139,13 @@ async def admin(url, app):
         ok("los días del laboratorio, de ida y vuelta (solo cuenta el que volvió)",
            re.search(r"^LAB DC ¦ 1 ¦ 2(\.0)?$", t, re.M), t[t.find("Laboratorio ¦"):][:120])
 
-        t = await pestana(pg, "Historias clínicas")
+        t = await pestana(pg, "Historias")
         ok("la que tiene todo no aparece entre las pendientes", "DC PRIMERA VEZ" not in t)
         fila = next((f for f in t.splitlines() if "DC SIN DATOS" in f), "")
-        ok("a la otra le falta motivo, fórmula, DP, nacimiento y Habeas Data",
+        ok("a la otra le falta motivo, fórmula, DP, nacimiento, ocupación, dirección y Habeas Data",
            all(x in fila for x in ("Motivo de consulta", "Fórmula legible", "Distancia pupilar",
-                                   "Fecha de nacimiento", "Habeas Data")), fila)
+                                   "Fecha de nacimiento", "Ocupación", "Dirección", "Habeas Data"))
+           and "Teléfono" not in fila, fila)
         ok("se dice qué pide la norma y aún no se guarda", "agudeza visual" in t and "estado civil" in t)
 
         t = await pestana(pg, "Trazabilidad")

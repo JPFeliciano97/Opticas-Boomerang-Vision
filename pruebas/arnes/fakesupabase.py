@@ -189,10 +189,11 @@ class _Q:
             try:
                 with open(destino, "a", encoding="utf-8") as fh:
                     import traceback
-                    linea = ""
-                    for m in traceback.extract_stack()[::-1]:
-                        if m.filename.endswith("app.py"):
-                            linea = f"app.py:{m.lineno}"; break
+                    # Las tres líneas de app.py más cercanas: la que
+                    # consulta y quién la llamó («app.py:1563<1099<6500»).
+                    pila = [m.lineno for m in traceback.extract_stack()[::-1]
+                            if m.filename.endswith("app.py")][:3]
+                    linea = ("app.py:" + "<".join(map(str, pila))) if pila else ""
                     fh.write(f"{self.op}\t{self.tabla}\t{linea}\t"
                              f"{len(self.filtros)}\t{self.cols[:40]}\n")
             except Exception:

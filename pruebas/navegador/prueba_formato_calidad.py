@@ -178,7 +178,7 @@ async def main(url, app):
         print("\n== la pestaña del formato ==")
         await lateral.get_by_role("button", name=re.compile("Dirección Científica")).click()
         await quieta(pg)
-        await pg.get_by_role("tab", name=re.compile("Control de calidad")).click()
+        await pg.get_by_role("tab", name=re.compile("Calidad")).click()
         await quieta(pg)
         filas = await filas_tabla(pg)
         (carpeta_salida() / "formato_calidad_tabla.txt").write_text("\n".join(filas), encoding="utf-8")
