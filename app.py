@@ -14985,12 +14985,8 @@ elif modulo == "⚕️ Dirección Científica":
                  + (",diagnostico,profesional,av_sc_od,av_sc_oi,av_od,av_oi" if _hay_f33_dc else "")
                  + (",profesional_usuario,valor_consulta" if _hay_rips_dc else ""),
         todas=True)
-    _pac_dc = {str(p.get("documento") or "").strip().upper(): p for p in consulta(
-        "pacientes", columnas="documento,nombre_completo,fecha_nacimiento,habeas_data,ocupacion,direccion,celular"
-                              + (",sexo,estado_civil" if _hay_f33_dc else "")
-                              + (",tipo_documento,cod_municipio_residencia,zona_residencia"
-                                 if _hay_rips_dc else ""),
-        todas=True)}
+    # La misma lectura de pacientes que el CRM (una sola en la caché).
+    _pac_dc = {str(p.get("documento") or "").strip().upper(): p for p in pacientes_para_listas()}
     _campos_aud_dc = CAMPOS_AUDITADOS + (CAMPOS_FASE_33 if _hay_f33_dc else ())
 
     # ---- Registros a mano (fase 35): tecnovigilancia, quejas, equipos,
