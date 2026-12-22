@@ -5636,7 +5636,8 @@ if modulo == "👨‍⚕️ Consultorio":
         with col_doc_search: doc_autofill = st.text_input("🔍 Cargar paciente existente (Cédula):").upper()
         with col_doc_btn:
             if st.button("Buscar", use_container_width=True) and doc_autofill:
-                res_exist = supabase.table("pacientes").select("*").eq("documento", doc_autofill).execute()
+                res_exist = SimpleNamespace(data=leer(
+                    "la ficha del paciente", consulta, "pacientes", (("eq", "documento", doc_autofill),)))
                 if res_exist.data:
                     p = res_exist.data[0]
                     st.session_state.doc_input = p.get("documento", ""); st.session_state.nom_input = p.get("nombre_completo", "")
@@ -5909,9 +5910,11 @@ if modulo == "👨‍⚕️ Consultorio":
             with st.expander("👁️ Rx de lentes de contacto (opcional)"):
                 st.caption("Solo para consultarlo después. No se imprime en la "
                            "receta ni en la factura.")
+                # Con caché: esto corría en cada clic de la consulta (el
+                # expander se dibuja aunque esté cerrado).
                 _marcas_lc = opciones_de(
-                    supabase.table("historias_clinicas").select("lc_marca")
-                    .neq("lc_marca", "").execute().data or [], "lc_marca")
+                    consulta("historias_clinicas", (("neq", "lc_marca", ""),),
+                             columnas="lc_marca", todas=True), "lc_marca")
 
                 def _fmt_cil_lc(v):
                     return "Esférico (sin cilindro)" if not v else f"{v:.2f}"
@@ -6124,8 +6127,11 @@ if modulo == "👨‍⚕️ Consultorio":
         if doc_buscar_hist and not es_documento_numerico(doc_buscar_hist):
             st.error("⚠️ El documento solo debe contener números.")
         elif doc_buscar_hist:
-            historias_pac = supabase.table("historias_clinicas").select("*") \
-                .eq("paciente_documento", doc_buscar_hist).order("fecha", desc=True).execute().data or []
+            # Con caché (se leía en cada clic mientras se edita); guardar
+            # la historia la refresca.
+            historias_pac = leer("las historias del paciente", consulta, "historias_clinicas",
+                                 (("eq", "paciente_documento", doc_buscar_hist),),
+                                 orden=("fecha", True)) or []
 
             # Se identifica por posición en la lista (ya ordenada de forma
             # determinística) en vez de una columna "id" -- no se puede
@@ -6528,7 +6534,8 @@ elif modulo == "🛍️ Óptica y Facturación":
         elif search_doc:
             # consulta() y no la base directa: Nueva Venta corre entera con
             # cada número que se escribe, y esto se pedía cada vez.
-            res_paciente = SimpleNamespace(data=consulta("pacientes", (("eq", "documento", search_doc),)))
+            res_paciente = SimpleNamespace(data=leer(
+                "la ficha del paciente", consulta, "pacientes", (("eq", "documento", search_doc),)))
             
             if len(res_paciente.data) == 0:
                 st.warning("⚠️ Paciente no registrado en la base de datos (Fórmula Externa o Nuevo).")
@@ -6671,7 +6678,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                             st.session_state.setdefault("ficha_ahora_no", set()).add(_doc_cf)
                             st.rerun()
                 
-                res_historias = SimpleNamespace(data=consulta(
+                res_historias = SimpleNamespace(data=leer(
+                    "las historias del paciente", consulta,
                     "historias_clinicas", (("eq", "paciente_documento", search_doc),),
                     orden=("id_consulta", True)))
                 # La primera es la que se propone como «Fórmula del
