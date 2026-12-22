@@ -196,6 +196,11 @@ def lensometria_a_guardar(escrita, formula):
     """
     texto = " ".join(str(escrita or "").split())
     igual = texto.upper() == " ".join(str(formula or "").split()).upper()
+    if not igual and texto:
+        # Escrita de otra manera («x 10» en vez de «x 10°», con coma…) pero
+        # con los mismos números: es la misma fórmula.
+        a, b = _partes_formula(texto), _partes_formula(formula)
+        igual = a["OD"] is not None and a["OI"] is not None and a == b
     return None if not texto or igual else texto
 
 
