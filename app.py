@@ -1077,7 +1077,8 @@ def _consulta_en_cache(tabla, filtros=(), columnas="*", orden=None, todas=False,
     con todas sus pestañas, en cada interacción).
 
     filtros: tupla de (operación, columna, valor), con operación en
-             eq, neq, gte, lte, like o in (valor = tupla).
+             eq, neq, gt, gte, lte, like, in (valor = tupla) u or (columna
+             vacía y valor = la cadena de PostgREST, «a.eq.1,b.eq.2»).
     orden:   (columna, descendente) o None.
     todas:   pagina hasta traer todas las filas (más de 1000).
 
@@ -1088,7 +1089,9 @@ def _consulta_en_cache(tabla, filtros=(), columnas="*", orden=None, todas=False,
     """
     def _aplicar(q):
         for op, col, val in filtros:
-            if op == "in":
+            if op == "or":
+                q = q.or_(val)
+            elif op == "in":
                 q = q.in_(col, list(val))
             else:
                 q = getattr(q, op)(col, val)
@@ -6406,9 +6409,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                 if len(_q_bf) >= 3 and not _q_bf.isdigit():
                     _conds_bf.append(f"titular_nombre.ilike.*{_q_bf}*")
                 try:
-                    _hall_bf = (supabase.table("ventas_facturacion").select("*")
-                                .or_(",".join(_conds_bf))
-                                .order("fecha_venta", desc=True).limit(21).execute().data or [])
+                    # Con caché: se leía en cada clic mientras la factura
+                    # encontrada estaba en pantalla.
+                    _hall_bf = consulta("ventas_facturacion", (("or", "", ",".join(_conds_bf)),),
+                                        orden=("fecha_venta", True))[:21]
                 except Exception as _e_bf:
                     _hall_bf = []
                     reportar_fallo("buscar la factura", _e_bf)
@@ -6547,12 +6551,13 @@ elif modulo == "🛍️ Óptica y Facturación":
                 # en archivos antiguos.
                 nombre_sugerido, cel_sugerido = "", ""
                 try:
-                    leg_trab = supabase.table("ventas_facturacion").select(
-                        "titular_nombre,titular_tel,fecha_venta"
-                    ).eq("paciente_documento", search_doc).order("fecha_venta", desc=True).limit(1).execute().data
-                    leg_hc = supabase.table("historias_clinicas").select(
-                        "nombre_legado,celular_legado,fecha"
-                    ).eq("paciente_documento", search_doc).order("fecha", desc=True).limit(1).execute().data
+                    leg_trab = consulta(
+                        "ventas_facturacion", (("eq", "paciente_documento", search_doc),),
+                        columnas="titular_nombre,titular_tel,fecha_venta",
+                        orden=("fecha_venta", True))[:1]
+                    leg_hc = consulta(
+                        "historias_clinicas", (("eq", "paciente_documento", search_doc),),
+                        columnas="nombre_legado,celular_legado,fecha", orden=("fecha", True))[:1]
                     candidatos = []
                     for t in (leg_trab or []):
                         candidatos.append({"nombre": t.get("titular_nombre"),
@@ -7609,11 +7614,18 @@ elif modulo == "🛍️ Óptica y Facturación":
             cond_factura = filtro_busqueda_factura(fac_search)
             filtro_or = ",".join(cond_factura + [f"paciente_documento.eq.{fac_search}"])
             # Primero buscamos la factura SIN filtrar por saldo, para detectar si ya está pagada
-            res_cualquier = supabase.table("ventas_facturacion").select("*").or_(filtro_or).neq("estado", "ANULADA").order("fecha_venta", desc=True).limit(1).execute()
+            # Con caché: se leía en cada clic mientras se registraba el
+            # cobro. Guardarlo refresca la tabla.
+            res_cualquier = SimpleNamespace(data=consulta(
+                "ventas_facturacion", (("or", "", filtro_or), ("neq", "estado", "ANULADA")),
+                orden=("fecha_venta", True))[:1])
             # Ordenada: al buscar por cédula un paciente puede tener varias
             # facturas con saldo, y sin orden explícito PostgREST devolvía
             # cualquiera de ellas como "la" factura a recaudar.
-            res_saldo = supabase.table("ventas_facturacion").select("*").or_(filtro_or).gt("saldo", 0).neq("estado", "ANULADA").order("fecha_venta", desc=True).execute()
+            res_saldo = SimpleNamespace(data=consulta(
+                "ventas_facturacion",
+                (("or", "", filtro_or), ("gt", "saldo", 0), ("neq", "estado", "ANULADA")),
+                orden=("fecha_venta", True)))
 
             if res_cualquier.data and not res_saldo.data:
                 # Factura encontrada pero saldo = 0 → ya está pagada
@@ -7866,9 +7878,9 @@ elif modulo == "🛍️ Óptica y Facturación":
         num_anular = st.text_input("Escribe el N° de Factura a Anular:", key="input_anular").upper()
         if num_anular:
             cond_anular = filtro_busqueda_factura(num_anular)
-            res_anular = supabase.table("ventas_facturacion").select("*").or_(
-                ",".join(cond_anular)
-            ).order("fecha_venta", desc=True).limit(5).execute()
+            res_anular = SimpleNamespace(data=consulta(
+                "ventas_facturacion", (("or", "", ",".join(cond_anular)),),
+                orden=("fecha_venta", True))[:5])
             if res_anular.data:
                 coincidencias = res_anular.data
                 if len(coincidencias) > 1:
@@ -8458,9 +8470,9 @@ elif modulo == "🛍️ Óptica y Facturación":
             with st.spinner("Buscando factura..."):
                 cond_reimp = filtro_busqueda_factura(reimp_search)
                 filtro_or_reimp = ",".join(cond_reimp + [f"paciente_documento.eq.{reimp_search}"])
-                res_reimp = supabase.table("ventas_facturacion").select("*").or_(
-                    filtro_or_reimp
-                ).neq("estado", "ANULADA").order("fecha_venta", desc=True).limit(1).execute()
+                res_reimp = SimpleNamespace(data=consulta(
+                    "ventas_facturacion", (("or", "", filtro_or_reimp), ("neq", "estado", "ANULADA")),
+                    orden=("fecha_venta", True))[:1])
 
             if not res_reimp.data:
                 st.error("No se encontró ninguna factura activa para ese criterio.")
@@ -8496,7 +8508,7 @@ elif modulo == "🛍️ Óptica y Facturación":
 
                 # Cargar datos del paciente
                 pac_doc = venta_r.get("paciente_documento", "")
-                pac_data_r = supabase.table("pacientes").select("*").eq("documento", pac_doc).execute().data
+                pac_data_r = consulta("pacientes", (("eq", "documento", pac_doc),))
                 paciente_r = pac_data_r[0] if pac_data_r else {
                     "nombre_completo": venta_r.get("titular_nombre", ""),
                     "documento": pac_doc or venta_r.get("titular_doc", ""),
@@ -8531,9 +8543,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                     except ValueError:
                         return None
 
-                historias_r = supabase.table("historias_clinicas").select("*").eq(
-                    "paciente_documento", pac_doc
-                ).order("fecha", desc=True).execute().data or [] if pac_doc else []
+                historias_r = consulta(
+                    "historias_clinicas", (("eq", "paciente_documento", pac_doc),),
+                    orden=("fecha", True)) if pac_doc else []
 
                 hist_de_la_venta = None
                 for h in historias_r:
@@ -11116,7 +11128,10 @@ elif modulo == "🔬 Control de Trabajos":
                             nombre_pac = str(t.get("titular_nombre", "")).split()[0].capitalize()
                             celular_pac = str(t.get("titular_tel", t.get("celular", ""))).strip()
                             if not celular_pac or celular_pac in ("None", ""):
-                                pac_data = supabase.table("pacientes").select("celular").eq("documento", str(t.get("paciente_documento",""))).execute().data
+                                # Con caché: era una consulta por tarjeta en cada clic.
+                                pac_data = consulta("pacientes",
+                                                    (("eq", "documento", str(t.get("paciente_documento", ""))),),
+                                                    columnas="celular")
                                 celular_pac = str(pac_data[0].get("celular", "")) if pac_data else ""
                             cel_digits = "".join(filter(str.isdigit, celular_pac))
                             if cel_digits.startswith("57") and len(cel_digits) == 12:
