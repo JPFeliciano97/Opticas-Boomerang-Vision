@@ -16,6 +16,7 @@ import pandas as pd
 import altair as alt
 from dotenv import load_dotenv
 from fpdf import FPDF
+from fpdf.errors import FPDFUnicodeEncodingException
 from datetime import date, datetime, timezone, timedelta, time
 import bcrypt
 import hmac
@@ -4213,10 +4214,9 @@ def dibujar_prescripcion_clinica(pdf, paciente, historia, detalles_rx, logo_path
     pdf.set_font("helvetica", "B", 8); pdf.cell(195, 6, "Nota: NO SE DA GARANTIA POR TRABAJOS EN OTRA OPTICA", ln=1)
 
 def legible_pdf(valor):
-    """Lo escrito a mano, sin lo que la letra de los PDF (helvetica) no
-    tiene: una raya «—», un emoji. Sin esto, el PDF entero no sale."""
-    texto = str(valor or "").replace("—", "-").replace("–", "-")
-    return texto.encode("latin-1", "replace").decode("latin-1")
+    """El texto con solo lo que la letra de los PDF puede escribir: lo que
+    no está en Windows-1252 (un emoji, por ejemplo) sale como «?»."""
+    return str(valor or "").encode("windows-1252", "replace").decode("windows-1252")
 
 
 def dibujar_control_calidad(pdf, venta, control, paciente, establecimiento, recibido=None,
@@ -4305,7 +4305,7 @@ def dibujar_control_calidad(pdf, venta, control, paciente, establecimiento, reci
         pdf.set_x(10); pdf.set_font("helvetica", "", 9)
         pdf.cell(155, 6, punto, border=1)
         pdf.set_font("helvetica", "B", 9)
-        # Con guion simple: la letra del PDF (helvetica) no tiene la raya «—».
+        # Un guion: ese punto no se marcó como cumplido.
         pdf.cell(40, 6, "CUMPLE" if _cumple else "-", border=1, align="C", ln=1)
     pdf.set_x(10); pdf.set_font("helvetica", "B", 10)
     if not _cumple:
@@ -4353,7 +4353,7 @@ def pdf_control_calidad(pares):
                                ("in", "registro", facs[i:i + 100])),
                               columnas="registro,despues,cuando"):
                 cambios.setdefault(str(c.get("registro")), []).append(c)
-    pdf = FPDF(orientation="P", unit="mm", format="Letter")
+    pdf = FPDFLegible(orientation="P", unit="mm", format="Letter")
     pdf.set_compression(True)
     for venta, control in pares:
         pdf.add_page()
@@ -4416,7 +4416,7 @@ def pdf_listado_calidad(filas, periodo, establecimiento_json="{}", logo_path="lo
     caché: se dibuja de nuevo solo si cambia algo.
     """
     est = json.loads(establecimiento_json or "{}")
-    pdf = FPDF(orientation="L", unit="mm", format="Letter")
+    pdf = FPDFLegible(orientation="L", unit="mm", format="Letter")
     pdf.set_compression(True)
     pdf.set_auto_page_break(False)
     hojas = max(1, -(-len(filas) // LISTADO_CC_POR_HOJA))
@@ -4484,6 +4484,30 @@ def pdf_listado_calidad(filas, periodo, establecimiento_json="{}", logo_path="lo
             f"Director científico: {est.get('director') or 'MATEO FELIPE FELICIANO LEÓN'}"), align="C", ln=1)
         pdf.set_x(190); pdf.cell(79, 4, f"T.P. {est.get('tarjeta_profesional') or '1022396649'}", align="C")
     return bytes(pdf.output())
+
+
+class FPDFLegible(FPDF):
+    """
+    El PDF de todos los papeles de la app: factura, orden del laboratorio,
+    receta, control de calidad.
+
+    La letra de los PDF (helvetica) solo trae los caracteres de una tabla;
+    con la que usa fpdf por defecto (latin-1), un texto con una raya «—»
+    reventaba el PDF entero. Las 1.025 facturas que vienen del cuaderno
+    viejo la tienen en la descripción: ninguna se podía reimprimir. Con
+    Windows-1252, que es la tabla de esas letras, la raya, las comillas
+    “ ” ’ del teléfono, los «…» y el «€» se escriben como son; y lo que ni
+    así se puede (un emoji) sale como «?» en vez de dejar sin papel.
+    """
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.core_fonts_encoding = "windows-1252"
+
+    def normalize_text(self, text):
+        try:
+            return super().normalize_text(text)
+        except FPDFUnicodeEncodingException:
+            return super().normalize_text(legible_pdf(text))
 
 
 def get_sidebar_logo_html():
@@ -7023,7 +7047,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                            f"Apúntala a mano en Consultorio.\n\nDetalle: {e}")
 
                         if venta_guardada:
-                            pdf = FPDF(orientation="P", unit="mm", format="Letter")
+                            pdf = FPDFLegible(orientation="P", unit="mm", format="Letter")
                             pdf.set_compression(True)
                             pdf.add_page(); dibujar_media_carta(pdf, paciente, hist_factura, venta_data, "COPIA CLIENTE")
                             pdf.add_page(); dibujar_media_carta(pdf, paciente, hist_factura, venta_data, "COPIA ÓPTICA / CAJA")
@@ -7062,7 +7086,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                             st.rerun()
 
                 if btn_generar_rx:
-                    pdf_rx = FPDF(orientation="P", unit="mm", format="Letter")
+                    pdf_rx = FPDFLegible(orientation="P", unit="mm", format="Letter")
                     pdf_rx.set_compression(True); pdf_rx.add_page()
                     dibujar_prescripcion_clinica(pdf_rx, paciente, historia, detalles_rx)
                     pdf_bytes_rx = bytes(pdf_rx.output())
@@ -8303,7 +8327,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                         st.markdown("**📄 Factura**")
                         st.caption("2 copias: cliente + óptica/caja")
                         try:
-                            pdf_f = FPDF(orientation="P", unit="mm", format="Letter")
+                            pdf_f = FPDFLegible(orientation="P", unit="mm", format="Letter")
                             pdf_f.set_compression(True)
                             pdf_f.add_page()
                             dibujar_media_carta(pdf_f, paciente_r, hist_r, venta_r, "COPIA CLIENTE", fecha_impresion=fecha_original)
@@ -8330,7 +8354,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                         st.markdown("**🔬 Orden de Laboratorio**")
                         st.caption("Con Rx y datos del trabajo")
                         try:
-                            pdf_o = FPDF(orientation="P", unit="mm", format="Letter")
+                            pdf_o = FPDFLegible(orientation="P", unit="mm", format="Letter")
                             pdf_o.set_compression(True)
                             pdf_o.add_page()
                             dibujar_orden_laboratorio(pdf_o, paciente_r, hist_r, venta_r, fecha_impresion=fecha_original)
@@ -8385,7 +8409,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "av_cerca_oi": detalles_rx_venta.get("av_cerca_oi", ""),
                                 "tipo_lente": "", "uso": "", "filtro": "", "prox_control": ""
                             }
-                            pdf_p = FPDF(orientation="P", unit="mm", format="Letter")
+                            pdf_p = FPDFLegible(orientation="P", unit="mm", format="Letter")
                             pdf_p.set_compression(True)
                             pdf_p.add_page()
                             dibujar_prescripcion_clinica(pdf_p, paciente_r, hist_r, detalles_rx_r, fecha_impresion=fecha_original)

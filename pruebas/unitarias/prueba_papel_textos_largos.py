@@ -25,9 +25,10 @@ import unicodedata
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import archivos_de_la_app, ok, terminar  # noqa: E402
+from comun import archivos_de_la_app, ok, terminar, texto_de_pdf  # noqa: E402
 
 from fpdf import FPDF  # noqa: E402
+from fpdf.errors import FPDFUnicodeEncodingException  # noqa: E402
 
 trozos = []
 for archivo in archivos_de_la_app():
@@ -59,7 +60,8 @@ class PapelQueMide(FPDF):
 ns = {"re": re, "os": os, "datetime": datetime.datetime, "timezone": datetime.timezone,
       "timedelta": datetime.timedelta, "time": datetime.time, "FPDF": PapelQueMide,
       "unicodedata": unicodedata, "difflib": difflib, "calendar": calendar,
-      "base64": base64, "io": io, "urllib": urllib, "_html": _html}
+      "base64": base64, "io": io, "urllib": urllib, "_html": _html,
+      "FPDFUnicodeEncodingException": FPDFUnicodeEncodingException}
 class _StFalso:
     """Lo único de streamlit que necesitan las funciones de dibujo: el
     decorador de caché, que aquí no hace nada."""
@@ -136,11 +138,43 @@ datos = ns["pdf_listado_calidad"](tuple([fila] * 30), "Diciembre 2026", "{}")
 paginas = datos.count(b"/Type /Page") - datos.count(b"/Type /Pages")
 ok("30 controles, en 3 hojas de 14", paginas == 3, str(paginas))
 pdf_l = PapelQueMide(orientation="L", unit="mm", format="Letter")
-ns_l = dict(ns, FPDF=lambda *a, **k: pdf_l)
+ns_l = dict(ns, FPDFLegible=lambda *a, **k: pdf_l)
 exec(next(t for t in trozos if t.lstrip().startswith(("@st.cache_data(ttl=300, show_spinner=False, max_entries=20)\ndef pdf_listado_calidad",
                                                     "def pdf_listado_calidad"))), ns_l)
 ns_l["pdf_listado_calidad"](tuple([fila] * 15), "Diciembre 2026", "{}")
 ok("y en el listado ningún texto se sale de su casilla", not pdf_l.desbordes, str(pdf_l.desbordes[:4]))
+
+print("\n== las letras que no son de la máquina de escribir ==")
+# 1.025 facturas del cuaderno viejo traen la raya «—» en la descripción, y
+# del teléfono llegan comillas “ ”, puntos suspensivos «…» y emojis. Con
+# uno solo, el PDF entero no salía: esas facturas no se podían reimprimir.
+RAYA = "MONTURA REF. X — LENTES “AR” … 50€ ’OK’ 😀"
+venta_r = dict(venta, descripcion=RAYA, observaciones="ENTREGAR — SIN FALTA 👍")
+paciente_r = dict(paciente, nombre_completo="ANA “LA FLACA” PÉREZ — 😀")
+detalles_r = dict(detalles, prox_control="EN UN AÑO — O ANTES… 👀")
+control_r = {"resultado": "NO CUMPLE", "lote": "L—12", "laboratorio": "LAB “SUR”",
+             "motivo": "EL EJE LLEGÓ A 20° — SE PIDIÓ A 10… 😕", "verificado_por": "Dra. Ana"}
+for nombre_doc, dibujar, args in (
+        ("la factura", "dibujar_media_carta", (paciente_r, historia, venta_r, "COPIA CLIENTE")),
+        ("la orden del laboratorio", "dibujar_orden_laboratorio",
+         (paciente_r, historia, venta_r, "ADICIÓN (BIFOCAL/PROGRESIVO)")),
+        ("la receta", "dibujar_prescripcion_clinica", (paciente_r, historia, detalles_r)),
+        ("el control de calidad", "dibujar_control_calidad", (venta_r, control_r, paciente_r, {}))):
+    pdf = ns["FPDFLegible"](orientation="P", unit="mm", format="Letter")
+    pdf.add_page()
+    try:
+        ns[dibujar](pdf, *args)
+        texto = texto_de_pdf(bytes(pdf.output()))
+    except Exception as e:
+        texto = f"NO SALIÓ: {type(e).__name__}: {e}"
+    ok(f"{nombre_doc} sale con la raya «—», las comillas “ ” y los «…»",
+       "—" in texto and "“" in texto and "…" in texto, texto[:300])
+    ok(f"y en {nombre_doc} el emoji sale como «?», sin tumbar el papel",
+       "?" in texto and "😀" not in texto and "👍" not in texto, texto[:300])
+listado_r = ns["pdf_listado_calidad"](tuple([("21/12/2026", "5612", "ANA — 😀", "CC 1", "", "", "",
+                                              "LAB “SUR”", "INVIMA …", "L—12", "CUMPLE", "", "Ana")] * 3),
+                                      "Diciembre 2026 — 😀", "{}")
+ok("y el listado de control de calidad también", "LAB “SUR”" in texto_de_pdf(listado_r))
 
 print("\n== la casilla ajustada ==")
 pdf = PapelQueMide(orientation="P", unit="mm", format="Letter")
