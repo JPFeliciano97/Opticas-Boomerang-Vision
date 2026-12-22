@@ -232,9 +232,12 @@ TIPOS_SANEAMIENTO = (LIMPIEZA, PLAGAS)
 AREAS_OPTICA = ("RECEPCIÓN Y DISPENSACIÓN", "CONSULTORIO", "CONTROL DE CALIDAD", "ALMACENAMIENTO",
                 "BAÑO Y ZONA DE ASEO")
 DIAS_AVISO_LIMPIEZA = 7
-# La resolución deja la periodicidad al cronograma de cada óptica; lo
-# usual es una fumigación cada seis meses.
+# La resolución deja la periodicidad al cronograma de cada establecimiento.
+# En la óptica la fumigación la hace el centro comercial: a la óptica le
+# toca guardar la constancia (la copia del certificado). Se avisa si en seis
+# meses no se ha anotado ninguna.
 MESES_CONTROL_PLAGAS = 6
+FUMIGA_POR_DEFECTO = "ADMINISTRACIÓN C.C. UNISUR"
 
 
 def ultimo_saneamiento(registros, tipo):
@@ -250,7 +253,7 @@ def problema_saneamiento(r):
     if r["tipo"] == LIMPIEZA and not str(r.get("areas") or "").strip():
         return "Elige las áreas que se limpiaron."
     if r["tipo"] == PLAGAS and not str(r.get("realizado_por") or "").strip():
-        return "Escribe la empresa que hizo el control de plagas."
+        return "Escribe quién hizo la fumigación: el centro comercial o la empresa que contrató."
     return None
 
 
@@ -275,10 +278,11 @@ def avisos_saneamiento(registros, hoy):
         avisos.append(("warning", f"🧽 La última limpieza y desinfección registrada fue el {ult:%d/%m/%Y}."))
     ult = ultimo_saneamiento(registros, PLAGAS)
     if not ult:
-        avisos.append(("warning", "🪳 No hay ningún control de plagas (fumigación) registrado."))
+        avisos.append(("warning", "🪳 No hay ninguna fumigación registrada: la hace el centro comercial; "
+                                  "se anota con la copia del certificado que da la administración."))
     elif sumar_meses(ult, MESES_CONTROL_PLAGAS) < hoy:
-        avisos.append(("warning", f"🪳 El último control de plagas fue el {ult:%d/%m/%Y}: ya pasaron "
-                                  f"más de {MESES_CONTROL_PLAGAS} meses."))
+        avisos.append(("warning", f"🪳 La última fumigación registrada fue el {ult:%d/%m/%Y}: se pide a la "
+                                  "administración del centro comercial el certificado de la más reciente."))
     return avisos
 
 

@@ -111,13 +111,13 @@ from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIO_DE_LA_OPTICA, MUNICI
                          nombre_municipio, opciones as opciones_rips, problemas_consulta)
 from nucleo.registros import (AREAS_OPTICA, AYUDA_CLASIFICACION, CLASIFICACIONES,
                               DIAS_AVISO_EQUIPO, DIAS_HABILES_RESPUESTA, DISPOSITIVOS,
-                              EQUIPOS_MINIMOS_OPTICA, EQUIPOS_SUGERIDOS, LIMPIEZA,
-                              MESES_CONTROL_PLAGAS, PLAGAS, TIPOS_MANTENIMIENTO, TIPOS_QUEJA,
+                              EQUIPOS_MINIMOS_OPTICA, EQUIPOS_SUGERIDOS, FUMIGA_POR_DEFECTO,
+                              LIMPIEZA, PLAGAS, TIPOS_MANTENIMIENTO, TIPOS_QUEJA,
                               aviso_reporte, avisos_saneamiento, equipos_minimos_faltantes,
                               es_serio, estado_equipo, estado_queja, filas_saneamiento,
-                              problema_capacitacion,
-                              problema_cierre, problema_evento, problema_queja,
-                              problema_saneamiento, sumar_meses, ultimo_saneamiento, vence_queja)
+                              problema_capacitacion, problema_cierre, problema_evento,
+                              problema_queja, problema_saneamiento, ultimo_saneamiento,
+                              vence_queja)
 from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
                             RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo,
                             fabricantes_para_elegir, fabricantes_sin_domicilio, fila_formato,
@@ -15402,8 +15402,14 @@ elif modulo == "⚕️ Dirección Científica":
                          "san_productos": _prod_san_dc, "san_obs": ""}.items():
         if _limpiar_san or _k_dc not in st.session_state:
             st.session_state[_k_dc] = _v_dc
+    # La fumigación la hace el centro comercial: viene puesto quien la hizo
+    # la última vez (o su administración).
+    _quien_pla_dc = next((r.get("realizado_por") for r in sorted(
+        _san_dc, key=lambda r: (str(r.get("fecha")), r.get("id") or 0), reverse=True)
+        if r.get("tipo") == PLAGAS and r.get("realizado_por")), FUMIGA_POR_DEFECTO)
     _limpiar_pla = st.session_state.pop("limpiar_pla", False)
-    for _k_dc, _v_dc in {"pla_fecha": _hoy_dc, "pla_empresa": "", "pla_cert": "", "pla_obs": ""}.items():
+    for _k_dc, _v_dc in {"pla_fecha": _hoy_dc, "pla_empresa": _quien_pla_dc, "pla_cert": "",
+                         "pla_obs": ""}.items():
         if _limpiar_pla or _k_dc not in st.session_state:
             st.session_state[_k_dc] = _v_dc
 
@@ -17002,15 +17008,19 @@ elif modulo == "⚕️ Dirección Científica":
                             "limpiar_san", "Limpieza registrada.")
                 with ls2.container(border=True, key="san_plagas"):
                     _ult_p = ultimo_saneamiento(_san_dc, PLAGAS)
-                    st.markdown("**🪳 Control de plagas**")
-                    st.caption(f"El último: {_ult_p:%d/%m/%Y} · el siguiente, hacia el "
-                               f"{sumar_meses(_ult_p, MESES_CONTROL_PLAGAS):%d/%m/%Y}." if _ult_p
-                               else "Ninguno registrado todavía.")
+                    st.markdown("**🪳 Control de plagas**",
+                                help="Lo hace el centro comercial. A la óptica le toca guardar la "
+                                     "constancia: se anota cada fumigación y se pide a la "
+                                     "administración la copia del certificado.")
+                    st.caption(f"La última fumigación del centro comercial: {_ult_p:%d/%m/%Y}." if _ult_p
+                               else "Ninguna fumigación registrada todavía. La hace el centro comercial: "
+                                    "se anota con la copia del certificado de la administración.")
                     st.date_input("Fecha", max_value=_hoy_dc, format="DD/MM/YYYY", key="pla_fecha")
-                    st.text_input("Empresa que lo hizo", key="pla_empresa")
+                    st.text_input("Quién la hizo", key="pla_empresa",
+                                  help="El centro comercial o la empresa que contrató.")
                     st.text_input("N° de certificado", key="pla_cert")
                     st.text_input("Observaciones", key="pla_obs")
-                    if st.button("💾 Registrar control de plagas", type="primary", key="pla_guardar",
+                    if st.button("💾 Registrar fumigación", type="primary", key="pla_guardar",
                                  width="stretch"):
                         ss = st.session_state
                         _guardar_san({
@@ -17019,7 +17029,7 @@ elif modulo == "⚕️ Dirección Científica":
                             "certificado": str(ss.get("pla_cert") or "").strip().upper() or None,
                             "observaciones": str(ss.get("pla_obs") or "").strip().upper() or None,
                             "registrado_por": _quien_dc},
-                            "limpiar_pla", "Control de plagas registrado.")
+                            "limpiar_pla", "Fumigación registrada.")
                 if _san_dc:
                     _df_san = pd.DataFrame(filas_saneamiento(_san_dc))
                     st.dataframe(_df_san.head(60), width="stretch", hide_index=True)

@@ -89,7 +89,7 @@ async def main(url, app):
         ok("sin nada registrado, el Tablero pide los equipos de una óptica, la limpieza y las plagas",
            "Faltan 8 de los 8 equipos que toda óptica debe tener" in t
            and "No hay ninguna limpieza y desinfección registrada" in t
-           and "No hay ningún control de plagas" in t, t[:1500])
+           and "No hay ninguna fumigación registrada" in t, t[:1500])
 
         print("== tecnovigilancia ==")
         await pg.get_by_role("tab", name=re.compile("Tecnovigilancia")).click()
@@ -224,9 +224,13 @@ async def main(url, app):
            and san[0].get("fecha") == HOY.isoformat(), str(san))
         ok("los productos quedan puestos para la próxima",
            await valor(pg, "san_productos") == "ALCOHOL AL 70 %")
+        ok("la fumigación la hace el centro comercial: ya viene puesto",
+           await valor(pg, "pla_empresa") == "ADMINISTRACIÓN C.C. UNISUR")
+        await escribir(pg, "pla_empresa", "")
         await pg.locator(".st-key-pla_guardar button").click()
         await quieta(pg)
-        ok("el control de plagas pide la empresa", "empresa" in await texto(pg) and len(app.tabla("saneamiento")) == 1)
+        ok("sin decir quién la hizo, no se guarda",
+           "Escribe quién hizo la fumigación" in await texto(pg) and len(app.tabla("saneamiento")) == 1)
         await escribir(pg, "pla_empresa", "fumigax")
         await escribir(pg, "pla_cert", "c-2026-118")
         await pg.locator(".st-key-pla_guardar button").click()
@@ -235,8 +239,10 @@ async def main(url, app):
         ok("y se registra con su certificado", len(pla) == 1 and pla[0].get("realizado_por") == "FUMIGAX"
            and pla[0].get("certificado") == "C-2026-118", str(pla))
         t = await texto(pg)
-        ok("y dice cuándo fue la última vez de cada uno, y cuándo toca la fumigación",
-           f"La última: {HOY:%d/%m/%Y}" in t and f"El último: {HOY:%d/%m/%Y} · el siguiente" in t, t[-800:])
+        ok("y dice cuándo fue la última vez de cada uno",
+           f"La última: {HOY:%d/%m/%Y}" in t
+           and f"La última fumigación del centro comercial: {HOY:%d/%m/%Y}" in t, t[-800:])
+        ok("y la próxima vez viene puesto quien la hizo", await valor(pg, "pla_empresa") == "FUMIGAX")
 
         await pg.get_by_role("radio", name=re.compile("Capacitación")).click()
         await quieta(pg)
