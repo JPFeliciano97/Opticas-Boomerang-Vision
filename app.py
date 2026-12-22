@@ -992,10 +992,14 @@ _RECORDAR_SI_EXISTE, _RECORDAR_SI_FALTA = 3600, 300
 def _existe_en_la_base(tabla, columna=None):
     """
     ¿Existe la tabla (o su columna)? Si la base no responde (un corte de
-    red), no se concluye nada: se dice lo último que se supo, o «no», y NO
+    red), no se concluye nada: se dice lo último que se supo, o «sí», y NO
     se guarda. Antes un fallo de un segundo se recordaba 5 minutos como
     «no existe», y la app escondía Control de calidad, el RIPS o los
     registros de Dirección Científica diciendo que faltaba la migración.
+    «Sí» y no «no» cuando no se sabe nada (el servidor recién arrancado):
+    todas las migraciones están corridas, y así la lectura que sigue falla
+    y lo dice como lo que es, un problema de conexión, en vez de pedir una
+    migración que no hace falta.
     """
     clave = (tabla, columna)
     sabido = _esquema_conocido().get(clave)
@@ -1010,7 +1014,7 @@ def _existe_en_la_base(tabla, columna=None):
         if not _falta_en_la_base(e):
             logging.getLogger("boomerang").warning(
                 "no se pudo saber si existe %s%s: %s", tabla, f".{columna}" if columna else "", e)
-            return sabido[0] if sabido else False
+            return sabido[0] if sabido else True
         existe = False
     _esquema_conocido()[clave] = (existe, time_mod.time())
     return existe
@@ -1541,6 +1545,29 @@ def reportar_fallo(que_no_se_pudo, error, aviso=True):
     fallos.append({"hora": now_co().strftime("%H:%M"),
                    "que": que_no_se_pudo, "detalle": detalle})
     del fallos[:-MAX_FALLOS_EN_PANTALLA]
+
+
+def leer(que, funcion, *args, **kwargs):
+    """
+    Una lectura sin la que la pantalla no tiene qué mostrar (las ventas
+    del día en Caja, los trabajos en Control de Trabajos...).
+
+    Si la base no responde, antes salía el error genérico de Streamlit en
+    rojo («This app has encountered an error»), sin decir qué pasó ni qué
+    hacer. Ahora sale un aviso claro, con un botón para volver a
+    intentar, y la pantalla se detiene ahí: seguir con una lista vacía
+    diría que no hay ventas cuando sí las hay.
+    """
+    try:
+        return funcion(*args, **kwargs)
+    except Exception as e:
+        reportar_fallo(f"leer {que}", e, aviso=False)
+        st.error(f"⚠️ No se pudo leer {que}: la base de datos no respondió. Suele ser el "
+                 "internet; lo que ya estaba guardado no se perdió.")
+        if st.button("🔄 Volver a intentar", type="primary",
+                     key="reintentar_" + re.sub(r"\W+", "_", que)):
+            st.rerun()
+        st.stop()
 
 
 def traer_todas_las_filas(tabla, filtros_fn=None, orden_col=None, orden_desc=True, columnas="*"):
@@ -6832,7 +6859,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                     # venta queda sin enlazar, el stock no baja y la rotación
                     # nunca se puede medir. Por eso se elige de una lista.
                     _monturas_vitrina = [
-                        q for q in (query_cached("inventario") or [])
+                        q for q in (leer("el inventario", query_cached, "inventario") or [])
                         if str(q.get("categoria") or "").strip().lower() == "montura"
                         and str(q.get("estado") or "ACTIVO").upper() != "DESCONTINUADO"
                         and cantidad_inv(q.get("cantidad")) > 0]
@@ -7376,7 +7403,7 @@ elif modulo == "🛍️ Óptica y Facturación":
         # Las monturas entran aqui tambien: a veces se vende solo la
         # montura y no hace falta una factura numerada. Antes estaban
         # excluidas a proposito y habia que hacer la venta completa.
-        _inv_menor = [q for q in (query_cached("inventario") or [])
+        _inv_menor = [q for q in (leer("el inventario", query_cached, "inventario") or [])
                       if str(q.get("estado") or "ACTIVO").upper() != "DESCONTINUADO"]
         _inv_menor.sort(key=lambda q: (str(q.get("marca") or ""), str(q.get("codigo") or "")))
 
@@ -7546,8 +7573,8 @@ elif modulo == "🛍️ Óptica y Facturación":
         st.divider()
         st.markdown("#### 🧾 Ventas menores de hoy")
         hoy_str = now_co().strftime("%Y-%m-%d")
-        ventas_menores_hoy = consulta(
-            "ventas_facturacion",
+        ventas_menores_hoy = leer(
+            "las ventas menores de hoy", consulta, "ventas_facturacion",
             (("like", "numero_factura", "MEN-%"),
              ("gte", "fecha_venta", f"{hoy_str}T00:00:00-05:00"),
              ("lte", "fecha_venta", f"{hoy_str}T23:59:59-05:00")),
@@ -8840,14 +8867,16 @@ elif modulo == "💵 Caja":
     # a aquel cuadre una entrada que había ocurrido. La devolución sale
     # aparte, como gasto del día en que se devuelve.
     _dia_desde, _dia_hasta = f"{fecha_str}T00:00:00-05:00", f"{fecha_str}T23:59:59-05:00"
-    ventas = consulta("ventas_facturacion",
-                      (("gte", "fecha_venta", _dia_desde), ("lte", "fecha_venta", _dia_hasta)))
+    ventas = leer("las ventas del día", consulta, "ventas_facturacion",
+                  (("gte", "fecha_venta", _dia_desde), ("lte", "fecha_venta", _dia_hasta)))
     # Sin los cobros anulados: un cobro deshecho no es dinero que entró.
-    recaudos = cobros_vigentes(consulta(
+    recaudos = cobros_vigentes(leer(
+        "los cobros del día", consulta,
         "pagos_saldos", (("gte", "fecha_pago", _dia_desde), ("lte", "fecha_pago", _dia_hasta))))
     # gastos_que_cuentan y no gastos_vigentes: un gasto marcado «NO ES UN
     # GASTO» no es dinero que salió de la gaveta. Antes se restaba igual.
-    gastos_todos_dia = gastos_que_cuentan(consulta(
+    gastos_todos_dia = gastos_que_cuentan(leer(
+        "los gastos del día", consulta,
         "gastos_caja", (("gte", "fecha_gasto", _dia_desde), ("lte", "fecha_gasto", _dia_hasta))))
     # El cuadre diario solo se cierra con gastos DIARIOS (operativos).
     # Los MENSUALES (nómina, arriendo, facturas de proveedores) no
@@ -9598,8 +9627,9 @@ elif modulo == "📦 Inventario":
     _hay_ficha_montura = columna_existe("inventario", "modelo")
     _hay_movimientos = tabla_existe("movimientos_inventario")
 
-    inventario = consulta("inventario", orden=("marca", False), todas=True)
-    _movs_todos = (consulta("movimientos_inventario", orden=("fecha", True), todas=True)
+    inventario = leer("el inventario", consulta, "inventario", orden=("marca", False), todas=True)
+    _movs_todos = (leer("los movimientos del inventario", consulta, "movimientos_inventario",
+                        orden=("fecha", True), todas=True)
                    if _hay_movimientos else [])
 
     def _esta_activo(p):
@@ -10479,7 +10509,7 @@ elif modulo == "🔬 Control de Trabajos":
             "Ordenar por:", ["N° de factura", "Entrega (lo urgente primero)"],
             key="orden_trab_sel")
         
-        trabajos_todos = list(_trabajos_cacheados(filtro_estado, search_fac_lab))
+        trabajos_todos = list(leer("los trabajos", _trabajos_cacheados, filtro_estado, search_fac_lab))
         # Lo parado se cuenta antes de filtrar por entrega: el aviso de
         # arriba no debe cambiar según qué filtro se tenga puesto.
         _parados = [(t, trabajo_parado(t, dias_abierto(t))) for t in trabajos_todos]
@@ -11178,11 +11208,12 @@ elif modulo == "🧾 Pagos a Laboratorios":
         st.warning("⚠️ Faltan las tablas en Supabase. Corre "
                    "`migraciones/fase6_pagos_laboratorio.sql` y vuelve a entrar.")
     else:
-        _facturas_lab = consulta("facturas_laboratorio", orden=("fecha_factura", True), todas=True)
+        _facturas_lab = leer("las facturas de laboratorio", consulta, "facturas_laboratorio",
+                             orden=("fecha_factura", True), todas=True)
         # Un abono anulado se queda guardado pero deja de contar: como el
         # saldo se calcula sumando los abonos, filtrarlo aqui devuelve la
         # deuda a su sitio en todo el modulo de una vez.
-        _pagos_todos = consulta("pagos_laboratorio", todas=True)
+        _pagos_todos = leer("los pagos a laboratorios", consulta, "pagos_laboratorio", todas=True)
         _pagos_lab = [p for p in _pagos_todos
                       if str(p.get("estado") or "ACTIVO").upper() != "ANULADO"]
 
@@ -12198,7 +12229,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
             # parte del texto para que un trabajo mandado a dos
             # laboratorios salga en los dos.
             _ventas_con_lab = [
-                v for v in _ventas_activas_cacheadas()
+                v for v in leer("las ventas", _ventas_activas_cacheadas)
                 if str(v.get("laboratorio") or "").strip()]
 
             def _es_de_lab(texto, canonico):
@@ -12556,13 +12587,13 @@ elif modulo == "📅 CRM y Fidelización":
 
     with tab_anual:
         with st.spinner("Cargando historial de pacientes..."):
-            historias_todas = _indice_historias_cacheado()
+            historias_todas = leer("las historias", _indice_historias_cacheado)
             # Se trae UNA sola vez, como índice, en vez de consultar pacientes
             # individualmente por cada historia (evita el patrón N+1: con
             # miles de historias migradas, eso podía disparar cientos de
             # consultas innecesarias y, además, siempre fallaba mientras
             # pacientes esté vacía).
-            pacientes_idx = {p["documento"]: p for p in pacientes_para_listas()}
+            pacientes_idx = {p["documento"]: p for p in leer("los pacientes", pacientes_para_listas)}
 
         # Última visita por documento (una historia puede repetirse por paciente)
         ultima_visita = {}
@@ -13488,7 +13519,7 @@ elif modulo == "📈 Analítica y Estadísticas":
     styled_header("Dashboard Analítico", "📈")
     
     with st.spinner("Cargando datos de ventas..."):
-        ventas_db = _ventas_activas_cacheadas()
+        ventas_db = leer("las ventas", _ventas_activas_cacheadas)
     hoy_an = now_co()
     mes_actual = hoy_an.strftime("%Y-%m")
     # Se compara el mes en hora Colombia real (no el string crudo que
@@ -13500,7 +13531,7 @@ elif modulo == "📈 Analítica y Estadísticas":
     recaudado_mes = sum(int(v.get("abono",0)) for v in ventas_mes)
     pendiente_mes = total_mes - recaudado_mes
     
-    gastos_db = gastos_vigentes(_gastos_cacheados())
+    gastos_db = gastos_vigentes(leer("los gastos", _gastos_cacheados))
     # Las filas marcadas como 'NO ES UN GASTO' se quedan en la base pero
     # no entran en ningún análisis: no son dinero que salió. Se filtran
     # aquí, en el origen, y no en cada suma -- olvidarlo en una sola de
@@ -14979,15 +15010,16 @@ elif modulo == "⚕️ Dirección Científica":
                    and columna_existe("pacientes", "sexo"))
     # Fase 36: lo que pide el RIPS (municipio, valor de la consulta).
     _hay_rips_dc = _hay_f33_dc and columna_existe("historias_clinicas", "valor_consulta")
-    _hist_dc = consulta(
-        "historias_clinicas",
+    _hist_dc = leer(
+        "las historias clínicas", consulta, "historias_clinicas",
         columnas="id_consulta,paciente_documento,fecha,motivo_consulta,rx_final_od,"
                  "rx_final_oi,adicion,dp,origen"
                  + (",diagnostico,profesional,av_sc_od,av_sc_oi,av_od,av_oi" if _hay_f33_dc else "")
                  + (",profesional_usuario,valor_consulta" if _hay_rips_dc else ""),
         todas=True)
     # La misma lectura de pacientes que el CRM (una sola en la caché).
-    _pac_dc = {str(p.get("documento") or "").strip().upper(): p for p in pacientes_para_listas()}
+    _pac_dc = {str(p.get("documento") or "").strip().upper(): p
+               for p in leer("los pacientes", pacientes_para_listas)}
     _campos_aud_dc = CAMPOS_AUDITADOS + (CAMPOS_FASE_33 if _hay_f33_dc else ())
 
     # ---- Registros a mano (fase 35): tecnovigilancia, quejas, equipos,
@@ -15060,8 +15092,8 @@ elif modulo == "⚕️ Dirección Científica":
     # Trabajos (gafas) y su paso a paso. Se traen también los de los
     # cuatro meses anteriores: un trabajo vendido antes puede entregarse
     # (o volver del laboratorio) en el mes que se mira.
-    _ventas_dc = consulta(
-        "ventas_facturacion",
+    _ventas_dc = leer(
+        "las ventas de gafas", consulta, "ventas_facturacion",
         (("eq", "tipo_venta", "GAFAS"), ("neq", "estado", "ANULADA"),
          ("gte", "fecha_venta", (_ini_dc - timedelta(days=120)).isoformat())),
         columnas="numero_factura,paciente_documento,titular_nombre,fecha_venta,rx_final_od,"
@@ -16660,8 +16692,8 @@ elif modulo == "⚙️ Configuración":
 # ------------------------------------------
 
     with tab_an_respaldo:
-        ventas_db = _ventas_activas_cacheadas()
-        gastos_db = [g for g in gastos_vigentes(_gastos_cacheados())
+        ventas_db = leer("las ventas", _ventas_activas_cacheadas)
+        gastos_db = [g for g in gastos_vigentes(leer("los gastos", _gastos_cacheados))
                      if str(g.get("categoria_gasto") or "")
                      not in (CATEGORIA_NO_CONTABLE, CATEGORIA_DEVOLUCION)]
         # -------------------------------------------------------------
