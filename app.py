@@ -15439,8 +15439,8 @@ elif modulo == "⚕️ Dirección Científica":
                     })
                 _df_r = pd.DataFrame(_filas_r)
                 st.caption("Lo que le falta a una consulta se puede llenar aquí mismo: sexo, fecha "
-                           "de nacimiento, municipio y lo que pagó. Las demás columnas vienen de la "
-                           "historia (diagnóstico, quién atendió).")
+                           "de nacimiento, municipio y lo que pagó. El diagnóstico viene de la historia; "
+                           "el optómetra que atendió es, en todas, el de los Códigos del RIPS.")
                 _ed_r = st.data_editor(
                     _df_r, key=f"rips_editor_{_mes_dc}", hide_index=True, use_container_width=True,
                     disabled=["id", "Fecha", "Paciente", "Documento", "Diagnóstico", "Le falta"],
