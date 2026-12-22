@@ -122,6 +122,7 @@ from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
                             RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo,
                             fabricantes_para_elegir, fabricantes_sin_domicilio, fila_formato,
                             entregados_sin_control, esperan_control, formula_solicitada,
+                            sin_registro_sanitario,
                             fuera_de_tolerancia,
                             lleva_control, problema_entregar, ESTADOS_CON_LENTE,
                             indicadores as indicadores_calidad, lensometria_a_guardar,
@@ -132,7 +133,7 @@ from nucleo.direccion import (CAMPOS_AUDITADOS, CAMPOS_FASE_33, ESTADOS_CIVILES,
                               TODOS_LOS_DIAGNOSTICOS, completitud, dia,
                               diagnosticos_de_historia, diagnosticos_desde_rx,
                               dias_en_laboratorio, entregado_a_tiempo, es_consulta,
-                              grupo_de_edad, leer_diagnostico, pasos_del_trabajo,
+                              grupo_de_edad, leer_diagnostico, pasos_del_trabajo, ultima_llegada,
                               tipo_de_consulta, tipo_documento_probable,
                               cumplieron_retencion, identificacion_para_guardar,
                               cambios_de_identificacion)
@@ -4743,7 +4744,8 @@ def pdf_control_calidad(pares):
     pdf.set_compression(True)
     for venta, control in pares:
         pdf.add_page()
-        recibido = pasos_del_trabajo(cambios.get(str(venta.get("numero_factura")))).get("Recibido en Óptica")
+        # La última llegada: si se devolvió, el lente revisado es el que volvió.
+        recibido = ultima_llegada(cambios.get(str(venta.get("numero_factura"))))
         dibujar_control_calidad(pdf, venta, control,
                                 pacientes.get(str(venta.get("paciente_documento") or ""), {}),
                                 est, recibido.astimezone(TZ_CO) if recibido else None)
@@ -15661,6 +15663,19 @@ elif modulo == "⚕️ Dirección Científica":
                              + ", ".join(f"#{formatear_numero_factura_display(f)}" for f in _esperan_dc[:8])
                              + ("…" if len(_esperan_dc) > 8 else "")
                              + ". Se hace en 🔬 Control de Trabajos › «🔍 Hacer el control de calidad»."))
+        # El formato del mes con «PENDIENTE» en el registro sanitario: es lo
+        # primero que se mira de un insumo (Res. 4396, 8.2), y se arregla
+        # una sola vez por laboratorio.
+        _sin_rs_dc = sin_registro_sanitario(_ventas_mes, _cc_ultimo_dc,
+                                            registro_sanitario_de) if _hay_cc_dc else {}
+        if _sin_rs_dc:
+            _n_rs = sum(_sin_rs_dc.values())
+            _pend_dc.append(("warning",
+                             f"🧾 En el formato de control de calidad de {nombre_mes(_mes_dc)}, "
+                             f"{_n_rs}{pl(_n_rs, ' trabajo(s) sale(n)')} con el registro sanitario "
+                             "«PENDIENTE»: "
+                             + ", ".join(f"{_lab_rs} ({_k_rs})" for _lab_rs, _k_rs in _sin_rs_dc.items())
+                             + ". Se anota una vez por laboratorio en ⚙️ Configuración › Laboratorios."))
         for _niv_s, _txt_s in avisos_saneamiento(_san_dc, _hoy_dc) if _hay_san_dc else ():
             _pend_dc.append((_niv_s, _txt_s + " Se registra en 🏥 Establecimiento › Limpieza y plagas."))
         # El RIPS de un mes se carga en el MUV en los 5 primeros días del
@@ -16047,7 +16062,9 @@ elif modulo == "⚕️ Dirección Científica":
             "se corrige ahí mismo). Se escriben el **nombre comercial** del lente, su "
             "**fabricante**, el **lote** y el **material** y se marca **Aprobado**: el lote, el "
             "material y la aprobación también se hacen en Control de Trabajos al recibir el trabajo.",
-            help="Ingreso: la fecha de la venta. Salida: la de entrega. Fórmula y laboratorio: "
+            help="Ingreso: el día que el lente llegó a la óptica (si no quedó anotado, el del "
+                 "control; en trabajos de antes del 20/12/2026, el de la venta). Salida: el día "
+                 "que se entregó (antes del 20/12/2026, la entrega acordada). Fórmula y laboratorio: "
                  "los de la factura. Registro sanitario: el del laboratorio (⚙️ Configuración › "
                  "Laboratorios). El material viene sugerido cuando la factura lo dice. El nombre "
                  "comercial y el fabricante (con su domicilio, anotado una vez abajo) los pide la "
@@ -16062,8 +16079,12 @@ elif modulo == "⚕️ Dirección Científica":
         else:
             _vent_cc = sorted(_ventas_mes, key=lambda v: (str(v.get("fecha_venta")),
                                                           str(v.get("numero_factura"))))
+            # Las fechas del lente: el día que llegó a la óptica y el día que
+            # se entregó, del historial de estados (Res. 4396, 8.2 c).
             _filas_cc = [fila_formato(v, _cc_ultimo_dc.get(str(v["numero_factura"])),
-                                      registro_sanitario_de(v.get("laboratorio")))
+                                      registro_sanitario_de(v.get("laboratorio")),
+                                      ultima_llegada(_cambios_por_fac.get(str(v["numero_factura"]))),
+                                      (_pasos_dc.get(str(v["numero_factura"])) or {}).get("Entregado"))
                          for v in _vent_cc]
             _mat_cc = list(MATERIALES) + sorted(
                 {f["Material"] for f in _filas_cc if f["Material"]} - set(MATERIALES))

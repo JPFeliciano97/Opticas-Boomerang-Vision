@@ -99,6 +99,13 @@ p = pasos_del_trabajo([
 ok("cuenta la primera vez que llegó a cada paso",
    p["En Laboratorio"].day == 7 and set(p) == {"En Laboratorio", "Recibido en Óptica", "Entregado"})
 ok("3 días en el laboratorio", dias_en_laboratorio(p) == 3.0)
+from nucleo.direccion import ultima_llegada  # noqa: E402
+_idas = [{"despues": "Recibido en Óptica", "cuando": "2026-12-10T15:00:00+00:00"},
+         {"despues": "En Laboratorio", "cuando": "2026-12-11T15:00:00+00:00"},   # devuelto
+         {"despues": "Recibido en Óptica", "cuando": "2026-12-15T15:00:00+00:00"},
+         {"despues": "Recibido en Óptica", "cuando": "no es fecha"}]
+ok("la llegada del lente es la última (el devuelto volvió con otro lente)",
+   ultima_llegada(_idas).day == 15 and ultima_llegada([]) is None and ultima_llegada(None) is None)
 ok("sin ida y vuelta no hay días", dias_en_laboratorio({"Entregado": p["Entregado"]}) is None)
 ok("entregado el 12 con entrega acordada el 12: a tiempo", entregado_a_tiempo(p, D(2026, 12, 12)))
 ok("acordada el 11: tarde", entregado_a_tiempo(p, datetime.datetime(2026, 12, 11, 17, 30)) is False)

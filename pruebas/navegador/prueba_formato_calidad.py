@@ -2,9 +2,12 @@
 El formato de control de calidad del mes (Dirección Científica › Control
 de calidad): un trabajo por renglón, casi todo solo.
 
-  · Fecha de ingreso = la de la venta; de salida = la de entrega; la
-    fórmula y el laboratorio, los de la factura; el registro sanitario, el
-    del laboratorio («PENDIENTE» si no se ha anotado).
+  · Fecha de ingreso = el día que el lente llegó a la óptica (Res. 4396,
+    8.2 c), del historial de estados; de salida = el día que se entregó.
+    Lo que sigue en el laboratorio no tiene ninguna; un lente que llegó
+    sin el paso anotado, la de la venta. La fórmula y el laboratorio, los
+    de la factura; el registro sanitario, el del laboratorio («PENDIENTE»
+    si no se ha anotado).
   · El material viene sugerido de la descripción de la factura («POLY» →
     Policarbonato, «1,60» → 1.60).
   · El lote y el material se escriben ahí mismo o en la ventana del
@@ -14,6 +17,8 @@ de calidad): un trabajo por renglón, casi todo solo.
     lente midió distinto, se corrige ahí mismo y se guarda.
   · «Aprobado» pide el lote y que el lente haya llegado.
   · Se descarga en PDF (15 por hoja) y en Excel.
+  · El Tablero avisa de los laboratorios sin registro sanitario anotado
+    con trabajos en el mes (en el formato saldrían «PENDIENTE»).
 """
 import ast
 import asyncio
@@ -71,6 +76,16 @@ def base(carpeta):
                               "lote": "L-PRE", "material": None, "resultado": None,
                               "nombre_comercial": None, "fabricante": None,
                               "fecha": f"{HOY.isoformat()}T08:00:00-05:00"}]
+    # Cuándo llegaron y cuándo se entregó, en el historial de estados.
+    # F2706 llegó sin el paso anotado (como los de antes del historial).
+    def _paso(fac, paso, dia, hora):
+        return {"tabla": "ventas_facturacion", "registro": fac, "campo": "estado_lab",
+                "antes": None, "despues": paso, "usuario": "Dr. Mateo F.",
+                "cuando": f"{dia.isoformat()}T{hora}:00-05:00"}
+    db.setdefault("historial_cambios", []).extend([
+        _paso("F2702", "Recibido en Óptica", HOY - timedelta(days=1), "10:00"),
+        _paso("F2703", "Recibido en Óptica", HOY - timedelta(days=2), "16:00"),
+        _paso("F2703", "Entregado", HOY, "09:30")])
     # El domicilio de un fabricante ya anotado (inventado).
     db["configuracion"].append({"clave": "fabricantes_lentes",
                                 "valor": json.dumps({"ESSILOR": "CALLE FALSA 123, BOGOTÁ"})})
@@ -187,6 +202,10 @@ async def main(url, app):
         print("\n== la pestaña del formato ==")
         await lateral.get_by_role("button", name=re.compile("Dirección Científica")).click()
         await quieta(pg)
+        _tab = (await pg.inner_text('[data-testid="stMain"]')).replace("**", "")
+        ok("el Tablero avisa del registro sanitario que falta, por laboratorio (QARZO no lo tiene)",
+           "1 trabajo sale con el registro sanitario «PENDIENTE»: QARZO (1)" in _tab,
+           _tab[_tab.find("pendiente"):][:900])
         await pg.get_by_role("tab", name=re.compile("Calidad")).click()
         await quieta(pg)
         filas = await filas_tabla(pg)
@@ -197,8 +216,11 @@ async def main(url, app):
         f2 = next((f for f in filas if "F2701" in f), "")
         ok("un renglón por trabajo del mes", sum(1 for f in filas if re.search(r"F27\d\d", f)) == 4,
            "\n".join(filas[:6]))
-        ok("ingreso = la venta, salida = la entrega", HOY.strftime("%d/%m/%Y") in f1
-           and (HOY + timedelta(days=3)).strftime("%d/%m/%Y") in f1, f1)
+        ok("ingreso = el día que llegó; sin entregar, sin salida (ni la venta ni la entrega acordada)",
+           f1.startswith((HOY - timedelta(days=1)).strftime("%d/%m/%Y") + " ¦  ¦")
+           and (HOY + timedelta(days=3)).strftime("%d/%m/%Y") not in f1, f1)
+        ok("entregado: llegó y salió", f3.startswith(
+            f"{(HOY - timedelta(days=2)):%d/%m/%Y} ¦ {HOY:%d/%m/%Y} ¦"), f3)
         ok("la fórmula de la factura, con la adición", "OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00" in f1, f1)
         ok("el laboratorio y su registro sanitario", "FALCON" in f1 and REGISTRO in f1, f1)
         ok("sin registro anotado en el laboratorio: PENDIENTE", "QARZO" in f3 and "PENDIENTE" in f3, f3)
@@ -327,6 +349,13 @@ async def main(url, app):
         ok("con el fabricante y su domicilio", any(
             f.get("Fabricante") == "ESSILOR" and f.get("Domicilio del fabricante") == "CALLE FALSA 123, BOGOTÁ"
             and f.get("Nombre comercial") == "CRIZAL SAPPHIRE" for f in filas_x), str(filas_x[:1]))
+        _d = lambda n: (HOY - timedelta(days=n)).strftime("%d/%m/%Y")
+        fechas = {f.get("Factura"): (f.get("Fecha ingreso") or "", f.get("Fecha de salida") or "")
+                  for f in filas_x}
+        ok("las fechas: el día que llegó y el que se entregó; nada si sigue en el laboratorio; "
+           "la venta si llegó sin el paso anotado",
+           fechas == {"F2702": (_d(1), ""), "F2701": ("", ""), "F2703": (_d(2), _d(0)),
+                      "F2706": (_d(0), "")}, str(fechas))
         ok("y lo aprobado dice SÍ", [f.get("Aprobado") for f in filas_x] == ["SÍ", "PENDIENTE", "PENDIENTE", "SÍ"],
            str([f.get("Aprobado") for f in filas_x]))
 

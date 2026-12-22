@@ -187,6 +187,25 @@ def esperan_control(trabajos, ultimos):
                   and problema_entregar(t, ultimos.get(str(t.get("numero_factura")))))
 
 
+def sin_registro_sanitario(ventas, ultimos, registro_de):
+    """
+    {laboratorio: cuántos trabajos} de las ventas con lentes de laboratorio
+    que en el formato saldrían con el registro sanitario «PENDIENTE»: ni
+    su control lo guardó, ni el laboratorio lo tiene anotado.
+    `registro_de(lab)` da el anotado para el laboratorio ('' si no hay).
+    """
+    out = {}
+    for v in ventas or ():
+        if not lleva_control(v):
+            continue
+        guardado = (ultimos.get(str(v.get("numero_factura"))) or {}).get("registro_sanitario")
+        if str(guardado or "").strip() or str(registro_de(v.get("laboratorio")) or "").strip():
+            continue
+        lab = str(v.get("laboratorio")).strip().upper()
+        out[lab] = out.get(lab, 0) + 1
+    return dict(sorted(out.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
 def formula_solicitada(venta):
     """'OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00', la de la factura."""
     partes = [f"OD {format_rx_ui(venta.get('rx_final_od') or '')}",
@@ -217,22 +236,50 @@ def lensometria_a_guardar(escrita, formula):
     return None if not texto or igual else texto
 
 
-def fila_formato(venta, control, registro_lab):
+def fechas_formato(venta, control=None, recibido=None, entregado=None):
     """
-    La fila de un trabajo en el formato. Fecha de ingreso: la de la venta;
-    de salida: la de entrega de la factura. La lensometría es, por
-    defecto, la misma fórmula solicitada; si se corrigió, la corregida.
-    Sin material guardado, el que dice la descripción de la factura.
+    (ingreso, salida) del lente en el formato, como 'dd/mm/aaaa' o ''.
+
+    Ingreso (Res. 4396 de 2008, numeral 8.2, literal c: la fecha en que el
+    insumo entra a la óptica): el día en que el trabajo pasó a «Recibido
+    en Óptica»; si no quedó anotado, el del control ya revisado (el lente
+    estaba en la mano); y en un trabajo que ya llegó pero es de antes del
+    historial de estados (20/12/2026), el de la venta. Si el lente no ha
+    llegado, ninguna.
+
+    Salida: el día en que se entregó; de antes del historial, la entrega
+    acordada de la factura. Sin entregar, ninguna.
+
+    `recibido` y `entregado`: los momentos del historial (datetime o
+    texto ISO), o None.
+    """
+    estado = str((venta or {}).get("estado_lab") or "")
+    c = control or {}
+    ingreso = dia(recibido) or (dia(c.get("fecha")) if c.get("resultado") else None)
+    if not ingreso and estado in ESTADOS_CON_LENTE:
+        ingreso = dia(venta.get("fecha_venta"))
+    salida = dia(entregado)
+    if salida:
+        salida = salida.strftime("%d/%m/%Y")
+    elif estado == "Entregado":
+        salida = formatear_entrega(venta.get("fecha_entrega"))
+        salida = salida[:10] if re.match(r"\d{2}/\d{2}/\d{4}", salida) else ""
+    return (ingreso.strftime("%d/%m/%Y") if ingreso else ""), (salida or "")
+
+
+def fila_formato(venta, control, registro_lab, recibido=None, entregado=None):
+    """
+    La fila de un trabajo en el formato. Las fechas, las de fechas_formato().
+    La lensometría es, por defecto, la misma fórmula solicitada; si se
+    corrigió, la corregida. Sin material guardado, el que dice la
+    descripción de la factura.
     """
     c = control or {}
     aprobado = c.get("resultado") == CUMPLE
     formula = formula_solicitada(venta)
-    ingreso = dia(venta.get("fecha_venta"))
-    salida = formatear_entrega(venta.get("fecha_entrega"))
-    if re.match(r"\d{2}/\d{2}/\d{4}", salida):
-        salida = salida[:10]
+    ingreso, salida = fechas_formato(venta, c, recibido, entregado)
     return {
-        "Fecha ingreso": ingreso.strftime("%d/%m/%Y") if ingreso else "",
+        "Fecha ingreso": ingreso,
         "Fecha de salida": salida,
         "Factura": formatear_numero_factura_display(venta.get("numero_factura")),
         "Fórmula solicitada": formula,
