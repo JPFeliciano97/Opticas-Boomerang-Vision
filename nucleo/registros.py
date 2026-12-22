@@ -10,14 +10,14 @@ está en app.py (Dirección Científica).
     serios van en el reporte trimestral. Aquí no se pone fecha límite a
     ese reporte: se dice en qué trimestre va y si ese trimestre ya cerró.
   · Quejas, reclamos y garantías: se responden en 15 días hábiles
-    (Ley 1755 de 2015). Aquí se cuentan de lunes a viernes, sin festivos:
-    el aviso sale un poco antes, nunca después.
+    (Ley 1755 de 2015): de lunes a viernes, sin los festivos de Colombia.
   · Equipos: cada uno con su periodicidad de calibración o mantenimiento;
     se avisa 30 días antes de que se venza.
 """
 from datetime import date, timedelta
 
 from nucleo.direccion import dia
+from nucleo.formato import festivos_colombia, pascua  # noqa: F401
 
 # ---------------------------------------------------------------- tecnovigilancia
 CLASIFICACIONES = (
@@ -104,12 +104,16 @@ TIPOS_QUEJA = ("QUEJA", "RECLAMO", "GARANTÍA", "PETICIÓN", "SUGERENCIA", "FELI
 DIAS_HABILES_RESPUESTA = 15
 
 
+def es_dia_habil(d):
+    return d.weekday() < 5 and d not in festivos_colombia(d.year)
+
+
 def sumar_dias_habiles(desde, dias):
-    """`desde` más tantos días de lunes a viernes."""
+    """`desde` más tantos días hábiles (de lunes a viernes, sin festivos)."""
     d = dia(desde)
     while dias > 0:
         d += timedelta(days=1)
-        if d.weekday() < 5:
+        if es_dia_habil(d):
             dias -= 1
     return d
 

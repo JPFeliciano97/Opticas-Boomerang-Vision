@@ -342,3 +342,44 @@ def cumplieron_retencion(historias, hoy, anios=ANIOS_DE_RETENCION):
             por_doc.setdefault(doc, []).append(h.get("fecha"))
     return sorted(doc for doc, fechas in por_doc.items()
                   if (ultima_atencion_hace_anios(fechas, hoy) or 0) >= anios)
+
+
+def identificacion_para_guardar(nacimiento, sexo, estado_civil, ocupacion, direccion, celular):
+    """
+    Lo que se escribió en la tabla de «completar los datos» (Dirección
+    Científica › Historias), como se guarda en pacientes: la fecha en ISO,
+    el sexo con su código del RIPS, el texto en mayúsculas y el celular
+    solo con sus dígitos (sin el 57). Lo vacío queda en None.
+    Devuelve (datos, problema): problema es un texto si algo no vale.
+    """
+    cel = "".join(ch for ch in str(celular or "") if ch.isdigit())
+    if cel.startswith("57") and len(cel) == 12:
+        cel = cel[2:]
+    if cel and len(cel) != 10:
+        return None, f"el celular «{celular}» no tiene 10 dígitos"
+    por_nombre = {v: k for k, v in SEXOS.items()}
+    sexo = str(sexo or "").strip()
+    if sexo and sexo not in SEXOS and sexo not in por_nombre:
+        return None, f"«{sexo}» no es un sexo de la lista"
+    civil = str(estado_civil or "").strip().upper()
+    if civil and civil not in ESTADOS_CIVILES:
+        return None, f"«{estado_civil}» no es un estado civil de la lista"
+    texto = lambda v: " ".join(str(v or "").split()).upper() or None
+    nac = dia(nacimiento)
+    return {
+        "fecha_nacimiento": nac.isoformat() if nac else None,
+        "sexo": por_nombre.get(sexo, sexo) or None,
+        "estado_civil": civil or None,
+        "ocupacion": texto(ocupacion),
+        "direccion": texto(direccion),
+        "celular": cel or None,
+    }, None
+
+
+def cambios_de_identificacion(antes, despues):
+    """
+    {campo: valor nuevo} con lo que cambió. Lo que se dejó vacío no borra
+    lo que había: esta tabla es para completar, no para borrar datos.
+    """
+    return {campo: nuevo for campo, nuevo in (despues or {}).items()
+            if nuevo not in (None, "") and nuevo != (antes or {}).get(campo)}

@@ -17,7 +17,8 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.formato import entrega_a_fecha, estado_entrega, formatear_entrega  # noqa: E402
+from nucleo.formato import (entrega_a_fecha, estado_entrega, formatear_entrega,  # noqa: E402
+                            sumar_dias_habiles)
 from nucleo.trabajos import problema_nombre_laboratorio  # noqa: E402
 
 print("== fechas de entrega ==")
@@ -32,6 +33,13 @@ ahora = datetime(2026, 12, 21, 9, 0)
 ok("la de noviembre a mano sale atrasada",
    estado_entrega("6/11/2026", ahora) == ("atrasado", "Atrasado 45 días"),
    str(estado_entrega("6/11/2026", ahora)))
+
+print("\n== la fecha que se propone ==")
+ok("tres días hábiles desde un miércoles: el sábado cuenta",
+   sumar_dias_habiles(datetime(2026, 12, 2, 11, 0), 3) == datetime(2026, 12, 5, 11, 0))
+ok("ni el domingo ni el festivo: del viernes 4 de diciembre, tres días son sábado 5, "
+   "lunes 7 y miércoles 9 (el martes 8 es festivo)",
+   sumar_dias_habiles(datetime(2026, 12, 4, 11, 0), 3) == datetime(2026, 12, 9, 11, 0))
 
 print("\n== cómo se le enseña al cliente ==")
 ok("con hora, con hora", formatear_entrega("2026-12-22 17:30") == "22/12/2026 5:30 p. m.")

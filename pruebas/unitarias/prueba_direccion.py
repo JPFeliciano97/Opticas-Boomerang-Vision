@@ -13,7 +13,8 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.direccion import (completitud, cumplieron_retencion, dia, diagnosticos_desde_rx,  # noqa: E402
+from nucleo.direccion import (cambios_de_identificacion, completitud, cumplieron_retencion,
+                              identificacion_para_guardar, dia, diagnosticos_desde_rx,  # noqa: E402
                               dias_en_laboratorio, entregado_a_tiempo, es_consulta,
                               grupo_de_edad, pasos_del_trabajo, tipo_de_consulta,
                               ultima_atencion_hace_anios)
@@ -72,6 +73,20 @@ ok("un «N/A» o un espacio no cuentan como ocupación ni dirección",
    not c["ocupacion"] and not c["direccion"] and c["telefono"], str(c))
 c = completitud({"motivo_consulta": "", "rx_final_od": "N/A", "rx_final_oi": "", "dp": ""}, None)
 ok("sin nada: falta todo", not any(c.values()), str(c))
+
+print("\n== completar la identificación ==")
+d, prob = identificacion_para_guardar("1990-05-05", "Mujer", "casado(a)", " docente  de colegio",
+                                      "", "+57 300 123 4567")
+ok("se guarda como en la ficha: código de sexo, mayúsculas, celular sin el 57",
+   prob is None and d == {"fecha_nacimiento": "1990-05-05", "sexo": "F", "estado_civil": "CASADO(A)",
+                          "ocupacion": "DOCENTE DE COLEGIO", "direccion": None,
+                          "celular": "3001234567"}, str(d))
+ok("un celular incompleto no se guarda", identificacion_para_guardar(None, "", "", "", "", "300123")[1])
+ok("un estado civil fuera de la lista tampoco",
+   identificacion_para_guardar(None, "", "COMPROMETIDO", "", "", "")[1])
+ok("solo lo que cambió, y lo vacío no borra lo que había",
+   cambios_de_identificacion({"ocupacion": "DOCENTE", "direccion": "CALLE 1", "sexo": None},
+                             {"ocupacion": "DOCENTE", "direccion": None, "sexo": "F"}) == {"sexo": "F"})
 
 print("\n== el paso a paso de un trabajo ==")
 p = pasos_del_trabajo([
