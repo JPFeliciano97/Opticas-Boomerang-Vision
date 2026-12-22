@@ -119,7 +119,8 @@ from nucleo.registros import (AREAS_OPTICA, AYUDA_CLASIFICACION, CLASIFICACIONES
                               problema_cierre, problema_evento, problema_queja,
                               problema_saneamiento, sumar_meses, ultimo_saneamiento, vence_queja)
 from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
-                            RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo, fila_formato,
+                            RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo,
+                            fabricantes_para_elegir, fabricantes_sin_domicilio, fila_formato,
                             formula_solicitada, fuera_de_tolerancia,
                             indicadores as indicadores_calidad, lensometria_a_guardar,
                             lensometria_de, material_de_descripcion, problema_aprobar,
@@ -4621,8 +4622,14 @@ def dibujar_control_calidad(pdf, venta, control, paciente, establecimiento, reci
           ("Orden del lab.", venta.get("numero_orden_lab"), 32, 65.5)))
     fila((("Registro sanitario", control.get("registro_sanitario") or "SIN ANOTAR", 32, 65.5),
           ("Lote", control.get("lote"), 32, 65.5)))
-    fila((("Material", control.get("material") or material_de_descripcion(venta.get("descripcion")) or "",
-           32, 163),))
+    fila((("Nombre comercial", control.get("nombre_comercial"), 32, 65.5),
+          ("Material", control.get("material") or material_de_descripcion(venta.get("descripcion")) or "",
+           32, 65.5)))
+    if control.get("fabricante"):
+        _dom_fab = {k.upper(): v for k, v in configuracion_json("fabricantes_lentes").items()}
+        fila((("Fabricante", f"{control['fabricante']}"
+                             + (f" · {_dom_fab[control['fabricante'].upper()]}"
+                                if _dom_fab.get(control["fabricante"].upper()) else ""), 32, 163),))
     fila((("Recibido", recibido.strftime("%d/%m/%Y %H:%M") if recibido else "", 32, 65.5),
           ("Entrega acordada", formatear_entrega(venta.get("fecha_entrega")), 32, 65.5)))
 
@@ -4853,31 +4860,38 @@ def pdf_listado_calidad(filas, periodo, establecimiento_json="{}", logo_path="lo
 FORMATO_CC_POR_HOJA = 15
 # Los anchos (px) de las columnas del formato en pantalla.
 ANCHOS_FORMATO_CC = (("Fecha ingreso", 100), ("Fecha de salida", 110), ("Factura", 75),
-                     ("Fórmula solicitada", 285), ("Laboratorio", 115), ("Registro sanitario", 180),
+                     ("Fórmula solicitada", 285), ("Laboratorio", 115), ("Nombre comercial", 170),
+                     ("Fabricante", 120), ("Registro sanitario", 180),
                      ("Lote", 110), ("Lensometría", 285), ("Material", 125), ("Aprobado", 90))
 # Las columnas del formato de la óptica (Dirección Científica › Control de
 # calidad), con su ancho en mm: 259 en una hoja carta apaisada.
-_COLUMNAS_FORMATO_CC = (("FECHA\nINGRESO", 20), ("FECHA DE\nSALIDA", 20), ("FACTURA", 16),
-                        ("FÓRMULA\nSOLICITADA", 42), ("LABORATORIO", 27),
-                        ("REGISTRO\nSANITARIO", 30), ("LOTE", 22), ("LENSOMETRÍA", 42),
-                        ("MATERIAL", 22), ("APROBADO", 18))
+# El nombre comercial y el fabricante, en una sola columna de dos renglones.
+_COLUMNAS_FORMATO_CC = (("FECHA\nINGRESO", 18), ("FECHA DE\nSALIDA", 18), ("FACTURA", 14),
+                        ("FÓRMULA\nSOLICITADA", 39), ("LABORATORIO", 20),
+                        ("LENTE Y\nFABRICANTE", 30), ("REGISTRO\nSANITARIO", 25), ("LOTE", 20),
+                        ("LENSOMETRÍA", 39), ("MATERIAL", 20), ("APROBADO", 16))
 
 
 def filas_formato_pdf(filas):
     """Las filas de fila_formato() como van al PDF (una tupla por trabajo)."""
     return tuple((f["Fecha ingreso"], f["Fecha de salida"], f["Factura"], f["Fórmula solicitada"],
-                  f["Laboratorio"], f["Registro sanitario"], f["Lote"], f["Lensometría"],
+                  f["Laboratorio"], (f.get("Nombre comercial") or "", f.get("Fabricante") or ""),
+                  f["Registro sanitario"], f["Lote"], f["Lensometría"],
                   f["Material"], f["Resultado"]) for f in filas)
 
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=20)
-def pdf_formato_calidad(filas, periodo, establecimiento_json="{}", logo_path="logo.png"):
+def pdf_formato_calidad(filas, periodo, establecimiento_json="{}", logo_path="logo.png",
+                        fabricantes_json="{}"):
     """
     El formato de control de calidad del mes: un trabajo por renglón, con
     las columnas de la óptica, 15 por hoja apaisada. La fórmula y la
-    lensometría van en dos renglones: OD arriba; OI y la adición abajo.
+    lensometría van en dos renglones: OD arriba; OI y la adición abajo; el
+    lente, su nombre comercial arriba y el fabricante abajo. Al pie de
+    cada hoja, el domicilio de los fabricantes de esa hoja.
     """
     est = json.loads(establecimiento_json or "{}")
+    domicilios = {k.upper(): v for k, v in json.loads(fabricantes_json or "{}").items()}
     pdf = FPDFLegible(orientation="L", unit="mm", format="Letter")
     pdf.set_compression(True)
     pdf.set_auto_page_break(False)
@@ -4923,9 +4937,9 @@ def pdf_formato_calidad(filas, periodo, establecimiento_json="{}", logo_path="lo
             x += ancho
         y = 35
         for f in filas[i * FORMATO_CC_POR_HOJA:(i + 1) * FORMATO_CC_POR_HOJA]:
-            (ingreso, salida, factura, formula, lab, rs, lote, lenso, material, aprobado) = f
-            valores = ([ingreso], [salida], [factura], en_dos(formula), [lab], [rs], [lote],
-                       en_dos(lenso), [material], [aprobado])
+            (ingreso, salida, factura, formula, lab, lente, rs, lote, lenso, material, aprobado) = f
+            valores = ([ingreso], [salida], [factura], en_dos(formula), [lab], list(lente), [rs],
+                       [lote], en_dos(lenso), [material], [aprobado])
             x = 10
             for lineas, (nombre, ancho) in zip(valores, _COLUMNAS_FORMATO_CC):
                 es_apr = nombre == "APROBADO"
@@ -4933,8 +4947,14 @@ def pdf_formato_calidad(filas, periodo, establecimiento_json="{}", logo_path="lo
                       color=(180, 0, 0) if es_apr and aprobado == "NO" else None)
                 x += ancho
             y += alto
+        fabs = sorted({str(f[5][1]).upper() for f in filas[i * FORMATO_CC_POR_HOJA:(i + 1) * FORMATO_CC_POR_HOJA]
+                       if f[5][1]})
+        if fabs:
+            pdf.set_xy(10, 195); pdf.set_font("helvetica", "", 6.5)
+            celda_ajustada(pdf, 175, 4, legible_pdf("Fabricantes: " + " · ".join(
+                f"{n}, {domicilios.get(n) or 'domicilio sin anotar'}" for n in fabs)), min_tam=4.5)
         if i == hojas - 1:
-            aprobados = sum(1 for f in filas if f[9] == "SÍ")
+            aprobados = sum(1 for f in filas if f[-1] == "SÍ")
             pdf.set_xy(10, y + 2); pdf.set_font("helvetica", "", 8.5)
             pdf.cell(170, 5, f"Total: {len(filas)} trabajo(s) · {aprobados} aprobado(s) · "
                              f"{len(filas) - aprobados} sin aprobar")
@@ -15856,11 +15876,14 @@ elif modulo == "⚕️ Dirección Científica":
         st.caption(
             "El formato del mes, un trabajo por renglón. Lo demás sale solo de la factura y del "
             "laboratorio; la **lensometría** es la fórmula solicitada (si el lente midió distinto, "
-            "se corrige ahí mismo). Se escriben el **lote** y el **material** y se marca "
-            "**Aprobado**: también se hace en Control de Trabajos al recibir el trabajo.",
+            "se corrige ahí mismo). Se escriben el **nombre comercial** del lente, su "
+            "**fabricante**, el **lote** y el **material** y se marca **Aprobado**: el lote, el "
+            "material y la aprobación también se hacen en Control de Trabajos al recibir el trabajo.",
             help="Ingreso: la fecha de la venta. Salida: la de entrega. Fórmula y laboratorio: "
                  "los de la factura. Registro sanitario: el del laboratorio (⚙️ Configuración › "
-                 "Laboratorios). El material viene sugerido cuando la factura lo dice. "
+                 "Laboratorios). El material viene sugerido cuando la factura lo dice. El nombre "
+                 "comercial y el fabricante (con su domicilio, anotado una vez abajo) los pide la "
+                 "Resolución 4396 de 2008, numeral 8.2. "
                  + RESUMEN_TOLERANCIAS + " Un lente que se sale no se puede aprobar.")
         for _err_cc in st.session_state.pop("dc_cc_errores", []):
             st.error(f"⚠️ {_err_cc}")
@@ -15876,6 +15899,11 @@ elif modulo == "⚕️ Dirección Científica":
                          for v in _vent_cc]
             _mat_cc = list(MATERIALES) + sorted(
                 {f["Material"] for f in _filas_cc if f["Material"]} - set(MATERIALES))
+            # El nombre comercial y el fabricante (fase 40); el domicilio de
+            # cada fabricante, una vez, en la configuración.
+            _hay_nc_cc = columna_existe("control_calidad", "nombre_comercial")
+            _dom_fab_cc = configuracion_json("fabricantes_lentes") if _hay_nc_cc else {}
+            _fab_cc = list(fabricantes_para_elegir(_dom_fab_cc, _cc_ultimo_dc.values()))
             # Los que, según la lensometría anotada, el lente no es el que
             # se pidió: tienen que volver al laboratorio.
             _fuera_cc = [(f["Factura"], f["Aprobado"],
@@ -15893,6 +15921,10 @@ elif modulo == "⚕️ Dirección Científica":
             # Sin material, en blanco (y no «None» en gris).
             _df_cc = pd.DataFrame(_filas_cc).drop(columns=["Resultado"])
             _df_cc["Material"] = _df_cc["Material"].map(lambda m: m or CELDA_SIN_ELEGIR)
+            if _hay_nc_cc:
+                _df_cc["Fabricante"] = _df_cc["Fabricante"].map(lambda m: m or CELDA_SIN_ELEGIR)
+            else:
+                _df_cc = _df_cc.drop(columns=["Nombre comercial", "Fabricante"])
             # Anchos fijos: la fórmula se lee entera (las pruebas saben
             # además dónde está cada columna).
             _ed_cc = st.data_editor(
@@ -15903,12 +15935,16 @@ elif modulo == "⚕️ Dirección Científica":
                 column_config={
                     nombre: (st.column_config.SelectboxColumn(width=ancho, options=_mat_cc)
                              if nombre == "Material" else
+                             st.column_config.SelectboxColumn(width=ancho, options=_fab_cc)
+                             if nombre == "Fabricante" else
+                             st.column_config.TextColumn(width=ancho, max_chars=60)
+                             if nombre == "Nombre comercial" else
                              st.column_config.CheckboxColumn(width=ancho) if nombre == "Aprobado" else
                              st.column_config.TextColumn(width=ancho, max_chars=40) if nombre == "Lote" else
                              st.column_config.TextColumn(width=ancho, max_chars=120)
                              if nombre == "Lensometría" else
                              st.column_config.TextColumn(width=ancho))
-                    for nombre, ancho in ANCHOS_FORMATO_CC})
+                    for nombre, ancho in ANCHOS_FORMATO_CC if nombre in _df_cc.columns})
 
             def _celda_cc(v):
                 """La tabla devuelve lo vacío como None o NaN."""
@@ -15923,15 +15959,19 @@ elif modulo == "⚕️ Dirección Científica":
                 _form_cc = _antes_cc["Fórmula solicitada"]
                 _nuevo_cc = (_celda_cc(_desp_cc["Lote"]).upper(), celda_elegida(_desp_cc["Material"]),
                              bool(_desp_cc["Aprobado"]),
-                             lensometria_a_guardar(_celda_cc(_desp_cc["Lensometría"]), _form_cc))
+                             lensometria_a_guardar(_celda_cc(_desp_cc["Lensometría"]), _form_cc),
+                             " ".join(_celda_cc(_desp_cc.get("Nombre comercial")).split()).upper(),
+                             celda_elegida(_desp_cc.get("Fabricante")) or "")
                 if _nuevo_cc != (_antes_cc["Lote"].upper(), _antes_cc["Material"], _antes_cc["Aprobado"],
-                                 lensometria_a_guardar(_antes_cc["Lensometría"], _form_cc)):
+                                 lensometria_a_guardar(_antes_cc["Lensometría"], _form_cc),
+                                 _antes_cc["Nombre comercial"].upper() if _hay_nc_cc else "",
+                                 _antes_cc["Fabricante"] if _hay_nc_cc else ""):
                     _cambios_cc.append((_v_cc, *_nuevo_cc))
             if _cambios_cc and st.button(
                     f"💾 Guardar ({len(_cambios_cc)}{pl(len(_cambios_cc), ' trabajo(s)')})",
                     type="primary", key="dc_cc_guardar"):
                 _errores_cc, _hechos_cc = [], 0
-                for _v_cc, _lote_n, _mat_n, _apr_n, _lenso_n in _cambios_cc:
+                for _v_cc, _lote_n, _mat_n, _apr_n, _lenso_n, _nc_n, _fab_n in _cambios_cc:
                     _fac_cc = str(_v_cc["numero_factura"])
                     _fac_d_cc = formatear_numero_factura_display(_fac_cc)
                     _abierto_cc = control_abierto(_cc_ultimo_dc.get(_fac_cc))
@@ -15955,6 +15995,8 @@ elif modulo == "⚕️ Dirección Científica":
                     _lab_cc_d = str(_v_cc.get("laboratorio") or "").strip().upper()
                     _datos_cc = {"lote": _lote_n or None, "material": _mat_n or None,
                                  "lensometria": _lenso_n, "resultado": CUMPLE if _apr_n else None}
+                    if _hay_nc_cc:
+                        _datos_cc.update(nombre_comercial=_nc_n or None, fabricante=_fab_n or None)
                     if _apr_n and not _ya_apr_cc:
                         # Se aprueba ahora: quién, cuándo y el registro
                         # sanitario que tiene hoy el laboratorio.
@@ -15989,9 +16031,16 @@ elif modulo == "⚕️ Dirección Científica":
                        f"{_aprob_cc}{pl(_aprob_cc, ' aprobado(s)')} · "
                        f"{len(_filas_cc) - _aprob_cc} sin aprobar")
             _pdf_fcc = pdf_formato_calidad(filas_formato_pdf(_filas_cc), nombre_mes(_mes_dc),
-                                           json.dumps(datos_direccion_cientifica(), sort_keys=True))
+                                           json.dumps(datos_direccion_cientifica(), sort_keys=True),
+                                           fabricantes_json=json.dumps(_dom_fab_cc, sort_keys=True))
             _df_fcc = pd.DataFrame(_filas_cc).drop(columns=["Aprobado"]).rename(
                 columns={"Resultado": "Aprobado"})
+            if _hay_nc_cc:
+                _dom_may_cc = {k.upper(): v for k, v in _dom_fab_cc.items()}
+                _df_fcc.insert(list(_df_fcc.columns).index("Fabricante") + 1, "Domicilio del fabricante",
+                               _df_fcc["Fabricante"].map(lambda f: _dom_may_cc.get(str(f).upper(), "")))
+            else:
+                _df_fcc = _df_fcc.drop(columns=["Nombre comercial", "Fabricante"])
             fc1, fc2, fc3 = st.columns(3)
             fc1.download_button(
                 "📥 Descargar formato (PDF)", data=_pdf_fcc,
@@ -16004,6 +16053,53 @@ elif modulo == "⚕️ Dirección Científica":
                 width="stretch", key="dc_desc_formato_cc_xlsx")
             with fc3:
                 panel_impresion(_pdf_fcc, "🖨️ Imprimir formato")
+
+            # El domicilio de cada fabricante, una sola vez (Res. 4396, 8.2 g).
+            if _hay_nc_cc:
+                _sin_dom_cc = fabricantes_sin_domicilio(_filas_cc, _dom_fab_cc)
+                with st.expander("🏭 Fabricantes y su domicilio"
+                                 + (f" · falta el de {', '.join(_sin_dom_cc)}" if _sin_dom_cc else ""),
+                                 expanded=bool(_sin_dom_cc)):
+                    st.caption("La norma pide el nombre y el domicilio del fabricante de cada lente. "
+                               "Se anota aquí una vez y sale en el formato. Un fabricante nuevo se "
+                               "agrega en la última fila y queda para elegir arriba.")
+                    _df_dom = pd.DataFrame(
+                        [{"Fabricante": f, "Domicilio": _dom_fab_cc.get(f) or next(
+                            (v for k, v in _dom_fab_cc.items() if k.upper() == f), "")}
+                         for f in _fab_cc], columns=["Fabricante", "Domicilio"])
+                    _ed_dom = st.data_editor(
+                        _df_dom, key="dc_fabricantes", hide_index=True, num_rows="dynamic",
+                        width="stretch",
+                        column_config={"Fabricante": st.column_config.TextColumn(max_chars=40),
+                                       "Domicilio": st.column_config.TextColumn(
+                                           max_chars=150, help="Dirección y ciudad (o país)")})
+                    _nuevo_dom = {}
+                    for _r_dom in _ed_dom.to_dict("records"):
+                        _n_dom = " ".join(str(_r_dom.get("Fabricante") or "").split()).upper()
+                        _d_dom = " ".join(str(_r_dom.get("Domicilio") or "").split())
+                        if _n_dom and _n_dom != "NAN" and _d_dom and _d_dom.upper() != "NAN":
+                            _nuevo_dom[_n_dom] = _d_dom
+                    _viejo_dom = {k.upper(): v for k, v in _dom_fab_cc.items() if str(v or "").strip()}
+                    _nuevos_fab = [n for n in (" ".join(str(r.get("Fabricante") or "").split()).upper()
+                                               for r in _ed_dom.to_dict("records"))
+                                   if n and n != "NAN" and n not in _fab_cc]
+                    if (_nuevo_dom != _viejo_dom or _nuevos_fab) and st.button(
+                            "💾 Guardar fabricantes", type="primary", key="dc_fabricantes_guardar"):
+                        # Un fabricante nuevo sin domicilio todavía queda para elegir.
+                        _guardar_dom = {**{n: "" for n in _nuevos_fab}, **_nuevo_dom}
+                        try:
+                            supabase.table("configuracion").upsert({
+                                "clave": "fabricantes_lentes",
+                                "valor": json.dumps(_guardar_dom, ensure_ascii=False)}).execute()
+                            anotar_cambios("configuracion", "fabricantes_lentes",
+                                           {"valor": json.dumps(_dom_fab_cc, ensure_ascii=False)},
+                                           {"valor": json.dumps(_guardar_dom, ensure_ascii=False)})
+                        except Exception as _e_dom:
+                            reportar_fallo("guardar los fabricantes", _e_dom)
+                        else:
+                            st.session_state.global_toast = "Fabricantes guardados."
+                            limpiar_cache_datos()
+                            st.rerun()
 
         # Las revisiones hechas en el mes (aprobadas y devueltas), que
         # antes estaban aparte en Reportes: todo el control de calidad,

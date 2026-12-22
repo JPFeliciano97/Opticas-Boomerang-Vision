@@ -82,6 +82,11 @@ def en_el_periodo(registros, inicio, fin):
 # Los materiales del lente más comunes, para elegir (se puede escribir otro).
 MATERIALES = ("Policarbonato", "CR-39", "1.60", "1.67", "1.74")
 
+# Los fabricantes de lentes más comunes, para elegir en el formato. El
+# domicilio de cada uno (Res. 4396 de 2008, numeral 8.2 g) se anota una
+# vez en la configuración («fabricantes_lentes»: {nombre: domicilio}).
+FABRICANTES_SUGERIDOS = ("ESSILOR", "HOYA", "ZEISS", "SHAMIR", "RODENSTOCK", "KODAK", "INDO")
+
 # Como lo escriben las facturas: «LENTES POLY AR», «CR BLANCO», «1,60».
 # Un índice se busca suelto: «1.600.000» es un precio, no un 1.60.
 _PISTAS_MATERIAL = (
@@ -170,6 +175,8 @@ def fila_formato(venta, control, registro_lab):
         "Factura": formatear_numero_factura_display(venta.get("numero_factura")),
         "Fórmula solicitada": formula,
         "Laboratorio": str(c.get("laboratorio") or venta.get("laboratorio") or "").upper(),
+        "Nombre comercial": str(c.get("nombre_comercial") or ""),
+        "Fabricante": str(c.get("fabricante") or ""),
         "Registro sanitario": str(c.get("registro_sanitario") or registro_lab or "PENDIENTE"),
         "Lote": str(c.get("lote") or ""),
         "Lensometría": lensometria_de(c, formula),
@@ -296,3 +303,18 @@ def fuera_de_tolerancia(formula, lensometria):
         problemas.append(f"adición: pedida {_txt(pa)}, medida {_txt(ma)} "
                          f"(tolerancia ±{tolerancia_adicion(pa):.2f} D)")
     return problemas
+
+
+def fabricantes_para_elegir(domicilios, controles=()):
+    """Los fabricantes del formato: los sugeridos, los que tienen domicilio
+    anotado y los que ya se usaron, sin repetir."""
+    usados = {str(c.get("fabricante") or "").strip().upper() for c in controles or ()}
+    return tuple(dict.fromkeys(
+        [*FABRICANTES_SUGERIDOS, *sorted(k.upper() for k in (domicilios or {})), *sorted(usados - {""})]))
+
+
+def fabricantes_sin_domicilio(filas, domicilios):
+    """Los fabricantes usados en el formato a los que les falta el domicilio."""
+    con = {k.upper() for k, v in (domicilios or {}).items() if str(v or "").strip()}
+    return sorted({f["Fabricante"].upper() for f in filas if f.get("Fabricante")} - con)
+

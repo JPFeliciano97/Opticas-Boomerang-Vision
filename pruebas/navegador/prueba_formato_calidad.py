@@ -68,7 +68,11 @@ def base(carpeta):
     # F2706: el lote ya se anotó antes de revisar el lente.
     db["control_calidad"] = [{"id": 1, "numero_factura": "F2706", "laboratorio": "FALCON",
                               "lote": "L-PRE", "material": None, "resultado": None,
+                              "nombre_comercial": None, "fabricante": None,
                               "fecha": f"{HOY.isoformat()}T08:00:00-05:00"}]
+    # El domicilio de un fabricante ya anotado (inventado).
+    db["configuracion"].append({"clave": "fabricantes_lentes",
+                                "valor": json.dumps({"ESSILOR": "CALLE FALSA 123, BOGOTÁ"})})
     ruta = pathlib.Path(carpeta) / "formato.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
     return ruta
@@ -123,7 +127,7 @@ async def guardar(pg):
 async def main(url, app):
     async with async_playwright() as p:
         nav = await p.chromium.launch(executable_path=exige_navegador())
-        pg = await nav.new_page(viewport={"width": 2000, "height": 1300}, accept_downloads=True)
+        pg = await nav.new_page(viewport={"width": 2400, "height": 1300}, accept_downloads=True)
         errores = []
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await entrar(pg, url)
@@ -228,6 +232,22 @@ async def main(url, app):
         f1 = next((f for f in await filas_tabla(pg) if "F2702" in f), "")
         ok("y la lensometría es la fórmula solicitada", f1.count("OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00") == 2, f1)
 
+        print("\n== el nombre comercial del lente y su fabricante (Res. 4396, 8.2) ==")
+        await clic_celda(pg, 1, "Nombre comercial", veces=2)
+        await pg.keyboard.type("crizal sapphire", delay=40)
+        await pg.keyboard.press("Enter")
+        await quieta(pg)
+        await clic_celda(pg, 1, "Fabricante", veces=2)
+        await pg.wait_for_timeout(500)
+        await pg.get_by_role("option", name="ESSILOR", exact=True).click()
+        await quieta(pg)
+        ok("al escribirlos aparece «Guardar»", await guardar(pg))
+        cc = [c for c in app.tabla("control_calidad") if c["numero_factura"] == "F2702"]
+        ok("se guardan con el trabajo, que sigue aprobado", len(cc) == 1
+           and cc[0].get("nombre_comercial") == "CRIZAL SAPPHIRE" and cc[0].get("fabricante") == "ESSILOR"
+           and cc[0].get("resultado") == "CUMPLE", str(cc))
+        ok("el fabricante tiene su domicilio: no lo pide", "falta el de" not in await texto(pg))
+
         print("\n== corregir la lensometría ==")
         await clic_celda(pg, 3, "Lensometría", veces=2)
         await pg.keyboard.press("Control+A")
@@ -282,6 +302,8 @@ async def main(url, app):
                              ("el total", "Total: 4 trabajo(s) · 2 aprobado(s) · 2 sin aprobar"),
                              ("la firma del director", "T.P. 1022396649"),
                              ("el criterio de aprobación", "Criterio de aprobación"),
+                             ("el nombre comercial", "CRIZAL SAPPHIRE"),
+                             ("el fabricante con su domicilio", "ESSILOR, CALLE FALSA 123, BOGOTÁ"),
                              ("las tolerancias", "adición ±0,12 D")):
             ok(f"el PDF trae {que}", buscado in papel, papel[:400] if que == "el título" else "")
         # El clic de descarga vuelve a cargar la app: se espera a que
@@ -293,9 +315,13 @@ async def main(url, app):
         hoja = libro[libro.sheetnames[0]]
         cab = [c.value for c in hoja[1]]
         filas_x = [dict(zip(cab, r)) for r in hoja.iter_rows(min_row=2, values_only=True)]
-        ok("el Excel con las columnas del formato", cab[:10] == [
+        ok("el Excel con las columnas del formato", cab[:13] == [
             "Fecha ingreso", "Fecha de salida", "Factura", "Fórmula solicitada", "Laboratorio",
+            "Nombre comercial", "Fabricante", "Domicilio del fabricante",
             "Registro sanitario", "Lote", "Lensometría", "Material", "Aprobado"], str(cab))
+        ok("con el fabricante y su domicilio", any(
+            f.get("Fabricante") == "ESSILOR" and f.get("Domicilio del fabricante") == "CALLE FALSA 123, BOGOTÁ"
+            and f.get("Nombre comercial") == "CRIZAL SAPPHIRE" for f in filas_x), str(filas_x[:1]))
         ok("y lo aprobado dice SÍ", [f.get("Aprobado") for f in filas_x] == ["SÍ", "PENDIENTE", "PENDIENTE", "SÍ"],
            str([f.get("Aprobado") for f in filas_x]))
 
