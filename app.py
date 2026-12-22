@@ -1109,10 +1109,9 @@ def _ventas_activas_cacheadas():
     la base por cada clic dentro de Analítica. Con la caché, los clics
     siguientes no tocan la red.
 
-    La caché se vacía en cada escritura (ver limpiar_cache_datos), así
-    que lo más viejo que se puede ver es una venta registrada por OTRA
-    persona en los últimos 60 segundos -- en una pantalla de informes,
-    eso no cambia ninguna decisión.
+    La caché se vacía con cada escritura en la tabla, venga de la sesión
+    que venga (ver limpiar_cache_datos): los 10 minutos solo cuentan para
+    un cambio hecho por fuera de la app.
     """
     return traer_todas_las_filas(
         "ventas_facturacion",
@@ -3200,6 +3199,23 @@ AV_CERCA_DEFECTO = "0.50M"
 
 
 
+def pacientes_para_listas():
+    """
+    Todas las fichas, con las columnas del Directorio. El CRM (Control
+    Anual, Cumpleaños, Fichas repetidas, Directorio) y el aviso de
+    homónimos pedían la tabla entera tres veces con columnas distintas
+    (tres entradas de caché y nueve viajes a la base con ~2.900 fichas);
+    con las mismas columnas es una sola lectura para todos.
+    """
+    columnas = ("documento,nombre_completo,celular,fecha_nacimiento,direccion,ocupacion,"
+                "habeas_data,modificado_por,modificado_fecha")
+    if columna_existe("pacientes", "sexo"):
+        columnas += ",tipo_documento,sexo,estado_civil"
+    if columna_existe("pacientes", "cod_municipio_residencia"):
+        columnas += ",cod_municipio_residencia,zona_residencia"
+    return consulta("pacientes", columnas=columnas, todas=True)
+
+
 def avisar_homonimos(nombre, documento):
     """
     Al registrar un paciente, avisa si ya hay otra ficha con el mismo
@@ -3213,7 +3229,7 @@ def avisar_homonimos(nombre, documento):
     if not str(nombre or "").strip() or not str(documento or "").strip():
         return
     try:
-        _pac = consulta("pacientes", columnas="documento,nombre_completo,celular", todas=True)
+        _pac = pacientes_para_listas()
     except Exception:
         return
     _doc = str(documento).strip().upper()
@@ -12459,9 +12475,7 @@ elif modulo == "📅 CRM y Fidelización":
     except Exception:
         _fichas_distintas = set()
     try:
-        _grupos_rep = grupos_de_fichas_repetidas(
-            consulta("pacientes", columnas="documento,nombre_completo,celular,fecha_nacimiento",
-                     todas=True), _fichas_distintas)
+        _grupos_rep = grupos_de_fichas_repetidas(pacientes_para_listas(), _fichas_distintas)
     except Exception as _e_gr:
         _grupos_rep = []
         reportar_fallo("buscar fichas repetidas", _e_gr, aviso=False)
@@ -12538,10 +12552,7 @@ elif modulo == "📅 CRM y Fidelización":
             # miles de historias migradas, eso podía disparar cientos de
             # consultas innecesarias y, además, siempre fallaba mientras
             # pacientes esté vacía).
-            pacientes_idx = {
-                p["documento"]: p
-                for p in consulta("pacientes", columnas="documento,nombre_completo,celular", todas=True)
-            }
+            pacientes_idx = {p["documento"]: p for p in pacientes_para_listas()}
 
         # Última visita por documento (una historia puede repetirse por paciente)
         ultima_visita = {}
@@ -12624,23 +12635,7 @@ elif modulo == "📅 CRM y Fidelización":
                     c for c in pacientes_para_llamar
                     if not ya_escrito(_ult_control.get(str(c["Documento"])), MOTIVO_CONTROL, hoy.date())]
 
-        # Historial de compras por documento -- se trae UNA sola vez para
-        # todos los pacientes de la lista (evita una consulta por tarjeta).
         compras_por_doc = {}
-        if pacientes_para_llamar:
-            docs_lista = [p["Documento"] for p in pacientes_para_llamar]
-            ventas_crm = consulta(
-                "ventas_facturacion",
-                (("in", "paciente_documento", tuple(docs_lista)), ("neq", "estado", "ANULADA")),
-                columnas="paciente_documento,total", todas=True)
-            for v in ventas_crm:
-                doc_v = v.get("paciente_documento")
-                if not doc_v:
-                    continue
-                reg = compras_por_doc.setdefault(doc_v, {"cantidad": 0, "total": 0})
-                reg["cantidad"] += 1
-                reg["total"] += v.get("total", 0) or 0
-
         if pacientes_para_llamar:
             st.info(f"Se encontraron **{len(pacientes_para_llamar)}** pacientes para control anual.")
 
@@ -12651,6 +12646,24 @@ elif modulo == "📅 CRM y Fidelización":
             pag_anual = min(st.session_state.anual_pagina, total_pags_anual)
             inicio_anual = (pag_anual - 1) * POR_PAGINA_ANUAL
             pagina_anual_actual = pacientes_para_llamar[inicio_anual:inicio_anual + POR_PAGINA_ANUAL]
+
+            # Las compras de los pacientes de ESTA página, en una consulta.
+            # Antes se pedían las de todo el tramo: más de 2.000 cédulas en
+            # una sola dirección de consulta para enseñar diez tarjetas.
+            try:
+                for v in consulta(
+                        "ventas_facturacion",
+                        (("in", "paciente_documento", tuple(p["Documento"] for p in pagina_anual_actual)),
+                         ("neq", "estado", "ANULADA")),
+                        columnas="paciente_documento,total", todas=True):
+                    doc_v = v.get("paciente_documento")
+                    if not doc_v:
+                        continue
+                    reg = compras_por_doc.setdefault(doc_v, {"cantidad": 0, "total": 0})
+                    reg["cantidad"] += 1
+                    reg["total"] += v.get("total", 0) or 0
+            except Exception as _e_cp:
+                reportar_fallo("leer las compras de los pacientes del control anual", _e_cp)
 
             st.caption(f"Página **{pag_anual}** de **{total_pags_anual}**")
 
@@ -12715,10 +12728,7 @@ elif modulo == "📅 CRM y Fidelización":
             st.info("No hay pacientes cumpliendo un año de su última consulta.")
 
     with tab_cumple:
-        # Las mismas cuatro columnas que «Fichas repetidas»: una sola
-        # entrada en la caché para las dos.
-        todos_pacientes = consulta(
-            "pacientes", columnas="documento,nombre_completo,celular,fecha_nacimiento", todas=True)
+        todos_pacientes = pacientes_para_listas()
         _cumples = cumpleanos_del_mes(todos_pacientes, hoy.date())
         if not _cumples:
             st.info("No hay pacientes registrados con fecha de nacimiento en el mes actual.")
@@ -12779,8 +12789,11 @@ elif modulo == "📅 CRM y Fidelización":
     # no había una lista de a quién escribirle.
     with tab_cobrar:
         try:
+            # Sin las del cuaderno viejo desde la base: por_cobrar() las
+            # descarta igual, y eran ~2.000 de ~2.020 filas traídas.
             _con_saldo = consulta(
-                "ventas_facturacion", (("gte", "saldo", 1), ("neq", "estado", "ANULADA")),
+                "ventas_facturacion", (("gte", "saldo", 1), ("neq", "estado", "ANULADA"),
+                                       ("neq", "origen", "LEGADO")),
                 columnas=("numero_factura,paciente_documento,titular_nombre,titular_tel,"
                           "saldo,total,fecha_venta,estado_lab,estado,origen"),
                 todas=True)
@@ -12845,18 +12858,12 @@ elif modulo == "📅 CRM y Fidelización":
                                    help="Sin celular registrado")
 
     with tab_directorio:
-        # La ficha entera, y no la lista de Cumpleaños: esa trae solo
-        # cuatro columnas, y con ella el directorio decía «No» al Habeas
-        # Data de todos y la ficha se abría sin dirección ni ocupación.
+        # La ficha entera (Habeas Data, dirección, ocupación...): con solo
+        # cuatro columnas el directorio decía «No» al Habeas Data de todos
+        # y la ficha se abría sin dirección ni ocupación.
         _hay_f33_dir = columna_existe("pacientes", "sexo")
         _hay_muni_dir = columna_existe("pacientes", "cod_municipio_residencia")
-        todos_pacientes = consulta(
-            "pacientes",
-            columnas="documento,nombre_completo,celular,fecha_nacimiento,direccion,ocupacion,"
-                     "habeas_data,modificado_por,modificado_fecha"
-                     + (",tipo_documento,sexo,estado_civil" if _hay_f33_dir else "")
-                     + (",cod_municipio_residencia,zona_residencia" if _hay_muni_dir else ""),
-            todas=True)
+        todos_pacientes = pacientes_para_listas()
         # Se detectan pacientes con documento inválido (el mismo tipo de
         # error que se encontró: un nombre tecleado por accidente en el
         # campo Documento) para poder corregirlos aquí mismo, sin depender
