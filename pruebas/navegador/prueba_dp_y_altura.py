@@ -115,6 +115,9 @@ async def main(url):
         await caja.fill(numero)
         await caja.press("Enter")
         await quieta(pg)
+        # La altura va en «⋯ Más datos» de la tarjeta.
+        await pg.get_by_role("button", name=re.compile("Más datos")).first.click()
+        await pg.wait_for_timeout(400)
         await escribir(pg, "Altura focal", "18,5")
         await pg.get_by_role("button", name=re.compile(f"Guardar #")).first.click()
         await quieta(pg)

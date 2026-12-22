@@ -10622,8 +10622,9 @@ elif modulo == "🔬 Control de Trabajos":
 
                     c1, c2, c3 = st.columns([2.2, 1.5, 1.6])
                     with c1:
-                        st.markdown(f"<span style='font-size:1.3em; font-weight:900; color:#000;'>Fac N° {fac_id_display}</span>", unsafe_allow_html=True)
-                        st.markdown(f"**Titular:** {t['titular_nombre']}  \n**Detalle:** {t['descripcion']}")
+                        st.markdown(f"<span style='font-size:1.3em; font-weight:900; color:#000;'>Fac N° {fac_id_display}</span>  \n"
+                                    f"**Titular:** {t['titular_nombre']}  \n**Detalle:** {t['descripcion']}",
+                                    unsafe_allow_html=True)
                     with c2:
                         entrega_val = t.get('fecha_entrega', '') or ''
                         entrega_txt = formatear_entrega(entrega_val) or "—"
@@ -10652,18 +10653,38 @@ elif modulo == "🔬 Control de Trabajos":
                         st.markdown("  \n".join(_lineas_c2), unsafe_allow_html=True)
 
                     # ---- Los datos del trabajo, en una fila ----
+                    # A la vista, lo del día a día: laboratorio, lote y
+                    # material. Lo que casi no se toca (el estado a mano,
+                    # el N° de orden, la altura focal) va en «⋯ Más datos».
                     lab_act = t.get("laboratorio") or "NO ASIGNADO"
                     orden_lab_act = t.get("numero_orden_lab") or ""
                     _alt_act_n = normalizar_altura_focal(_alt_act)
                     if _hay_cc:
-                        f_est, f_lab, f_ord, f_alt, f_lote, f_mat = st.columns([1.2, 1.25, 1, 0.85, 1, 1.1])
+                        f_lab, f_lote, f_mat, f_mas = st.columns([1.3, 1, 1.15, 0.85],
+                                                                 vertical_alignment="bottom")
                     else:
-                        f_est, f_lab, f_ord, f_alt = st.columns([1.2, 1.25, 1, 0.85])
-                    # El estado a mano, para lo que no es el paso siguiente
-                    # (volver atrás, por ejemplo).
-                    posibles = ["Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"]
-                    idx_est = posibles.index(est_act) if est_act in posibles else 0
-                    nuevo_est = f_est.selectbox("Estado", posibles, index=idx_est, key=f"est_{fac_id}")
+                        f_lab, f_mas = st.columns([1.3, 0.85], vertical_alignment="bottom")
+                    with f_mas.popover("⋯ Más datos", use_container_width=True):
+                        # El estado a mano, para lo que no es el paso
+                        # siguiente (volver atrás, por ejemplo).
+                        posibles = ["Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"]
+                        idx_est = posibles.index(est_act) if est_act in posibles else 0
+                        nuevo_est = st.selectbox("Estado", posibles, index=idx_est, key=f"est_{fac_id}")
+                        st.caption("El paso siguiente va con el botón de arriba; esto es para "
+                                   "volver atrás o corregir.")
+                        # La referencia que asigna el laboratorio, para
+                        # hacerle seguimiento con ellos.
+                        nuevo_orden_lab = st.text_input(
+                            "N° de orden del laboratorio", value=orden_lab_act,
+                            key=f"orden_lab_{fac_id}", placeholder="La que da el laboratorio").strip()
+                        # La altura focal se puede tomar después de facturar.
+                        # Se compara ya normalizada: '18' y '18 MM' son la
+                        # misma altura, y sin esto cada tarjeta con una altura
+                        # escrita de otra forma sacaba un «Guardar» sin que
+                        # nadie hubiera tocado nada.
+                        nueva_altura = normalizar_altura_focal(st.text_input(
+                            "Altura focal", value=_alt_act, key=f"altura_{fac_id}",
+                            placeholder="p. ej. 18 mm"))
                     with f_lab:
                         # El laboratorio que ya tenía el trabajo se añade a
                         # la lista aunque esté oculto o venga escrito de otra
@@ -10680,28 +10701,13 @@ elif modulo == "🔬 Control de Trabajos":
                     # de guardar: es donde se cuelan las erratas.
                     _lab_malo_t = (problema_nombre_laboratorio(nuevo_lab_sel)
                                    if nuevo_lab_sel not in _opc_lab_t else None)
-                    # La referencia que asigna el laboratorio, para
-                    # hacerle seguimiento con ellos.
-                    nuevo_orden_lab = f_ord.text_input(
-                        "N° de orden", value=orden_lab_act, key=f"orden_lab_{fac_id}",
-                        placeholder="La del laboratorio",
-                        help="La referencia que asigna el laboratorio, para hacerle "
-                             "seguimiento con ellos.").strip()
-                    # La altura focal se puede tomar después de facturar.
-                    # Se compara ya normalizada: '18' y '18 MM' son la
-                    # misma altura, y sin esto cada tarjeta con una altura
-                    # escrita de otra forma sacaba un «Guardar» sin que
-                    # nadie hubiera tocado nada.
-                    nueva_altura = normalizar_altura_focal(f_alt.text_input(
-                        "Altura focal", value=_alt_act, key=f"altura_{fac_id}",
-                        placeholder="p. ej. 18 mm"))
                     _lote_cc, _mat_cc_t = _lote_ini, _mat_ini
                     if _hay_cc:
+                        # El que trae el sobre del lente: con el registro
+                        # sanitario del laboratorio, permite rastrearlo.
                         _lote_cc = f_lote.text_input(
                             "Lote del lente", key=f"cc_lote_{fac_id}",
-                            placeholder="El del sobre",
-                            help="El que trae el sobre del lente. Con el registro sanitario "
-                                 "del laboratorio, es lo que permite rastrearlo.").strip().upper()
+                            placeholder="El del sobre").strip().upper()
                         # Viene sugerido de la descripción de la factura
                         # cuando la dice («POLY», «CR», «1,60»).
                         _mat_cc_t = f_mat.selectbox(
@@ -10745,12 +10751,9 @@ elif modulo == "🔬 Control de Trabajos":
                             if _prob_av:
                                 # El laboratorio se elige justo debajo.
                                 st.caption(("↓ " if "laboratorio" in _prob_av.lower() else "") + _prob_av)
-                        # El control de calidad va antes de entregar: si
-                        # falta, se dice junto al botón de entregar (no se
-                        # frena: la entrega es cosa de quien atiende).
-                        if (_hay_cc and est_act == "Recibido en Óptica"
-                                and _cc_t.get("resultado") != CUMPLE):
-                            st.caption("⚠️ Falta el control de calidad (abajo).")
+                        # El control de calidad que falta lo dice su propio
+                        # recuadro, justo debajo (no se frena la entrega: es
+                        # cosa de quien atiende).
 
                     # ---- Guardar lo que se cambió ----
                     _venta_cambio = (nuevo_est != est_act or nuevo_lab_sel != lab_act
@@ -10841,15 +10844,17 @@ elif modulo == "🔬 Control de Trabajos":
                             _error_cc = None
                             with st.container(border=True, key=f"cc_{fac_id}"):
                                 q1, q2, q3 = st.columns([3, 1.1, 1.1], vertical_alignment="center")
+                                # Qué se revisa, en la ayuda (ⓘ): a la vista
+                                # solo el registro sanitario.
+                                _revisa_cc = ("Se revisa: " + "; ".join(p.lower() for p in PUNTOS_VERIFICADOS)
+                                              + ". La fórmula, la DP y la altura son las de la factura.")
                                 if _rs_cc:
                                     q1.markdown(f"**🔍 Control de calidad** · Registro sanitario de "
-                                                f"{_lab_cc}: **{_rs_cc}**")
+                                                f"{_lab_cc}: **{_rs_cc}**", help=_revisa_cc)
                                 else:
-                                    q1.markdown("**🔍 Control de calidad**")
-                                    q1.caption(f"⚠️ {_lab_cc or 'El trabajo no tiene laboratorio'}"
-                                               f"{' no tiene registro sanitario anotado' if _lab_cc else ''}: "
-                                               f"anótalo en ⚙️ Configuración › Laboratorios. Se puede "
-                                               f"guardar el control igual.")
+                                    q1.markdown("**🔍 Control de calidad**", help=_revisa_cc)
+                                    q1.caption(f"⚠️ {_lab_cc or 'Sin laboratorio'}: sin registro sanitario "
+                                               f"(⚙️ Configuración › Laboratorios). Se puede guardar igual.")
 
                                 def _guardar_cc(resultado, motivo=None):
                                     _fila_cc = {
@@ -10868,8 +10873,6 @@ elif modulo == "🔬 Control de Trabajos":
                                     else:
                                         supabase.table("control_calidad").insert(_fila_cc).execute()
 
-                                q1.caption("Se revisa: " + "; ".join(p.lower() for p in PUNTOS_VERIFICADOS)
-                                           + ". La fórmula, la DP y la altura son las de la factura.")
                                 if q2.button("✅ Cumple", key=f"cc_cumple_{fac_id}", type="primary",
                                              use_container_width=True):
                                     _error_cc = problema_control(CUMPLE, _lote_cc, None)
