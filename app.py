@@ -15127,12 +15127,21 @@ elif modulo == "⚕️ Dirección Científica":
                                  f"{_qj.get('paciente_nombre') or 'un paciente'} "
                                  f"{'sin responder: venció' if _eq_q == 'vencida' else 'vence'} el "
                                  f"{vence_queja(_qj):%d/%m/%Y}."))
+        _sin_registro_e = []
         for _eqp in _equipos_dc:
             _est_e, _prox_e = estado_equipo(_eqp, _mant_dc, _hoy_dc)
             if _est_e in ("vencido", "por vencer"):
                 _pend_dc.append(("error" if _est_e == "vencido" else "warning",
                                  f"🔧 {_eqp.get('nombre')}: la calibración o el mantenimiento "
                                  f"{'venció' if _est_e == 'vencido' else 'vence'} el {_prox_e:%d/%m/%Y}."))
+            elif _est_e == "sin registro":
+                _sin_registro_e.append(str(_eqp.get("nombre") or "").lower())
+        # Un equipo sin ninguna calibración anotada no avisaba nunca: no se
+        # sabe cuándo le toca, y es lo primero que se pide en una visita.
+        if _sin_registro_e:
+            _pend_dc.append(("warning",
+                             f"🔧 Sin calibración ni mantenimiento anotados: {', '.join(_sin_registro_e)}. "
+                             "Se anotan en 🏥 Establecimiento › Equipos."))
         # El RIPS de un mes se carga en el MUV en los 5 primeros días del
         # siguiente. Se avisa de TODOS los meses con consultas y sin RIPS
         # generado: antes solo se miraba el mes anterior, y los que se
@@ -15680,7 +15689,7 @@ elif modulo == "⚕️ Dirección Científica":
     with tab_dc_q:
         st.caption(f"Quejas, reclamos, garantías, peticiones, sugerencias y felicitaciones. Se "
                    f"responden en {DIAS_HABILES_RESPUESTA} días hábiles (Ley 1755 de 2015); "
-                   f"aquí se cuentan de lunes a viernes, sin festivos.")
+                   f"de lunes a viernes, sin contar los festivos de Colombia.")
         if not _hay_reg_dc:
             st.info("Falta correr la migración de la fase 35 para llevar este registro.")
         else:

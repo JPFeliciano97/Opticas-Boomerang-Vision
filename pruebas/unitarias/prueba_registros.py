@@ -16,7 +16,7 @@ from comun import ok, terminar  # noqa: E402
 from nucleo.registros import (aviso_reporte, es_serio, estado_equipo, estado_queja,  # noqa: E402
                               fin_del_trimestre, plazo_reporte, problema_capacitacion,
                               problema_cierre, problema_evento, problema_queja,
-                              proximo_mantenimiento, sumar_dias_habiles, sumar_meses,
+                              festivos_colombia, pascua, proximo_mantenimiento, sumar_dias_habiles, sumar_meses,
                               vence_queja)
 
 D = datetime.date
@@ -42,13 +42,21 @@ ok("detectado antes del evento, tampoco",
 ok("completo, se guarda", problema_evento(dict(serio, descripcion="ARDOR")) is None)
 
 print("\n== quejas ==")
-ok("15 días hábiles desde el lunes 21: el lunes 11 de enero",
-   sumar_dias_habiles(D(2026, 12, 21), 15) == D(2027, 1, 11))
+ok("los festivos de 2026, con los trasladados al lunes y los de Semana Santa",
+   sorted(festivos_colombia(2026)) == [
+       D(2026, 1, 1), D(2026, 1, 12), D(2026, 3, 23), D(2026, 4, 2), D(2026, 4, 3),
+       D(2026, 5, 1), D(2026, 5, 18), D(2026, 6, 8), D(2026, 6, 15), D(2026, 6, 29),
+       D(2026, 7, 20), D(2026, 8, 7), D(2026, 8, 17), D(2026, 10, 12), D(2026, 11, 2),
+       D(2026, 11, 16), D(2026, 12, 8), D(2026, 12, 25)], str(sorted(festivos_colombia(2026))))
+ok("Pascua 2027: 28 de marzo", pascua(2027) == D(2027, 3, 28))
+ok("15 días hábiles desde el lunes 21 de diciembre: sin Navidad, Año Nuevo ni Reyes "
+   "(lunes 11 de enero), el jueves 14",
+   sumar_dias_habiles(D(2026, 12, 21), 15) == D(2027, 1, 14))
 q = {"fecha": "2026-12-21", "tipo": "QUEJA", "descripcion": "X"}
-ok("vence a los 15 días hábiles", vence_queja(q) == D(2027, 1, 11))
+ok("vence a los 15 días hábiles", vence_queja(q) == D(2027, 1, 14))
 ok("recién puesta, abierta", estado_queja(q, HOY) == "abierta")
-ok("a 3 días, por vencer", estado_queja(q, D(2027, 1, 8)) == "por vencer")
-ok("pasado el plazo, vencida", estado_queja(q, D(2027, 1, 12)) == "vencida")
+ok("a 3 días, por vencer", estado_queja(q, D(2027, 1, 11)) == "por vencer")
+ok("pasado el plazo, vencida", estado_queja(q, D(2027, 1, 15)) == "vencida")
 ok("cerrada es cerrada aunque haya pasado el plazo", estado_queja(dict(q, estado="CERRADA"), D(2027, 3, 1)) == "cerrada")
 ok("sin tipo no se guarda", problema_queja(dict(q, tipo=None)) is not None)
 ok("para cerrarla hay que decir qué se respondió", problema_cierre("  ") is not None and problema_cierre("SE CAMBIÓ") is None)
