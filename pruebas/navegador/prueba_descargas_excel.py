@@ -28,11 +28,19 @@ S = carpeta_salida()
 
 
 async def bajar(pg, nombre_boton):
+    # Con varias pruebas a la vez, la app puede seguir cargando: un clic en
+    # medio de una recarga se pierde y la descarga nunca llega. Se espera
+    # a que quede quieta y a que el botón esté a la vista; después de la
+    # descarga (que vuelve a cargar la app), otra vez.
+    await quieta(pg)
+    boton = pg.get_by_role("button", name=re.compile(nombre_boton)).first
+    await boton.wait_for(state="visible", timeout=30000)
     async with pg.expect_download(timeout=60000) as espera:
-        await pg.get_by_role("button", name=re.compile(nombre_boton)).first.click()
+        await boton.click()
     descarga = await espera.value
     destino = S / descarga.suggested_filename
     await descarga.save_as(str(destino))
+    await quieta(pg)
     return destino
 
 

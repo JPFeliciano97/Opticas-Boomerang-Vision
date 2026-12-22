@@ -130,22 +130,29 @@ async def main(url, app):
         # de la fila y se llega a «Valor pagado» con las flechas, como una
         # persona. Fila 2 = la consulta sin municipio (va después).
         lienzo = pg.locator(f".st-key-rips_editor_{HOY.strftime('%Y-%m')} canvas").first
-        await lienzo.scroll_into_view_if_needed()
-        await pg.wait_for_timeout(500)
-        caja = await lienzo.bounding_box()
-        # Tras cambiar de pestaña, el primer clic solo le da el foco a la
-        # tabla; el segundo elige la celda.
-        for _ in range(2):
-            await pg.mouse.click(caja["x"] + 40, caja["y"] + 35 + 35 + 17)
-            await pg.wait_for_timeout(500)
-        for _ in range(6):
-            await pg.keyboard.press("ArrowRight")
-        await pg.wait_for_timeout(300)
-        await pg.keyboard.type("50000", delay=60)
-        await pg.wait_for_timeout(500)
-        await pg.keyboard.press("Enter")
-        await quieta(pg)
         boton = pg.locator(".st-key-rips_guardar button")
+        await quieta(pg)
+        await lienzo.wait_for(state="visible", timeout=30000)
+        # Con varias pruebas a la vez, la tabla puede tardar en aceptar el
+        # teclado: si la edición no llegó, se repite una vez, más despacio.
+        for pausa in (500, 1500):
+            await lienzo.scroll_into_view_if_needed()
+            await pg.wait_for_timeout(pausa)
+            caja = await lienzo.bounding_box()
+            # Tras cambiar de pestaña, el primer clic solo le da el foco a la
+            # tabla; el segundo elige la celda.
+            for _ in range(2):
+                await pg.mouse.click(caja["x"] + 40, caja["y"] + 35 + 35 + 17)
+                await pg.wait_for_timeout(pausa)
+            for _ in range(6):
+                await pg.keyboard.press("ArrowRight")
+            await pg.wait_for_timeout(300)
+            await pg.keyboard.type("50000", delay=60)
+            await pg.wait_for_timeout(pausa)
+            await pg.keyboard.press("Enter")
+            await quieta(pg)
+            if await boton.count():
+                break
         ok("al cambiar algo aparece «Guardar lo corregido»", await boton.count() == 1)
         if await boton.count():
             await boton.click()
