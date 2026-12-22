@@ -167,6 +167,9 @@ async def main(url, app):
         ok("cuenta las devueltas al laboratorio", cifras[1:] == ["1"], str(cifras))
         await pg.get_by_role("tab", name=re.compile("Reportes")).click()
         await quieta(pg)
+        # El clic de descarga vuelve a cargar la app: se espera a que
+        # acabe antes del siguiente, o ese clic se pierde (pasó en el CI).
+        await quieta(pg)
         async with pg.expect_download(timeout=60000) as espera:
             await pg.get_by_role("button", name=re.compile("Descargar listado")).click()
         lista = texto_de_pdf(pathlib.Path(await (await espera.value).path()).read_bytes())
@@ -182,12 +185,18 @@ async def main(url, app):
         _botones = [await _marcos.nth(i).locator("button", has_text="Imprimir listado").count()
                     for i in range(await pg.locator("iframe").count())]
         ok("el listado también se imprime desde aquí", sum(_botones) == 1, str(_botones))
+        # El clic de descarga vuelve a cargar la app: se espera a que
+        # acabe antes del siguiente, o ese clic se pierde (pasó en el CI).
+        await quieta(pg)
         async with pg.expect_download(timeout=60000) as espera:
             await pg.get_by_role("button", name=re.compile("Formatos de control de calidad del mes")).click()
         papel = texto_de_pdf(pathlib.Path(await (await espera.value).path()).read_bytes())
         ok("los formatos del mes, uno por control (también con una raya y un emoji escritos a mano)",
            papel.count("FORMATO DE CONTROL DE CALIDAD") == 2
            and "NO CUMPLE" in papel, str(papel.count("FORMATO DE CONTROL DE CALIDAD")))
+        # El clic de descarga vuelve a cargar la app: se espera a que
+        # acabe antes del siguiente, o ese clic se pierde (pasó en el CI).
+        await quieta(pg)
         async with pg.expect_download(timeout=60000) as espera:
             await pg.get_by_role("button", name=re.compile("Descargar informe del mes")).click()
         libro = openpyxl.load_workbook(io.BytesIO(pathlib.Path(await (await espera.value).path()).read_bytes()))
