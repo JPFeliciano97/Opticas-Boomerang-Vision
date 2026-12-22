@@ -103,10 +103,10 @@ ok("al día, no avisa", avisos_saneamiento(al_dia, hoy) == [])
 viejo = [{"tipo": LIMPIEZA, "fecha": "2026-12-10"}, {"tipo": PLAGAS, "fecha": "2026-06-01"}]
 a = avisos_saneamiento(viejo, hoy)
 ok("una limpieza de hace más de 7 días avisa", any("10/12/2026" in x[1] for x in a), a)
-ok("un control de plagas de hace más de 6 meses avisa", any("01/06/2026" in x[1] for x in a), a)
+ok("una fumigación de hace más de 6 meses avisa", any("01/06/2026" in x[1] for x in a), a)
 ok("la limpieza pide las áreas", "áreas" in problema_saneamiento({"tipo": LIMPIEZA, "fecha": "2026-12-22"}))
-ok("el control de plagas pide la empresa",
-   "empresa" in problema_saneamiento({"tipo": PLAGAS, "fecha": "2026-12-22"}))
+ok("la fumigación pide quién la hizo",
+   "centro comercial" in problema_saneamiento({"tipo": PLAGAS, "fecha": "2026-12-22"}))
 ok("completos, se guardan",
    problema_saneamiento({"tipo": LIMPIEZA, "fecha": "2026-12-22", "areas": "CONSULTORIO"}) is None
    and problema_saneamiento({"tipo": PLAGAS, "fecha": "2026-12-22", "realizado_por": "FUMIGAX"}) is None)

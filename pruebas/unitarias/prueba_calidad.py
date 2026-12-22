@@ -90,6 +90,10 @@ _formula = "OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00"
 ok("igual a la fórmula no se guarda (sigue a la fórmula)", lensometria_a_guardar(_formula, _formula) is None
    and lensometria_a_guardar("od -1.00  -0.50 X 180° / oi -1.25 / add +2.00", _formula) is None)
 ok("vacía tampoco: vuelve a ser la fórmula", lensometria_a_guardar("  ", _formula) is None)
+ok("con los mismos números escrita de otra manera, tampoco (sin «°», con coma)",
+   lensometria_a_guardar("OD -1,00 -0,50 x 180 / OI -1,25 / ADD +2,00", _formula) is None)
+ok("pero un solo ojo no basta para decir que es la misma",
+   lensometria_a_guardar("OD -1.00 -0.50 x 180", _formula) == "OD -1.00 -0.50 x 180")
 ok("distinta se guarda tal cual", lensometria_a_guardar(" OD -1.00 -0.75 x 180° ", _formula) == "OD -1.00 -0.75 x 180°")
 ok("un rechazo dice NO", fila_formato(venta, {"resultado": NO_CUMPLE}, "")["Resultado"] == "NO")
 

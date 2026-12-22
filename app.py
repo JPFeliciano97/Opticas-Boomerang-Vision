@@ -111,18 +111,18 @@ from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIO_DE_LA_OPTICA, MUNICI
                          nombre_municipio, opciones as opciones_rips, problemas_consulta)
 from nucleo.registros import (AREAS_OPTICA, AYUDA_CLASIFICACION, CLASIFICACIONES,
                               DIAS_AVISO_EQUIPO, DIAS_HABILES_RESPUESTA, DISPOSITIVOS,
-                              EQUIPOS_MINIMOS_OPTICA, EQUIPOS_SUGERIDOS, LIMPIEZA,
-                              MESES_CONTROL_PLAGAS, PLAGAS, TIPOS_MANTENIMIENTO, TIPOS_QUEJA,
+                              EQUIPOS_MINIMOS_OPTICA, EQUIPOS_SUGERIDOS, FUMIGA_POR_DEFECTO,
+                              LIMPIEZA, PLAGAS, TIPOS_MANTENIMIENTO, TIPOS_QUEJA,
                               aviso_reporte, avisos_saneamiento, equipos_minimos_faltantes,
                               es_serio, estado_equipo, estado_queja, filas_saneamiento,
-                              problema_capacitacion,
-                              problema_cierre, problema_evento, problema_queja,
-                              problema_saneamiento, sumar_meses, ultimo_saneamiento, vence_queja)
+                              problema_capacitacion, problema_cierre, problema_evento,
+                              problema_queja, problema_saneamiento, ultimo_saneamiento,
+                              vence_queja)
 from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
                             RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo,
                             fabricantes_para_elegir, fabricantes_sin_domicilio, fila_formato,
                             entregados_sin_control, formula_solicitada, fuera_de_tolerancia,
-                            problema_entregar,
+                            lleva_control, problema_entregar, ESTADOS_CON_LENTE,
                             indicadores as indicadores_calidad, lensometria_a_guardar,
                             lensometria_de, material_de_descripcion, problema_aprobar,
                             problema_control, ultimo_por_factura)
@@ -632,7 +632,13 @@ st.markdown("""
            :not() y por eso gana en especificidad a la versión corta. */
         [data-testid="stSidebar"] .stButton > button[kind="primary"] p,
         [data-testid="stSidebar"] .stButton > button[kind="primary"] div,
-        [data-testid="stSidebar"] .stButton > button[kind="primary"] label {
+        [data-testid="stSidebar"] .stButton > button[kind="primary"] label,
+        /* Un botón con ayuda (help=, el ⓘ) va envuelto en el elemento del
+           tooltip: ya no es hijo directo de .stButton y las reglas de
+           arriba no lo alcanzaban (texto oscuro sobre el rojo). */
+        .stButton button[kind="primary"],
+        .stButton button[kind="primary"] p,
+        .stButton button[kind="primary"] div {
             color: #ffffff !important;
         }
 
@@ -812,6 +818,13 @@ st.markdown("""
             border: 1px solid #d0d0d0 !important;
             border-radius: 10px !important;
             padding-bottom: 6px !important;
+        }
+        /* La ventana (st.dialog) ya es un recuadro: su contenido no lleva
+           además el borde de tarjeta (quedaba pegado a una raya). */
+        [data-testid="stDialog"] [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
+            border: none !important;
+            box-shadow: none !important;
+            padding-bottom: 0 !important;
         }
 
         /* --- 12b. Selectbox dentro de tarjetas ---
@@ -11019,6 +11032,166 @@ elif modulo == "🔬 Control de Trabajos":
             except Exception as _e_cc:
                 reportar_fallo("leer los controles de calidad de esta página", _e_cc)
 
+        # ---- La ventana del control de calidad ----
+        # Todo lo del control de un lente en un solo lugar: lo que se pidió,
+        # el lente que llegó (nombre comercial, fabricante, material, lote),
+        # la lensometría con su tolerancia, y la decisión. Antes eran campos
+        # sueltos en la tarjeta más un recuadro debajo: la tarjeta se
+        # sobrecargaba y lo importante (dónde está, con qué orden, cómo va
+        # su control) se perdía.
+        _hay_nc_t = _hay_cc and columna_existe("control_calidad", "nombre_comercial")
+
+        @st.dialog("🔍 Control de calidad del lente", width="large")
+        def _dialogo_cc(trab, control):
+            fac = str(trab["numero_factura"])
+            fac_d = formatear_numero_factura_display(fac)
+            lab = str(trab.get("laboratorio") or "").strip().upper()
+            rs = registro_sanitario_de(lab)
+            abierto = control_abierto(control)
+            previo = abierto or {}
+            aprobado = (control or {}).get("resultado") == CUMPLE
+            formula = formula_solicitada(trab)
+            orden = str(trab.get("numero_orden_lab") or "").strip()
+            st.markdown(f"**Fac N° {fac_d}** · {str(trab.get('titular_nombre') or '').upper()}  \n"
+                        f"🔬 **{lab or 'Sin laboratorio'}**" + (f" · orden **{orden}**" if orden else "")
+                        + (f" · registro sanitario {rs}" if rs else ""))
+            if not rs:
+                st.caption(f"⚠️ {lab or 'El laboratorio'} sin registro sanitario · se anota en "
+                           "⚙️ Configuración › Laboratorios")
+            if aprobado:
+                _f_ap = fecha_iso_co(str(control.get("fecha") or ""))
+                st.success(f"✅ Aprobado por {control.get('verificado_por') or '—'}"
+                           + (f" el {_f_ap:%d/%m/%Y}" if _f_ap else "")
+                           + ". Si se corrige algo, se vuelve a guardar.")
+
+            _dnp_t = " / ".join(x for x in dnp_de(trab.get("dp")) if x)
+            st.markdown("**Lo que se pidió**")
+            st.caption(formula + (f" · DNP {_dnp_t}" if _dnp_t else "")
+                       + (f" · altura {trab['altura_focal']}" if trab.get("altura_focal") else ""))
+
+            # Lo que ya estaba anotado (o lo sugerido) al abrir la ventana.
+            _ss = st.session_state
+            _ss.setdefault(f"ccd_nc_{fac}", str(previo.get("nombre_comercial") or ""))
+            _ss.setdefault(f"ccd_fab_{fac}", previo.get("fabricante") or None)
+            _ss.setdefault(f"ccd_mat_{fac}", previo.get("material") or material_de_descripcion(trab.get("descripcion")))
+            _ss.setdefault(f"ccd_lote_{fac}", str(previo.get("lote") or ""))
+            _ss.setdefault(f"ccd_lenso_{fac}", lensometria_de(previo, formula))
+            _mats = list(MATERIALES) + [m for m in (_ss[f"ccd_mat_{fac}"],) if m and m not in MATERIALES]
+            _fabs = list(fabricantes_para_elegir(configuracion_json("fabricantes_lentes"), [previo]))
+            if _ss[f"ccd_fab_{fac}"] and _ss[f"ccd_fab_{fac}"] not in _fabs:
+                _fabs.append(_ss[f"ccd_fab_{fac}"])
+
+            st.markdown("**El lente que llegó**")
+            if _hay_nc_t:
+                d1, d2 = st.columns(2)
+                nombre_c = " ".join(d1.text_input(
+                    "Nombre comercial", key=f"ccd_nc_{fac}", max_chars=60,
+                    placeholder="El del sobre: Varilux, Crizal, Hoyalux…").split()).upper()
+                fabricante = str(d2.selectbox(
+                    "Fabricante", _fabs, key=f"ccd_fab_{fac}", accept_new_options=True,
+                    placeholder="Elige o escribe") or "").strip().upper()
+            else:
+                nombre_c = fabricante = ""
+            d3, d4 = st.columns(2)
+            material = d3.selectbox("Material", _mats, key=f"ccd_mat_{fac}", accept_new_options=True,
+                                    placeholder="Elige o escribe") or ""
+            lote = d4.text_input("Lote", key=f"ccd_lote_{fac}", max_chars=40,
+                                 placeholder="El del sobre del lente").strip().upper()
+            lenso = st.text_input(
+                "Lensometría (lo que midió el lente)", key=f"ccd_lenso_{fac}", max_chars=120,
+                help="Viene puesta la fórmula: si el lente midió distinto, se corrige aquí. "
+                     + RESUMEN_TOLERANCIAS)
+            fuera = fuera_de_tolerancia(formula, lenso)
+            if fuera:
+                st.error("⚠️ **El lente no cumple la fórmula:** " + "; ".join(fuera)
+                         + ". Se devuelve al laboratorio, o se corrige la lensometría si se anotó mal.")
+            else:
+                st.caption("✓ La lensometría está dentro de las tolerancias.")
+            motivo = st.text_area(
+                "Si no cumple, ¿qué falla?", key=f"ccd_motivo_{fac}", height=68,
+                placeholder=("; ".join(fuera) if fuera else
+                             "P. ej. el eje del OD está a 20° y se pidió a 10°; rayado"))
+            st.caption("Al marcar «Cumple» queda constancia de que se revisó: "
+                       + "; ".join(p.lower() for p in PUNTOS_VERIFICADOS) + ".")
+
+            def _guardar(resultado=None, decidir=True):
+                fila = {"numero_factura": fac, "laboratorio": lab or None, "registro_sanitario": rs or None,
+                        "lote": lote or None, "material": material or None,
+                        "lensometria": lensometria_a_guardar(lenso, formula)}
+                if _hay_nc_t:
+                    fila.update(nombre_comercial=nombre_c or None, fabricante=fabricante or None)
+                if decidir:
+                    fila.update(resultado=resultado,
+                                motivo=(" ".join((motivo or "; ".join(fuera)).split()).upper() or None)
+                                if resultado == NO_CUMPLE else None,
+                                verificado_por=st.session_state.user_info.get("nombre"),
+                                fecha=now_co().isoformat())
+                # La fila que sigue abierta (lo anotado antes, o lo aprobado)
+                # se completa; si no hay, o el lente anterior se devolvió, una nueva.
+                if abierto:
+                    supabase.table("control_calidad").update(fila).eq("id", abierto["id"]).execute()
+                    anotar_cambios("control_calidad", abierto["id"], abierto, fila)
+                else:
+                    supabase.table("control_calidad").insert(
+                        {"fecha": now_co().isoformat(), "resultado": None, **fila}).execute()
+
+            b1, b2, b3 = st.columns(3)
+            _cumple = b1.button("✅ Cumple", type="primary", key=f"ccd_cumple_{fac}", width="stretch",
+                                disabled=bool(fuera), help="Se apaga si la lensometría no cumple la fórmula.")
+            _devolver = b2.button("↩️ No cumple: devolver", key=f"ccd_devolver_{fac}", width="stretch",
+                                  help="El trabajo vuelve a «En Laboratorio» y el rechazo queda anotado.")
+            _solo = b3.button("💾 Guardar cambios" if aprobado else "💾 Guardar sin decidir",
+                              key=f"ccd_guardar_{fac}", width="stretch",
+                              help="Guarda lo escrito sin cambiar la decisión.")
+            error = None
+            if _cumple:
+                error = problema_control(CUMPLE, lote, None) or ("; ".join(fuera) if fuera else None)
+                if not error:
+                    try:
+                        _guardar(CUMPLE)
+                    except Exception as _e_cd:
+                        reportar_fallo(f"guardar el control de calidad de #{fac_d}", _e_cd)
+                    else:
+                        st.session_state.global_toast = f"#{fac_d}: el lente cumple. Control de calidad guardado."
+                        limpiar_cache_datos()
+                        st.rerun()
+            elif _devolver:
+                error = problema_control(NO_CUMPLE, lote, motivo or "; ".join(fuera))
+                if not error:
+                    try:
+                        _guardar(NO_CUMPLE)
+                        _upd_dev = {"estado_lab": "En Laboratorio"}
+                        supabase.table("ventas_facturacion").update({
+                            **_upd_dev, **sello_auditoria()}).eq("numero_factura", fac).execute()
+                        anotar_cambios("ventas_facturacion", fac, trab, _upd_dev)
+                    except Exception as _e_cd:
+                        reportar_fallo(f"devolver #{fac_d} al laboratorio", _e_cd)
+                    else:
+                        st.session_state.global_toast = f"#{fac_d} devuelto a {lab or 'el laboratorio'}."
+                        limpiar_cache_datos()
+                        st.rerun()
+            elif _solo:
+                if aprobado and not lote:
+                    error = "un lente aprobado tiene que tener su lote"
+                elif aprobado and fuera:
+                    error = "la lensometría no cumple la fórmula: un lente aprobado no puede quedar así"
+                else:
+                    try:
+                        _guardar(decidir=False)
+                    except Exception as _e_cd:
+                        reportar_fallo(f"guardar el control de calidad de #{fac_d}", _e_cd)
+                    else:
+                        st.session_state.global_toast = f"#{fac_d}: control de calidad guardado."
+                        limpiar_cache_datos()
+                        st.rerun()
+            if error:
+                st.error(f"⚠️ {error[0].upper() + error[1:]}.")
+            if aprobado:
+                st.download_button(
+                    "📄 Descargar el formato de este trabajo", key=f"cc_pdf_{fac}", type="tertiary",
+                    data=functools.partial(pdf_control_calidad, [(trab, control)]),
+                    file_name=f"control_calidad_{fac_d}.pdf", mime="application/pdf")
+
         if trabajos:
             for t in trabajos:
                 # .get(clave, defecto) devuelve el defecto solo si la clave
@@ -11078,25 +11251,10 @@ elif modulo == "🔬 Control de Trabajos":
                     )
 
                     # La tarjeta, de arriba abajo: qué trabajo es y el paso
-                    # siguiente; los datos del trabajo en una sola fila
-                    # (laboratorio, orden, altura, lote y material del
-                    # lente); y, cuando llega, el control de calidad. El
-                    # lote y el material son los del formato de Dirección
-                    # Científica › Control de calidad: lo que se anota aquí
-                    # sale allá, y al revés.
+                    # siguiente; luego, en una fila, lo que se sigue de cada
+                    # trabajo: dónde está (laboratorio), con qué orden y cómo
+                    # va su control de calidad, que se llena en su ventana.
                     _cc_t = _cc_por_fac.get(str(fac_id)) or {}
-                    _abierto_t = control_abierto(_cc_t)
-                    _lote_ini = str((_abierto_t or {}).get("lote") or "").strip().upper()
-                    _mat_ini = ((_abierto_t or {}).get("material")
-                                or material_de_descripcion(t.get("descripcion")))
-                    if f"cc_lote_{fac_id}" not in st.session_state:
-                        st.session_state[f"cc_lote_{fac_id}"] = _lote_ini
-                    if f"cc_material_{fac_id}" not in st.session_state:
-                        st.session_state[f"cc_material_{fac_id}"] = _mat_ini
-                    _mat_ops_t = list(MATERIALES)
-                    for _m_t in (_mat_ini, st.session_state[f"cc_material_{fac_id}"]):
-                        if _m_t and _m_t not in _mat_ops_t:
-                            _mat_ops_t.append(_m_t)
 
                     c1, c2, c3 = st.columns([2.2, 1.5, 1.6])
                     with c1:
@@ -11130,18 +11288,18 @@ elif modulo == "🔬 Control de Trabajos":
                             _lineas_c2.append("**Pagado 100%** ✅")
                         st.markdown("  \n".join(_lineas_c2), unsafe_allow_html=True)
 
-                    # ---- Los datos del trabajo, en una fila ----
-                    # A la vista, lo del día a día: laboratorio, lote y
-                    # material. Lo que casi no se toca (el estado a mano,
-                    # el N° de orden, la altura focal) va en «⋯ Más datos».
+                    # ---- Lo que se sigue de cada trabajo, en una fila ----
+                    # Laboratorio, N° de orden y control de calidad. Lo que casi
+                    # no se toca (el estado a mano, la altura focal) va en
+                    # «⋯ Más datos».
                     lab_act = t.get("laboratorio") or "NO ASIGNADO"
                     orden_lab_act = t.get("numero_orden_lab") or ""
                     _alt_act_n = normalizar_altura_focal(_alt_act)
                     if _hay_cc:
-                        f_lab, f_lote, f_mat, f_mas = st.columns([1.3, 1, 1.15, 0.85],
+                        f_lab, f_orden, f_cc, f_mas = st.columns([1.25, 1, 1.45, 0.8],
                                                                  vertical_alignment="bottom")
                     else:
-                        f_lab, f_mas = st.columns([1.3, 0.85], vertical_alignment="bottom")
+                        f_lab, f_orden, f_mas = st.columns([1.3, 1.1, 0.85], vertical_alignment="bottom")
                     with f_mas.popover("⋯ Más datos", width="stretch"):
                         # El estado a mano, para lo que no es el paso
                         # siguiente (volver atrás, por ejemplo).
@@ -11150,11 +11308,6 @@ elif modulo == "🔬 Control de Trabajos":
                         nuevo_est = st.selectbox("Estado", posibles, index=idx_est, key=f"est_{fac_id}")
                         st.caption("El paso siguiente va con el botón de arriba; esto es para "
                                    "volver atrás o corregir.")
-                        # La referencia que asigna el laboratorio, para
-                        # hacerle seguimiento con ellos.
-                        nuevo_orden_lab = st.text_input(
-                            "N° de orden del laboratorio", value=orden_lab_act,
-                            key=f"orden_lab_{fac_id}", placeholder="La que da el laboratorio").strip()
                         # La altura focal se puede tomar después de facturar.
                         # Se compara ya normalizada: '18' y '18 MM' son la
                         # misma altura, y sin esto cada tarjeta con una altura
@@ -11175,22 +11328,38 @@ elif modulo == "🔬 Control de Trabajos":
                             index=_opc_lab_t.index(lab_act),
                             accept_new_options=True, key=f"lab_{fac_id}")
                         nuevo_lab_sel = str(nuevo_lab_sel or "NO ASIGNADO").strip().upper()
+                    # La referencia que asigna el laboratorio, para hacerle
+                    # seguimiento con ellos: a la vista, junto al laboratorio.
+                    nuevo_orden_lab = f_orden.text_input(
+                        "N° de orden del laboratorio", value=orden_lab_act,
+                        key=f"orden_lab_{fac_id}", placeholder="La que da el laboratorio").strip()
+                    if _hay_cc:
+                        # El control de calidad: el botón dice cómo va y abre
+                        # su ventana. Se hace cuando el lente está en la óptica
+                        # (o ya se entregó sin hacerlo, al cobrar el saldo).
+                        _res_t = _cc_t.get("resultado")
+                        if _res_t == CUMPLE:
+                            _txt_cc = "✅ Control: cumple"
+                            _tipo_cc, _apagado_cc, _ayuda_cc = "secondary", False, "Ver o corregir el control."
+                        elif _res_t == NO_CUMPLE and est_act == "En Laboratorio":
+                            _txt_cc, _tipo_cc, _apagado_cc = "↩️ Devuelto al laboratorio", "secondary", True
+                            _ayuda_cc = f"No cumplió: {_cc_t.get('motivo') or ''}"
+                        elif est_act not in ESTADOS_CON_LENTE:
+                            _txt_cc, _tipo_cc, _apagado_cc = "⏳ Control: al llegar el lente", "secondary", True
+                            _ayuda_cc = "Se hace cuando el trabajo llega a la óptica."
+                        elif not lleva_control(t):
+                            _txt_cc, _tipo_cc, _apagado_cc = "🔍 Control: no aplica", "secondary", True
+                            _ayuda_cc = "Solo los trabajos con laboratorio llevan control de calidad."
+                        else:
+                            _txt_cc, _tipo_cc, _apagado_cc = "🔍 Hacer el control de calidad", "primary", False
+                            _ayuda_cc = "Lote, nombre comercial, fabricante, lensometría y si cumple."
+                        if f_cc.button(_txt_cc, key=f"cc_abrir_{fac_id}", type=_tipo_cc, width="stretch",
+                                       disabled=_apagado_cc, help=_ayuda_cc):
+                            _dialogo_cc(t, _cc_t)
                     # Si se escribió uno nuevo, se avisa del parecido ANTES
                     # de guardar: es donde se cuelan las erratas.
                     _lab_malo_t = (problema_nombre_laboratorio(nuevo_lab_sel)
                                    if nuevo_lab_sel not in _opc_lab_t else None)
-                    _lote_cc, _mat_cc_t = _lote_ini, _mat_ini
-                    if _hay_cc:
-                        # El que trae el sobre del lente: con el registro
-                        # sanitario del laboratorio, permite rastrearlo.
-                        _lote_cc = f_lote.text_input(
-                            "Lote del lente", key=f"cc_lote_{fac_id}",
-                            placeholder="El del sobre").strip().upper()
-                        # Viene sugerido de la descripción de la factura
-                        # cuando la dice («POLY», «CR», «1,60»).
-                        _mat_cc_t = f_mat.selectbox(
-                            "Material del lente", _mat_ops_t, key=f"cc_material_{fac_id}",
-                            accept_new_options=True, placeholder="Elige o escribe")
                     if _lab_malo_t:
                         st.warning(f"⚠️ {_lab_malo_t}")
                     elif nuevo_lab_sel not in _opc_lab_t:
@@ -11203,6 +11372,12 @@ elif modulo == "🔬 Control de Trabajos":
                         else:
                             st.caption(f"✨ «{nuevo_lab_sel}» es nuevo: al guardar "
                                        f"queda en la lista para la próxima vez.")
+                    # El lente, en una línea, cuando ya se anotó algo de él.
+                    if _hay_cc and _cc_t.get("resultado") != NO_CUMPLE and any(
+                            _cc_t.get(k) for k in ("nombre_comercial", "fabricante", "material", "lote")):
+                        st.caption("👓 Lente: " + " · ".join(str(x) for x in (
+                            _cc_t.get("nombre_comercial"), _cc_t.get("fabricante"), _cc_t.get("material"),
+                            f"lote {_cc_t['lote']}" if _cc_t.get("lote") else None) if x))
 
                     with c3:
                         # Un toque para el paso siguiente. El laboratorio que
@@ -11239,17 +11414,11 @@ elif modulo == "🔬 Control de Trabajos":
                     # ---- Guardar lo que se cambió ----
                     _venta_cambio = (nuevo_est != est_act or nuevo_lab_sel != lab_act
                                      or nuevo_orden_lab != orden_lab_act or nueva_altura != _alt_act_n)
-                    _cc_cambio = _hay_cc and (_lote_cc != _lote_ini
-                                              or (_mat_cc_t or None) != (_mat_ini or None))
-                    if _venta_cambio or _cc_cambio:
+                    if _venta_cambio:
                         if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary",
                                      disabled=bool(_lab_malo_t)):
                             _hecho_g = []
                             try:
-                                if (_cc_cambio and _abierto_t and _abierto_t.get("resultado") == CUMPLE
-                                        and not _lote_cc):
-                                    raise ValueError("un trabajo con el control de calidad aprobado "
-                                                     "tiene que tener su lote")
                                 _prob_ent_g = _hay_cc and nuevo_est == "Entregado" and est_act != "Entregado" \
                                     and problema_entregar(dict(t, laboratorio=None if nuevo_lab_sel == "NO ASIGNADO"
                                                                else nuevo_lab_sel), _cc_t)
@@ -11277,23 +11446,6 @@ elif modulo == "🔬 Control de Trabajos":
                                     else:
                                         _hecho_g.append(f"#{fac_id_display}: altura focal "
                                                         f"{nueva_altura or 'borrada'}")
-                                if _cc_cambio:
-                                    # Lote y material: en la fila que sigue abierta
-                                    # del control (la anotada antes o la aprobada);
-                                    # si no hay, o el lente anterior se devolvió,
-                                    # en una nueva, todavía sin revisar.
-                                    _fila_lm = {"lote": _lote_cc or None, "material": _mat_cc_t or None}
-                                    if _abierto_t:
-                                        supabase.table("control_calidad").update(_fila_lm).eq(
-                                            "id", _abierto_t["id"]).execute()
-                                        anotar_cambios("control_calidad", _abierto_t["id"], _abierto_t, _fila_lm)
-                                    else:
-                                        _lab_lm = None if nuevo_lab_sel == "NO ASIGNADO" else nuevo_lab_sel
-                                        supabase.table("control_calidad").insert({
-                                            "numero_factura": str(fac_id), "laboratorio": _lab_lm,
-                                            "resultado": None, "fecha": now_co().isoformat(),
-                                            **_fila_lm}).execute()
-                                    _hecho_g.append(f"#{fac_id_display}: lote y material anotados")
                             except Exception as _e_g:
                                 reportar_fallo(f"guardar #{fac_id_display}", _e_g)
                             else:
@@ -11301,108 +11453,12 @@ elif modulo == "🔬 Control de Trabajos":
                                 limpiar_cache_datos()
                                 st.rerun()
 
-                    # ---- Control de calidad (fase 34) ----
-                    # Lote y material están arriba; aquí solo se decide si
-                    # el lente cumple. El registro sanitario es el del
-                    # laboratorio (Configuración › Laboratorios).
-                    if _hay_cc:
+                    # ---- Devuelto al laboratorio: por qué ----
+                    if _hay_cc and est_act == "En Laboratorio" and _cc_t.get("resultado") == NO_CUMPLE:
                         _fecha_cc_t = fecha_iso_co(str(_cc_t.get("fecha") or ""))
-                        if _cc_t.get("resultado") == CUMPLE:
-                            qa, qb = st.columns([3, 1], vertical_alignment="center")
-                            qa.caption(
-                                f"✅ **Control de calidad:** cumple · lote **{_cc_t.get('lote')}** · "
-                                + (f"{_cc_t['material']} · " if _cc_t.get("material") else "")
-                                + f"registro sanitario {_cc_t.get('registro_sanitario') or 'sin anotar'} · "
-                                f"{_cc_t.get('verificado_por') or ''}"
-                                + (f", {_fecha_cc_t:%d/%m/%Y}" if _fecha_cc_t else ""))
-                            qb.download_button(
-                                "📄 Formato", key=f"cc_pdf_{fac_id}", type="tertiary",
-                                data=functools.partial(pdf_control_calidad, [(t, _cc_t)]),
-                                file_name=f"control_calidad_{fac_id_display}.pdf",
-                                mime="application/pdf", width="stretch")
-                        elif est_act == "En Laboratorio" and _cc_t.get("resultado") == NO_CUMPLE:
-                            st.caption(f"↩️ Devuelto al laboratorio"
-                                       + (f" el {_fecha_cc_t:%d/%m/%Y}" if _fecha_cc_t else "")
-                                       + f": {_cc_t.get('motivo')}")
-                        elif est_act == "Recibido en Óptica":
-                            _lab_cc = str(t.get("laboratorio") or "").strip().upper()
-                            _rs_cc = registro_sanitario_de(_lab_cc)
-                            _error_cc = None
-                            with st.container(border=True, key=f"cc_{fac_id}"):
-                                q1, q2, q3 = st.columns([3, 1.1, 1.1], vertical_alignment="center")
-                                # Qué se revisa, en la ayuda (ⓘ): a la vista
-                                # solo el registro sanitario.
-                                _revisa_cc = ("Se revisa: " + "; ".join(p.lower() for p in PUNTOS_VERIFICADOS)
-                                              + ". La fórmula, la DP y la altura son las de la factura. "
-                                              + RESUMEN_TOLERANCIAS)
-                                if _rs_cc:
-                                    q1.markdown(f"**🔍 Control de calidad** · Registro sanitario de "
-                                                f"{_lab_cc}: **{_rs_cc}**", help=_revisa_cc)
-                                else:
-                                    q1.markdown("**🔍 Control de calidad**", help=_revisa_cc)
-                                    q1.caption(f"⚠️ {_lab_cc or 'Sin laboratorio'} sin registro sanitario "
-                                               f"· se anota en ⚙️ Configuración › Laboratorios")
-
-                                def _guardar_cc(resultado, motivo=None):
-                                    _fila_cc = {
-                                        "numero_factura": str(fac_id), "laboratorio": _lab_cc or None,
-                                        "registro_sanitario": _rs_cc or None,
-                                        "lote": _lote_cc or None, "material": _mat_cc_t or None,
-                                        "resultado": resultado,
-                                        "motivo": (motivo or "").strip().upper() or None,
-                                        "verificado_por": st.session_state.user_info.get("nombre"),
-                                        "fecha": now_co().isoformat()}
-                                    # Si ya se había anotado el lote o el material, se
-                                    # completa esa misma fila; si no, una nueva.
-                                    if _abierto_t:
-                                        supabase.table("control_calidad").update(_fila_cc).eq(
-                                            "id", _abierto_t["id"]).execute()
-                                    else:
-                                        supabase.table("control_calidad").insert(_fila_cc).execute()
-
-                                if q2.button("✅ Cumple", key=f"cc_cumple_{fac_id}", type="primary",
-                                             width="stretch"):
-                                    _error_cc = problema_control(CUMPLE, _lote_cc, None)
-                                    if not _error_cc:
-                                        try:
-                                            _guardar_cc(CUMPLE)
-                                        except Exception as _e_cc:
-                                            reportar_fallo(f"guardar el control de calidad de "
-                                                           f"#{fac_id_display}", _e_cc)
-                                        else:
-                                            st.session_state.global_toast = (
-                                                f"#{fac_id_display}: control de calidad guardado.")
-                                            limpiar_cache_datos()
-                                            st.rerun()
-                                with q3.popover("❌ No cumple", width="stretch"):
-                                    _motivo_cc = st.text_area(
-                                        "¿Qué no cumple?", key=f"cc_motivo_{fac_id}",
-                                        placeholder="P. ej. el eje del OD está a 20° y se pidió a 10°")
-                                    st.caption("El trabajo vuelve a «En Laboratorio» y el rechazo "
-                                               "queda anotado para el laboratorio.")
-                                    if st.button("↩️ Devolver al laboratorio", key=f"cc_devolver_{fac_id}",
-                                                 width="stretch"):
-                                        _prob_cc = problema_control(NO_CUMPLE, _lote_cc, _motivo_cc)
-                                        if _prob_cc:
-                                            st.error(f"⚠️ {_prob_cc}")
-                                        else:
-                                            try:
-                                                _guardar_cc(NO_CUMPLE, _motivo_cc)
-                                                _upd_dev = {"estado_lab": "En Laboratorio"}
-                                                supabase.table("ventas_facturacion").update({
-                                                    **_upd_dev, **sello_auditoria(),
-                                                }).eq("numero_factura", fac_id).execute()
-                                                anotar_cambios("ventas_facturacion", fac_id, t, _upd_dev)
-                                            except Exception as _e_cc:
-                                                reportar_fallo(f"devolver #{fac_id_display} al "
-                                                               f"laboratorio", _e_cc)
-                                            else:
-                                                st.session_state.global_toast = (
-                                                    f"#{fac_id_display} devuelto a {_lab_cc or 'el laboratorio'}.")
-                                                limpiar_cache_datos()
-                                                st.rerun()
-                                if _error_cc:
-                                    st.error(f"⚠️ {_error_cc}")
+                        st.caption(f"↩️ Devuelto al laboratorio"
+                                   + (f" el {_fecha_cc_t:%d/%m/%Y}" if _fecha_cc_t else "")
+                                   + f": {_cc_t.get('motivo')}")
 
                     with c3:
                         # Botón WhatsApp — aparece solo cuando el estado es "Recibido en Óptica"
@@ -15402,8 +15458,14 @@ elif modulo == "⚕️ Dirección Científica":
                          "san_productos": _prod_san_dc, "san_obs": ""}.items():
         if _limpiar_san or _k_dc not in st.session_state:
             st.session_state[_k_dc] = _v_dc
+    # La fumigación la hace el centro comercial: viene puesto quien la hizo
+    # la última vez (o su administración).
+    _quien_pla_dc = next((r.get("realizado_por") for r in sorted(
+        _san_dc, key=lambda r: (str(r.get("fecha")), r.get("id") or 0), reverse=True)
+        if r.get("tipo") == PLAGAS and r.get("realizado_por")), FUMIGA_POR_DEFECTO)
     _limpiar_pla = st.session_state.pop("limpiar_pla", False)
-    for _k_dc, _v_dc in {"pla_fecha": _hoy_dc, "pla_empresa": "", "pla_cert": "", "pla_obs": ""}.items():
+    for _k_dc, _v_dc in {"pla_fecha": _hoy_dc, "pla_empresa": _quien_pla_dc, "pla_cert": "",
+                         "pla_obs": ""}.items():
         if _limpiar_pla or _k_dc not in st.session_state:
             st.session_state[_k_dc] = _v_dc
 
@@ -17002,15 +17064,19 @@ elif modulo == "⚕️ Dirección Científica":
                             "limpiar_san", "Limpieza registrada.")
                 with ls2.container(border=True, key="san_plagas"):
                     _ult_p = ultimo_saneamiento(_san_dc, PLAGAS)
-                    st.markdown("**🪳 Control de plagas**")
-                    st.caption(f"El último: {_ult_p:%d/%m/%Y} · el siguiente, hacia el "
-                               f"{sumar_meses(_ult_p, MESES_CONTROL_PLAGAS):%d/%m/%Y}." if _ult_p
-                               else "Ninguno registrado todavía.")
+                    st.markdown("**🪳 Control de plagas**",
+                                help="Lo hace el centro comercial. A la óptica le toca guardar la "
+                                     "constancia: se anota cada fumigación y se pide a la "
+                                     "administración la copia del certificado.")
+                    st.caption(f"La última fumigación del centro comercial: {_ult_p:%d/%m/%Y}." if _ult_p
+                               else "Ninguna fumigación registrada todavía. La hace el centro comercial: "
+                                    "se anota con la copia del certificado de la administración.")
                     st.date_input("Fecha", max_value=_hoy_dc, format="DD/MM/YYYY", key="pla_fecha")
-                    st.text_input("Empresa que lo hizo", key="pla_empresa")
+                    st.text_input("Quién la hizo", key="pla_empresa",
+                                  help="El centro comercial o la empresa que contrató.")
                     st.text_input("N° de certificado", key="pla_cert")
                     st.text_input("Observaciones", key="pla_obs")
-                    if st.button("💾 Registrar control de plagas", type="primary", key="pla_guardar",
+                    if st.button("💾 Registrar fumigación", type="primary", key="pla_guardar",
                                  width="stretch"):
                         ss = st.session_state
                         _guardar_san({
@@ -17019,7 +17085,7 @@ elif modulo == "⚕️ Dirección Científica":
                             "certificado": str(ss.get("pla_cert") or "").strip().upper() or None,
                             "observaciones": str(ss.get("pla_obs") or "").strip().upper() or None,
                             "registrado_por": _quien_dc},
-                            "limpiar_pla", "Control de plagas registrado.")
+                            "limpiar_pla", "Fumigación registrada.")
                 if _san_dc:
                     _df_san = pd.DataFrame(filas_saneamiento(_san_dc))
                     st.dataframe(_df_san.head(60), width="stretch", hide_index=True)

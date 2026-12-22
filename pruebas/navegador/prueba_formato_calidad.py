@@ -7,8 +7,9 @@ de calidad): un trabajo por renglón, casi todo solo.
     del laboratorio («PENDIENTE» si no se ha anotado).
   · El material viene sugerido de la descripción de la factura («POLY» →
     Policarbonato, «1,60» → 1.60).
-  · El lote y el material se escriben ahí mismo o en Control de Trabajos,
-    y lo de un lado aparece en el otro (es la misma fila).
+  · El lote y el material se escriben ahí mismo o en la ventana del
+    control de calidad de Control de Trabajos, y lo de un lado aparece en
+    el otro (es la misma fila).
   · La lensometría es, por defecto, la misma fórmula solicitada; si el
     lente midió distinto, se corrige ahí mismo y se guarda.
   · «Aprobado» pide el lote y que el lente haya llegado.
@@ -78,6 +79,13 @@ def base(carpeta):
     return ruta
 
 
+async def cerrar_ventana(pg):
+    """Cierra la ventana (st.dialog) con su «×», como se haría a mano."""
+    if await pg.get_by_role("dialog").count():
+        await pg.get_by_role("dialog").get_by_role("button", name=re.compile("Close|Cerrar")).first.click()
+        await quieta(pg)
+
+
 async def texto(pg):
     return (await pg.inner_text('[data-testid="stMain"]')).replace("**", "")
 
@@ -133,51 +141,48 @@ async def main(url, app):
         await entrar(pg, url)
         lateral = pg.locator('[data-testid="stSidebar"]')
 
-        print("== en Control de Trabajos: lo que ya se anotó ==")
+        print("== en Control de Trabajos: la ventana del control de calidad ==")
         await lateral.get_by_role("button", name=re.compile("Control de Trabajos")).click()
         await quieta(pg)
         caja = pg.get_by_label(re.compile("Buscar por N° Factura"))
         await caja.fill("F2706")
         await caja.press("Enter")
         await quieta(pg)
-        ok("el lote anotado antes ya está puesto",
-           await pg.locator(".st-key-cc_lote_F2706 input").input_value() == "L-PRE")
-        ok("y el material viene de la factura («1,60»)",
-           await pg.locator(".st-key-cc_material_F2706 input").input_value() == "1.60")
-        await pg.locator(".st-key-cc_cumple_F2706 button").click()
+        await pg.locator(".st-key-cc_abrir_F2706 button").first.click()
+        await quieta(pg)
+        ventana = pg.get_by_role("dialog")
+        ok("la ventana trae el lote anotado antes",
+           await ventana.locator(".st-key-ccd_lote_F2706 input").input_value() == "L-PRE")
+        ok("y el material de la factura («1,60»)",
+           await ventana.locator(".st-key-ccd_mat_F2706 input").input_value() == "1.60")
+        await ventana.locator(".st-key-ccd_cumple_F2706 button").first.click()
         await quieta(pg)
         cc = [c for c in app.tabla("control_calidad") if c["numero_factura"] == "F2706"]
         ok("«Cumple» completa esa misma fila, no abre otra",
            len(cc) == 1 and cc[0].get("resultado") == "CUMPLE" and cc[0].get("lote") == "L-PRE"
            and cc[0].get("material") == "1.60" and cc[0].get("registro_sanitario") == REGISTRO, str(cc))
+        ok("y la ventana se cierra", await pg.get_by_role("dialog").count() == 0)
         await caja.fill("F2706")
         await caja.press("Enter")
         await quieta(pg)
-        ok("la tarjeta dice el material", "lote L-PRE · 1.60" in await texto(pg))
+        t = await texto(pg)
+        ok("la tarjeta dice el lente y que cumple", "1.60 · lote L-PRE" in t and "Control: cumple" in t, t[-600:])
+        await pg.locator(".st-key-cc_abrir_F2706 button").first.click()
+        await quieta(pg)
         async with pg.expect_download(timeout=60000) as espera:
-            await pg.locator(".st-key-cc_pdf_F2706 button").click()
+            await pg.get_by_role("dialog").locator(".st-key-cc_pdf_F2706 button").click()
         papel = texto_de_pdf(pathlib.Path(await (await espera.value).path()).read_bytes())
-        ok("y el formato de ese trabajo también", "Material" in papel and "1.60" in papel)
+        ok("y desde la ventana sale el formato de ese trabajo", "Material" in papel and "1.60" in papel)
+        await cerrar_ventana(pg)
 
-        print("\n== el lote y el material, en la fila de datos de la tarjeta ==")
+        print("\n== en el laboratorio, el control espera ==")
         await caja.fill("F2701")
         await caja.press("Enter")
         await quieta(pg)
-        ok("aun en el laboratorio, el material ya viene de la factura («CR»)",
-           await pg.locator(".st-key-cc_material_F2701 input").input_value() == "1.56")
+        b = pg.locator(".st-key-cc_abrir_F2701 button").first
+        ok("aun en el laboratorio, el control se hace al llegar el lente",
+           await b.is_disabled() and "al llegar el lente" in await b.inner_text())
         ok("y sin tocar nada no sale «Guardar»", await pg.locator(".st-key-btn_est_F2701 button").count() == 0)
-        lote = pg.locator(".st-key-cc_lote_F2701 input")
-        await lote.fill("l-en-lab")
-        await lote.press("Tab")
-        await quieta(pg)
-        await pg.locator(".st-key-btn_est_F2701 button").click()
-        await quieta(pg)
-        cc = [c for c in app.tabla("control_calidad") if c["numero_factura"] == "F2701"]
-        ok("«Guardar» anota el lote con el material, todavía sin revisar",
-           len(cc) == 1 and cc[0].get("lote") == "L-EN-LAB" and cc[0].get("material") == "1.56"
-           and not cc[0].get("resultado"), str(cc))
-        venta = next(v for v in app.tabla("ventas_facturacion") if v["numero_factura"] == "F2701")
-        ok("y el trabajo sigue igual", venta.get("estado_lab") == "En Laboratorio")
 
         print("\n== la pestaña del formato ==")
         await lateral.get_by_role("button", name=re.compile("Dirección Científica")).click()
@@ -201,7 +206,7 @@ async def main(url, app):
         ok("la lensometría ya es la fórmula solicitada, aun sin aprobar",
            f1.count("OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00") == 2
            and f3.count("OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00") == 2, f1)
-        ok("lo anotado en Control de Trabajos aparece aquí", "L-EN-LAB" in f2 and "1.56" in f2, f2)
+        ok("el material sugerido de la factura («CR» → 1.56)", "1.56" in f2, f2)
         ok("lo aprobado en Control de Trabajos aparece aquí, con la lensometría",
            "L-PRE" in f4 and f4.count("OD -2.00 -1.00 x 10°") == 2, f4)
 

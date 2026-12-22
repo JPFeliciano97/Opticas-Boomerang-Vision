@@ -4,9 +4,11 @@ es el lote.
 
   · El registro sanitario se anota una vez por laboratorio, en
     Configuración › Laboratorios.
-  · En Control de Trabajos, un trabajo «Recibido en Óptica» muestra el
-    recuadro del control; «Cumple» pide el lote y nada más, y guarda el
-    registro sanitario del laboratorio, quién revisó y cuándo.
+  · En Control de Trabajos, cada tarjeta dice en una fila el laboratorio,
+    el N° de orden y cómo va el control de calidad; el control se llena
+    en su propia ventana: nombre comercial, fabricante, material, lote y
+    lensometría. «Cumple» pide el lote, no deja si la lensometría se sale
+    de la tolerancia, y guarda el registro sanitario, quién y cuándo.
   · El formato en PDF trae la fórmula, el lente, el laboratorio, la orden,
     el registro sanitario, el lote, el paciente y el resultado.
   · «No cumple» pide qué no cumple y devuelve el trabajo al laboratorio.
@@ -54,6 +56,13 @@ def base(carpeta):
     return ruta
 
 
+async def cerrar_ventana(pg):
+    """Cierra la ventana (st.dialog) con su «×», como se haría a mano."""
+    if await pg.get_by_role("dialog").count():
+        await pg.get_by_role("dialog").get_by_role("button", name=re.compile("Close|Cerrar")).first.click()
+        await quieta(pg)
+
+
 async def texto(pg):
     return (await pg.inner_text('[data-testid="stMain"]')).replace("**", "")
 
@@ -94,15 +103,16 @@ async def main(url, app):
         ok("queda guardado en el laboratorio", lab.get("registro_sanitario") == REGISTRO,
            str(lab.get("registro_sanitario")))
 
-        print("\n== en Control de Trabajos: solo el lote ==")
+        print("\n== en Control de Trabajos: la fila y la ventana del control ==")
         await lateral.get_by_role("button", name=re.compile("Control de Trabajos")).click()
         await quieta(pg)
         await buscar(pg, BUENO)
         t = await texto(pg)
-        ok("muestra el recuadro del control de calidad, con Cumple y No cumple",
-           await pg.locator(f".st-key-cc_{BUENO}").count() == 1
-           and await pg.locator(f".st-key-cc_cumple_{BUENO} button").count() == 1)
-        ok("con el registro sanitario del laboratorio ya puesto", f"Registro sanitario de FALCON: {REGISTRO}" in t)
+        abrir = pg.locator(f".st-key-cc_abrir_{BUENO} button").first
+        ok("la fila dice el laboratorio, el N° de orden y el control por hacer",
+           await pg.locator(f".st-key-lab_{BUENO}").count() == 1
+           and await pg.locator(f".st-key-orden_lab_{BUENO} input").input_value() == f"ORD-{BUENO}"
+           and "Hacer el control de calidad" in await abrir.inner_text() and await abrir.is_enabled(), t[:800])
         entregar = pg.locator(f".st-key-avanzar_{BUENO} button").first
         ok("sin el control aprobado, «Entregar» está apagado y dice por qué",
            await entregar.is_disabled() and "Falta el control de calidad del lente" in t, t[:600])
@@ -119,53 +129,100 @@ async def main(url, app):
            and "Falta el control de calidad" in await pg.inner_text("body"), venta.get("estado_lab"))
         await buscar(pg, "")
         await buscar(pg, BUENO)
-        await pg.locator(f".st-key-cc_cumple_{BUENO} button").click()
+
+        await pg.locator(f".st-key-cc_abrir_{BUENO} button").first.click()
         await quieta(pg)
-        ok("sin lote no se guarda", "Escribe el lote" in await texto(pg) and not app.tabla("control_calidad"))
-        caja = pg.locator(f".st-key-cc_lote_{BUENO} input")
-        await caja.fill("l-2026-0457")
-        await caja.press("Tab")
+        ventana = pg.get_by_role("dialog")
+        tv = await ventana.inner_text()
+        ok("la ventana dice el trabajo, el laboratorio con su orden y su registro sanitario",
+           f"Fac N° {BUENO}" in tv and "FALCON" in tv and f"ORD-{BUENO}" in tv and REGISTRO in tv, tv[:500])
+        ok("y lo que se pidió", "OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00" in tv and "altura 18 MM" in tv, tv[:700])
+
+        # Lo del sobre, sin decidir todavía.
+        await ventana.locator(f".st-key-ccd_nc_{BUENO} input").fill("varilux comfort max")
+        await ventana.locator(f".st-key-ccd_nc_{BUENO} input").press("Tab")
         await quieta(pg)
-        await pg.locator(f".st-key-cc_cumple_{BUENO} button").click()
+        await ventana.locator(f".st-key-ccd_fab_{BUENO}").get_by_role("combobox").first.click()
+        await pg.get_by_role("option", name="ESSILOR", exact=True).click()
+        await quieta(pg)
+        await pg.get_by_role("dialog").locator(f".st-key-ccd_guardar_{BUENO} button").first.click()
         await quieta(pg)
         cc = app.tabla("control_calidad")
-        ok("se guarda con el lote, el registro, el laboratorio y quién revisó",
+        ok("«Guardar sin decidir» anota el nombre comercial y el fabricante, sin aprobar",
+           len(cc) == 1 and cc[0].get("nombre_comercial") == "VARILUX COMFORT MAX"
+           and cc[0].get("fabricante") == "ESSILOR" and not cc[0].get("resultado"), str(cc))
+        await buscar(pg, BUENO)
+        ok("la tarjeta dice el lente", "VARILUX COMFORT MAX · ESSILOR" in await texto(pg))
+
+        await pg.locator(f".st-key-cc_abrir_{BUENO} button").first.click()
+        await quieta(pg)
+        ventana = pg.get_by_role("dialog")
+        ok("al volver a abrirla, lo anotado sigue ahí",
+           await ventana.locator(f".st-key-ccd_nc_{BUENO} input").input_value() == "VARILUX COMFORT MAX")
+        await ventana.locator(f".st-key-ccd_cumple_{BUENO} button").first.click()
+        await quieta(pg)
+        ok("sin lote no se aprueba", "Escribe el lote" in await pg.get_by_role("dialog").inner_text()
+           and not app.tabla("control_calidad")[0].get("resultado"))
+        ventana = pg.get_by_role("dialog")
+        await ventana.locator(f".st-key-ccd_lote_{BUENO} input").fill("l-2026-0457")
+        await ventana.locator(f".st-key-ccd_lote_{BUENO} input").press("Tab")
+        await quieta(pg)
+        # Un lente que midió distinto, fuera de tolerancia: no se aprueba.
+        lenso = pg.get_by_role("dialog").locator(f".st-key-ccd_lenso_{BUENO} input")
+        await lenso.fill("OD -2.25 -1.00 x 10 / OI -1.75 / ADD +2.00")
+        await lenso.press("Tab")
+        await quieta(pg)
+        ventana = pg.get_by_role("dialog")
+        ok("si la lensometría se sale de la tolerancia, lo dice y «Cumple» se apaga",
+           "El lente no cumple la fórmula" in await ventana.inner_text()
+           and "OD esfera" in await ventana.inner_text()
+           and await ventana.locator(f".st-key-ccd_cumple_{BUENO} button").first.is_disabled())
+        await lenso.fill("OD -2.00 -1.00 x 10 / OI -1.75 / ADD +2.00")
+        await lenso.press("Tab")
+        await quieta(pg)
+        await pg.get_by_role("dialog").locator(f".st-key-ccd_cumple_{BUENO} button").first.click()
+        await quieta(pg)
+        cc = app.tabla("control_calidad")
+        ok("«Cumple» guarda en la misma fila: lote, registro, laboratorio, lente y quién revisó",
            len(cc) == 1 and cc[0].get("lote") == "L-2026-0457" and cc[0].get("registro_sanitario") == REGISTRO
            and cc[0].get("laboratorio") == "FALCON" and cc[0].get("resultado") == "CUMPLE"
+           and cc[0].get("nombre_comercial") == "VARILUX COMFORT MAX"
            and cc[0].get("verificado_por") == "Dr. Mateo F.", str(cc))
         await buscar(pg, BUENO)
         t = await texto(pg)
-        ok("la tarjeta lo dice, y ya no pide revisarlo", "Control de calidad: cumple · lote L-2026-0457" in t
-           and await pg.locator(f".st-key-cc_cumple_{BUENO}").count() == 0)
+        ok("la tarjeta lo dice: cumple, con el lente y su lote", "Control: cumple" in t
+           and "VARILUX COMFORT MAX · ESSILOR · lote L-2026-0457" in t, t[-700:])
         ok("y ya se puede entregar", not await pg.locator(f".st-key-avanzar_{BUENO} button").first.is_disabled())
 
+        await pg.locator(f".st-key-cc_abrir_{BUENO} button").first.click()
+        await quieta(pg)
         async with pg.expect_download(timeout=60000) as espera:
-            await pg.locator(f".st-key-cc_pdf_{BUENO} button").click()
+            await pg.get_by_role("dialog").locator(f".st-key-cc_pdf_{BUENO} button").click()
         papel = texto_de_pdf(pathlib.Path(await (await espera.value).path()).read_bytes())
         (carpeta_salida() / "control_calidad.txt").write_text(papel, encoding="utf-8")
         for que, buscado in (("el título", "FORMATO DE CONTROL DE CALIDAD"), ("el lote", "L-2026-0457"),
                              ("el registro sanitario", REGISTRO), ("el laboratorio y la orden", "ORD-F2702"),
                              ("la fórmula", "-2.00"), ("el cilindro y el eje", "10°"),
                              ("la adición", "+2.00"), ("la DNP", "32"), ("la altura", "18 MM"),
-                             ("el lente", "PROGRESIVO DIGITAL"), ("el resultado", "CUMPLE"),
+                             ("el lente", "PROGRESIVO DIGITAL"), ("el nombre comercial", "VARILUX COMFORT MAX"),
+                             ("el fabricante", "ESSILOR"), ("el resultado", "CUMPLE"),
                              ("quién revisó", "Dr. Mateo F."), ("el director científico", "T.P. 1022396649")):
             ok(f"el formato trae {que}", buscado in papel, papel[:300] if que == "el título" else "")
+        await cerrar_ventana(pg)
 
         print("\n== si no cumple, vuelve al laboratorio ==")
         await buscar(pg, MALO)
-        await pg.get_by_role("button", name=re.compile("No cumple")).first.click()
-        await pg.wait_for_timeout(400)
-        await pg.locator(f".st-key-cc_devolver_{MALO} button").click()
+        await pg.locator(f".st-key-cc_abrir_{MALO} button").first.click()
+        await quieta(pg)
+        await pg.get_by_role("dialog").locator(f".st-key-ccd_devolver_{MALO} button").first.click()
         await quieta(pg)
         ok("sin decir qué no cumple no se devuelve", "Escribe qué no cumple" in await pg.inner_text("body")
            and len(app.tabla("control_calidad")) == 1)
-        if not await pg.locator(f".st-key-cc_motivo_{MALO} textarea").is_visible():
-            await pg.get_by_role("button", name=re.compile("No cumple")).first.click()
-            await pg.wait_for_timeout(400)
-        await pg.locator(f".st-key-cc_motivo_{MALO} textarea").fill("eje del OD a 20 grados — rayado 😞")
-        await pg.locator(f".st-key-cc_motivo_{MALO} textarea").press("Tab")
+        motivo = pg.get_by_role("dialog").locator(f".st-key-ccd_motivo_{MALO} textarea")
+        await motivo.fill("eje del OD a 20 grados — rayado 😞")
+        await motivo.press("Tab")
         await quieta(pg)
-        await pg.locator(f".st-key-cc_devolver_{MALO} button").click()
+        await pg.get_by_role("dialog").locator(f".st-key-ccd_devolver_{MALO} button").first.click()
         await quieta(pg)
         cc = app.tabla("control_calidad")
         venta = next(v for v in app.tabla("ventas_facturacion") if v["numero_factura"] == MALO)
