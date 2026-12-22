@@ -121,7 +121,8 @@ from nucleo.registros import (AREAS_OPTICA, AYUDA_CLASIFICACION, CLASIFICACIONES
 from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
                             RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo,
                             fabricantes_para_elegir, fabricantes_sin_domicilio, fila_formato,
-                            formula_solicitada, fuera_de_tolerancia,
+                            entregados_sin_control, formula_solicitada, fuera_de_tolerancia,
+                            problema_entregar,
                             indicadores as indicadores_calidad, lensometria_a_guardar,
                             lensometria_de, material_de_descripcion, problema_aprobar,
                             problema_control, ultimo_por_factura)
@@ -7888,6 +7889,20 @@ elif modulo == "🛍️ Óptica y Facturación":
                     st.session_state.monto_rec_input = format_currency_co(saldo_actual_int)
                     st.session_state.last_fac_search = fac_pen['numero_factura']
 
+                # Al cobrar el saldo el paciente se lleva las gafas: aquí no se
+                # frena la entrega por el control de calidad (no hay por qué ir
+                # a buscar el lote en ese momento). Se avisa, y el trabajo queda
+                # pendiente en Dirección Científica para completar el control.
+                _est_pen = fac_pen.get("estado_lab") or "Pendiente de enviar"
+                _prob_ent_rec = None
+                if _est_pen != "Entregado" and tabla_existe("control_calidad"):
+                    try:
+                        _cc_rec = ultimo_por_factura(consulta(
+                            "control_calidad", (("eq", "numero_factura", str(fac_pen["numero_factura"])),)))
+                    except Exception as _e_ccr:
+                        reportar_fallo("leer el control de calidad", _e_ccr)
+                        _cc_rec = {}
+                    _prob_ent_rec = problema_entregar(fac_pen, _cc_rec.get(str(fac_pen["numero_factura"])))
                 col_rec1, col_rec2, col_rec3 = st.columns(3)
                 with col_rec1:
                     monto_rec = parse_money_co(st.text_input("Monto a Abonar/Liquidar ($)", key="monto_rec_input", on_change=on_monto_rec_change))
@@ -7896,6 +7911,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                 with col_rec3:
                     estados_posibles = ["Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"]
                     nuevo_est_recaudo = st.selectbox("Nuevo Estado de la Factura", estados_posibles, index=3)
+                if _prob_ent_rec:
+                    st.caption("🔍 Este lente aún no tiene el control de calidad aprobado. Se puede "
+                               "entregar igual: queda pendiente en 🩺 Dirección Científica › Calidad "
+                               "(el lote y «Aprobado»).")
 
                 recargo_pct_rec = 0.0
                 recargo_valor_rec = 0
@@ -7923,6 +7942,11 @@ elif modulo == "🛍️ Óptica y Facturación":
                             "estado_lab": nuevo_est_recaudo,
                             **sello_auditoria(),
                         }).eq("numero_factura", fac_pen["numero_factura"]).execute()
+                        # El cambio de estado, con su hora: sin esto, una entrega
+                        # hecha al cobrar no salía en la trazabilidad.
+                        if nuevo_est_recaudo != fac_pen.get("estado_lab"):
+                            anotar_cambios("ventas_facturacion", fac_pen["numero_factura"], fac_pen,
+                                           {"estado_lab": nuevo_est_recaudo})
                         
                         supabase.table("pagos_saldos").insert({
                             "numero_factura": fac_pen['numero_factura'], 
@@ -11188,6 +11212,11 @@ elif modulo == "🔬 Control de Trabajos":
                         _txt_av = texto_avanzar(_t_av)
                         if _txt_av:
                             _prob_av = _lab_malo_t or problema_para_avanzar(_t_av)
+                            # No se entrega sin el control de calidad aprobado
+                            # (Res. 4396 de 2008, 10.1 f): se aprueba justo debajo.
+                            if (not _prob_av and _hay_cc
+                                    and siguiente_estado(estado_de(t)) == "Entregado"):
+                                _prob_av = problema_entregar(_t_av, _cc_t)
                             if st.button(_txt_av, key=f"avanzar_{fac_id}",
                                          width="stretch", disabled=bool(_prob_av),
                                          help=_prob_av):
@@ -11203,11 +11232,9 @@ elif modulo == "🔬 Control de Trabajos":
                                     limpiar_cache_datos()
                                     st.rerun()
                             if _prob_av:
-                                # El laboratorio se elige justo debajo.
-                                st.caption(("↓ " if "laboratorio" in _prob_av.lower() else "") + _prob_av)
-                        # El control de calidad que falta lo dice su propio
-                        # recuadro, justo debajo (no se frena la entrega: es
-                        # cosa de quien atiende).
+                                # El laboratorio y el control de calidad, justo debajo.
+                                st.caption(("↓ " if any(p in _prob_av.lower() for p in (
+                                    "laboratorio", "control de calidad")) else "") + _prob_av)
 
                     # ---- Guardar lo que se cambió ----
                     _venta_cambio = (nuevo_est != est_act or nuevo_lab_sel != lab_act
@@ -11223,6 +11250,11 @@ elif modulo == "🔬 Control de Trabajos":
                                         and not _lote_cc):
                                     raise ValueError("un trabajo con el control de calidad aprobado "
                                                      "tiene que tener su lote")
+                                _prob_ent_g = _hay_cc and nuevo_est == "Entregado" and est_act != "Entregado" \
+                                    and problema_entregar(dict(t, laboratorio=None if nuevo_lab_sel == "NO ASIGNADO"
+                                                               else nuevo_lab_sel), _cc_t)
+                                if _prob_ent_g:
+                                    raise ValueError(_prob_ent_g[0].lower() + _prob_ent_g[1:])
                                 if _venta_cambio:
                                     _upd_trab = {
                                         "estado_lab": nuevo_est,
@@ -15439,6 +15471,11 @@ elif modulo == "⚕️ Dirección Científica":
         except Exception as _e_ccd:
             reportar_fallo("leer los controles de calidad", _e_ccd)
     _cc_ultimo_dc = ultimo_por_factura(_controles_dc)
+    # Los entregados sin el control aprobado (al cobrar el saldo no se
+    # frena la entrega): el control queda por completar.
+    _sin_cc_dc = entregados_sin_control(
+        _ventas_dc, {f: p["Entregado"].astimezone(TZ_CO).date() for f, p in _pasos_dc.items()
+                     if p.get("Entregado")}, _cc_ultimo_dc) if _hay_cc_dc else []
     # Las revisiones hechas en el mes. Un control sin resultado es solo el
     # lote o el material anotados antes de revisar: no es una revisión.
     _controles_mes = [c for c in en_el_periodo(_controles_dc, _ini_dc, _fin_dc) if c.get("resultado")]
@@ -15493,6 +15530,14 @@ elif modulo == "⚕️ Dirección Científica":
                              f"que toda óptica debe tener (Resolución 4396 de 2008): "
                              f"{', '.join(f.lower() for f in _faltan_eq_dc)}. "
                              "Se anotan en 🏥 Establecimiento › Equipos."))
+        if _sin_cc_dc:
+            _pend_dc.append(("warning",
+                             f"🔬 {len(_sin_cc_dc)}{pl(len(_sin_cc_dc), ' trabajo(s)')} "
+                             f"{'entregado' if len(_sin_cc_dc) == 1 else 'entregados'} sin el control de "
+                             "calidad aprobado: "
+                             + ", ".join(f"#{formatear_numero_factura_display(f)}" for f in _sin_cc_dc[:8])
+                             + ("…" if len(_sin_cc_dc) > 8 else "")
+                             + ". Se completa en 🔬 Calidad, en el mes de su venta: el lote y «Aprobado»."))
         for _niv_s, _txt_s in avisos_saneamiento(_san_dc, _hoy_dc) if _hay_san_dc else ():
             _pend_dc.append((_niv_s, _txt_s + " Se registra en 🏥 Establecimiento › Limpieza y plagas."))
         # El RIPS de un mes se carga en el MUV en los 5 primeros días del
@@ -15910,6 +15955,13 @@ elif modulo == "⚕️ Dirección Científica":
                           fuera_de_tolerancia(f["Fórmula solicitada"], f["Lensometría"]))
                          for f in _filas_cc]
             _fuera_cc = [x for x in _fuera_cc if x[2]]
+            _facs_mes_cc = {str(v["numero_factura"]) for v in _vent_cc}
+            _sin_cc_mes = [f for f in _sin_cc_dc if f in _facs_mes_cc]
+            if _sin_cc_mes:
+                st.warning(f"📦 **Se {'entregó' if len(_sin_cc_mes) == 1 else 'entregaron'} sin el "
+                           "control aprobado:** "
+                           + ", ".join(f"#{formatear_numero_factura_display(f)}" for f in _sin_cc_mes)
+                           + ". Se completa aquí: el lote y «Aprobado».")
             if _fuera_cc:
                 st.warning(
                     f"⚠️ **{len(_fuera_cc)}{pl(len(_fuera_cc), ' lente(s)')} no "

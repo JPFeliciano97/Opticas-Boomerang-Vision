@@ -13,6 +13,7 @@ o factura), el laboratorio, la orden, el registro sanitario (uno por
 laboratorio, en Configuración). Lo único que se escribe es el lote.
 """
 import re
+from datetime import date
 
 from nucleo.direccion import dia
 from nucleo.formato import formatear_entrega, formatear_numero_factura_display
@@ -80,7 +81,7 @@ def en_el_periodo(registros, inicio, fin):
 # ---------------------------------------------------------------------
 
 # Los materiales del lente más comunes, para elegir (se puede escribir otro).
-MATERIALES = ("Policarbonato", "CR-39", "1.60", "1.67", "1.74")
+MATERIALES = ("Policarbonato", "1.56", "1.60", "1.67", "1.74")
 
 # Los fabricantes de lentes más comunes, para elegir en el formato. El
 # domicilio de cada uno (Res. 4396 de 2008, numeral 8.2 g) se anota una
@@ -88,10 +89,11 @@ MATERIALES = ("Policarbonato", "CR-39", "1.60", "1.67", "1.74")
 FABRICANTES_SUGERIDOS = ("ESSILOR", "HOYA", "ZEISS", "SHAMIR", "RODENSTOCK", "KODAK", "INDO")
 
 # Como lo escriben las facturas: «LENTES POLY AR», «CR BLANCO», «1,60».
+# El CR-39 de siempre es el índice 1.56: así se llama en la óptica.
 # Un índice se busca suelto: «1.600.000» es un precio, no un 1.60.
 _PISTAS_MATERIAL = (
     ("Policarbonato", re.compile(r"\bPOLY\b|POLICARB")),
-    ("CR-39", re.compile(r"\bCR\b|\bCR-?\s?39\b")),
+    ("1.56", re.compile(r"\bCR\b|\bCR-?\s?39\b|(?<![\d.,])1[.,]56(?![\d]|[.,]\d)")),
     ("1.60", re.compile(r"(?<![\d.,])1[.,]60?(?![\d]|[.,]\d)")),
     ("1.67", re.compile(r"(?<![\d.,])1[.,]67(?![\d]|[.,]\d)")),
     ("1.74", re.compile(r"(?<![\d.,])1[.,]74(?![\d]|[.,]\d)")),
@@ -128,6 +130,48 @@ def problema_aprobar(estado_lab, lote):
     if not str(lote or "").strip():
         return "falta el lote del lente"
     return None
+
+
+def lleva_control(venta):
+    """¿La venta lleva lentes de un laboratorio? Solo esas pasan por el
+    control de calidad antes de entregarse (una montura sola o una venta
+    menor, no)."""
+    lab = str((venta or {}).get("laboratorio") or "").strip().upper()
+    return bool(lab) and lab not in ("NO ASIGNADO", "NAN", "NONE")
+
+
+def problema_entregar(venta, control):
+    """
+    Por qué el trabajo no se puede entregar todavía, o None. La Resolución
+    4396 de 2008 (anexo técnico 1, numeral 10.1, literal f) pide que un
+    dispositivo no se entregue antes de que el responsable lo libere: aquí,
+    el control de calidad aprobado («Cumple»).
+    """
+    if not lleva_control(venta) or (control or {}).get("resultado") == CUMPLE:
+        return None
+    return "Falta el control de calidad del lente: se entrega cuando esté aprobado (✅ Cumple)"
+
+
+# El control de calidad empezó a llevarse el 22/12/2026: lo entregado
+# antes no se cuenta como pendiente.
+CONTROL_ANTES_DE_ENTREGAR_DESDE = date(2026, 12, 22)
+
+
+def entregados_sin_control(ventas, entregas, ultimos, desde=CONTROL_ANTES_DE_ENTREGAR_DESDE):
+    """
+    Las facturas con lentes de laboratorio entregadas (desde `desde`) sin
+    el control de calidad aprobado: al cobrar el saldo se entrega sin
+    frenar, y el control queda por completar. `entregas`: {factura: fecha
+    de entrega}; `ultimos`: {factura: su último control}.
+    """
+    out = []
+    for v in ventas or ():
+        fac = str(v.get("numero_factura"))
+        cuando = entregas.get(fac)
+        if (v.get("estado_lab") == "Entregado" and cuando and cuando >= desde
+                and problema_entregar(v, ultimos.get(fac))):
+            out.append(fac)
+    return sorted(out)
 
 
 def formula_solicitada(venta):

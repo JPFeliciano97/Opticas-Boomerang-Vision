@@ -164,7 +164,7 @@ async def main(url, app):
         await caja.press("Enter")
         await quieta(pg)
         ok("aun en el laboratorio, el material ya viene de la factura («CR»)",
-           await pg.locator(".st-key-cc_material_F2701 input").input_value() == "CR-39")
+           await pg.locator(".st-key-cc_material_F2701 input").input_value() == "1.56")
         ok("y sin tocar nada no sale «Guardar»", await pg.locator(".st-key-btn_est_F2701 button").count() == 0)
         lote = pg.locator(".st-key-cc_lote_F2701 input")
         await lote.fill("l-en-lab")
@@ -174,7 +174,7 @@ async def main(url, app):
         await quieta(pg)
         cc = [c for c in app.tabla("control_calidad") if c["numero_factura"] == "F2701"]
         ok("«Guardar» anota el lote con el material, todavía sin revisar",
-           len(cc) == 1 and cc[0].get("lote") == "L-EN-LAB" and cc[0].get("material") == "CR-39"
+           len(cc) == 1 and cc[0].get("lote") == "L-EN-LAB" and cc[0].get("material") == "1.56"
            and not cc[0].get("resultado"), str(cc))
         venta = next(v for v in app.tabla("ventas_facturacion") if v["numero_factura"] == "F2701")
         ok("y el trabajo sigue igual", venta.get("estado_lab") == "En Laboratorio")
@@ -201,7 +201,7 @@ async def main(url, app):
         ok("la lensometría ya es la fórmula solicitada, aun sin aprobar",
            f1.count("OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00") == 2
            and f3.count("OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00") == 2, f1)
-        ok("lo anotado en Control de Trabajos aparece aquí", "L-EN-LAB" in f2 and "CR-39" in f2, f2)
+        ok("lo anotado en Control de Trabajos aparece aquí", "L-EN-LAB" in f2 and "1.56" in f2, f2)
         ok("lo aprobado en Control de Trabajos aparece aquí, con la lensometría",
            "L-PRE" in f4 and f4.count("OD -2.00 -1.00 x 10°") == 2, f4)
 

@@ -45,7 +45,8 @@ ok("los del mes, en hora Colombia",
 
 print("\n== el material, de la descripción de la factura ==")
 for desc, esperado in (("LENTES POLY AR BLUE", "Policarbonato"), ("LENTE POLICARBONATO", "Policarbonato"),
-                       ("CR BLANCO AR", "CR-39"), ("LENTES CR-39", "CR-39"), ("LENTES 1,60 AR", "1.60"),
+                       ("CR BLANCO AR", "1.56"), ("LENTES CR-39", "1.56"), ("LENTES 1,56 AR", "1.56"),
+                       ("LENTES 1,60 AR", "1.60"),
                        ("LENTES 1.6 AR", "1.60"), ("ALTO INDICE 1.67", "1.67"), ("1.74 AR", "1.74"),
                        ("MONTURA REF. DZM110", None), (None, None)):
     ok(f"«{desc}» → {esperado}", material_de_descripcion(desc) == esperado, str(material_de_descripcion(desc)))
@@ -91,5 +92,30 @@ ok("igual a la fórmula no se guarda (sigue a la fórmula)", lensometria_a_guard
 ok("vacía tampoco: vuelve a ser la fórmula", lensometria_a_guardar("  ", _formula) is None)
 ok("distinta se guarda tal cual", lensometria_a_guardar(" OD -1.00 -0.75 x 180° ", _formula) == "OD -1.00 -0.75 x 180°")
 ok("un rechazo dice NO", fila_formato(venta, {"resultado": NO_CUMPLE}, "")["Resultado"] == "NO")
+
+print("\n== no se entrega sin el control aprobado (Res. 4396, 10.1 f) ==")
+from nucleo.calidad import problema_entregar  # noqa: E402
+con_lab = {"laboratorio": "FALCON"}
+ok("con laboratorio y sin control, no se entrega", "control de calidad" in (problema_entregar(con_lab, None) or ""))
+ok("con el lote anotado pero sin revisar, tampoco",
+   problema_entregar(con_lab, {"lote": "L-1", "resultado": None}) is not None)
+ok("devuelto al laboratorio, tampoco", problema_entregar(con_lab, {"resultado": NO_CUMPLE}) is not None)
+ok("aprobado, sí", problema_entregar(con_lab, {"resultado": CUMPLE}) is None)
+ok("sin laboratorio (una montura sola, una venta menor), no aplica",
+   all(problema_entregar({"laboratorio": x}, None) is None for x in (None, "", "NO ASIGNADO", "nan")))
+
+print("\n== entregados sin el control (al cobrar no se frena) ==")
+from nucleo.calidad import entregados_sin_control  # noqa: E402
+ventas = [{"numero_factura": "F1", "laboratorio": "FALCON", "estado_lab": "Entregado"},
+          {"numero_factura": "F2", "laboratorio": "FALCON", "estado_lab": "Entregado"},
+          {"numero_factura": "F3", "laboratorio": "FALCON", "estado_lab": "Entregado"},
+          {"numero_factura": "F4", "laboratorio": None, "estado_lab": "Entregado"},
+          {"numero_factura": "F5", "laboratorio": "FALCON", "estado_lab": "Recibido en Óptica"}]
+entregas = {"F1": datetime.date(2026, 12, 23), "F2": datetime.date(2026, 12, 23),
+            "F3": datetime.date(2026, 12, 1), "F4": datetime.date(2026, 12, 23)}
+ultimos = {"F2": {"resultado": CUMPLE}}
+ok("solo el entregado sin control aprobado, desde que se lleva el control (ni el aprobado, ni "
+   "uno de antes, ni uno sin laboratorio, ni uno sin entregar)",
+   entregados_sin_control(ventas, entregas, ultimos) == ["F1"])
 
 terminar()
