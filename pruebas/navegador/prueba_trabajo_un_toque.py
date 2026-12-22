@@ -127,7 +127,9 @@ async def main(url):
         await quieta(pg)
         # El laboratorio elegido se lee del valor del combobox: el texto
         # del desplegable cerrado solo trae su etiqueta.
-        _lab = await pg.get_by_role("combobox", name="Laboratorio", exact=True).input_value()
+        # El de la tanda (cada tarjeta tiene también su «Laboratorio»).
+        _tanda = pg.locator('[data-testid="stExpander"]').filter(has_text="Avanzar varios a la vez")
+        _lab = await _tanda.get_by_role("combobox", name="Laboratorio", exact=True).input_value()
         ok("ofrece CERLENS con sus 3 trabajos en el laboratorio",
            _lab == "CERLENS · 3 trabajos", repr(_lab))
         # Uno no llegó: se quita de la lista antes de marcar.

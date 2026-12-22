@@ -4,8 +4,8 @@ es el lote.
 
   · El registro sanitario se anota una vez por laboratorio, en
     Configuración › Laboratorios.
-  · En Control de Trabajos, un trabajo «Recibido en Óptica» avisa de que
-    le falta el control; «Cumple» pide el lote y nada más, y guarda el
+  · En Control de Trabajos, un trabajo «Recibido en Óptica» muestra el
+    recuadro del control; «Cumple» pide el lote y nada más, y guarda el
     registro sanitario del laboratorio, quién revisó y cuándo.
   · El formato en PDF trae la fórmula, el lente, el laboratorio, la orden,
     el registro sanitario, el lote, el paciente y el resultado.
@@ -97,7 +97,9 @@ async def main(url, app):
         await quieta(pg)
         await buscar(pg, BUENO)
         t = await texto(pg)
-        ok("avisa de que falta el control de calidad", "Falta el control de calidad" in t)
+        ok("muestra el recuadro del control de calidad, con Cumple y No cumple",
+           await pg.locator(f".st-key-cc_{BUENO}").count() == 1
+           and await pg.locator(f".st-key-cc_cumple_{BUENO} button").count() == 1)
         ok("con el registro sanitario del laboratorio ya puesto", f"Registro sanitario de FALCON: {REGISTRO}" in t)
         await pg.locator(f".st-key-cc_cumple_{BUENO} button").click()
         await quieta(pg)
@@ -115,8 +117,8 @@ async def main(url, app):
            and cc[0].get("verificado_por") == "Dr. Mateo F.", str(cc))
         await buscar(pg, BUENO)
         t = await texto(pg)
-        ok("la tarjeta lo dice, y ya no avisa", "Control de calidad: cumple · lote L-2026-0457" in t
-           and "Falta el control de calidad" not in t)
+        ok("la tarjeta lo dice, y ya no pide revisarlo", "Control de calidad: cumple · lote L-2026-0457" in t
+           and await pg.locator(f".st-key-cc_cumple_{BUENO}").count() == 0)
 
         async with pg.expect_download(timeout=60000) as espera:
             await pg.locator(f".st-key-cc_pdf_{BUENO} button").click()

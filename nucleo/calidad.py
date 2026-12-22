@@ -135,12 +135,27 @@ def formula_solicitada(venta):
     return " / ".join(partes)
 
 
+def lensometria_de(control, formula):
+    """La lensometría guardada, o la fórmula solicitada si no se corrigió."""
+    return str((control or {}).get("lensometria") or "").strip() or formula
+
+
+def lensometria_a_guardar(escrita, formula):
+    """
+    Lo que se guarda de la lensometría: None si es la misma fórmula (o se
+    dejó vacía), para que siga a la fórmula; el texto, si difiere.
+    """
+    texto = " ".join(str(escrita or "").split())
+    igual = texto.upper() == " ".join(str(formula or "").split()).upper()
+    return None if not texto or igual else texto
+
+
 def fila_formato(venta, control, registro_lab):
     """
     La fila de un trabajo en el formato. Fecha de ingreso: la de la venta;
-    de salida: la de entrega de la factura. La lensometría es la misma
-    fórmula pedida, y se anota cuando el trabajo se aprueba. Sin material
-    guardado, el que dice la descripción de la factura.
+    de salida: la de entrega de la factura. La lensometría es, por
+    defecto, la misma fórmula solicitada; si se corrigió, la corregida.
+    Sin material guardado, el que dice la descripción de la factura.
     """
     c = control or {}
     aprobado = c.get("resultado") == CUMPLE
@@ -157,7 +172,7 @@ def fila_formato(venta, control, registro_lab):
         "Laboratorio": str(c.get("laboratorio") or venta.get("laboratorio") or "").upper(),
         "Registro sanitario": str(c.get("registro_sanitario") or registro_lab or "PENDIENTE"),
         "Lote": str(c.get("lote") or ""),
-        "Lensometría": formula if aprobado else "",
+        "Lensometría": lensometria_de(c, formula),
         "Material": str(c.get("material") or material_de_descripcion(venta.get("descripcion")) or ""),
         "Aprobado": aprobado,
         "Resultado": "SÍ" if aprobado else "NO" if c.get("resultado") == NO_CUMPLE else "PENDIENTE",

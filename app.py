@@ -114,9 +114,10 @@ from nucleo.registros import (AYUDA_CLASIFICACION, CLASIFICACIONES, DIAS_AVISO_E
                               estado_equipo, estado_queja, problema_capacitacion,
                               problema_cierre, problema_evento, problema_queja, vence_queja)
 from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS, control_abierto,
-                            en_el_periodo, fila_formato, indicadores as indicadores_calidad,
-                            material_de_descripcion, problema_aprobar, problema_control,
-                            ultimo_por_factura)
+                            en_el_periodo, fila_formato, formula_solicitada,
+                            indicadores as indicadores_calidad, lensometria_a_guardar,
+                            lensometria_de, material_de_descripcion, problema_aprobar,
+                            problema_control, ultimo_por_factura)
 from nucleo.direccion import (CAMPOS_AUDITADOS, CAMPOS_FASE_33, ESTADOS_CIVILES,
                               GRUPOS_DE_EDAD, SEXOS, TIPOS_DOCUMENTO,
                               TODOS_LOS_DIAGNOSTICOS, completitud, dia,
@@ -4297,6 +4298,10 @@ def dibujar_control_calidad(pdf, venta, control, paciente, establecimiento, reci
         pdf.cell(30, 6, _add_cc, border=1, align="C")
         pdf.cell(30, 6, str(dnp or ""), border=1, align="C")
         pdf.cell(30, 6, str(venta.get("altura_focal") or ""), border=1, align="C", ln=1)
+    pdf.set_x(10); pdf.set_font("helvetica", "B", 8); pdf.set_fill_color(242, 242, 242)
+    pdf.cell(32, 6, "Lensometría", border="L,T,B", fill=True)
+    pdf.set_font("helvetica", "", 9)
+    celda_ajustada(pdf, 163, 6, legible(lensometria_de(control, formula_solicitada(venta))), border=1, ln=1)
     pdf.set_x(10); pdf.set_font("helvetica", "B", 8); pdf.set_fill_color(242, 242, 242)
     pdf.cell(32, 6, "Lente y montura", border="L,T,B", fill=True)
     pdf.set_font("helvetica", "", 9)
@@ -10290,8 +10295,13 @@ elif modulo == "🔬 Control de Trabajos":
     tab_trabajos = contextlib.nullcontext()
     
     with tab_trabajos:
-        col_b1, col_b2 = st.columns(2)
-        search_fac_lab = col_b1.text_input("🔍 Buscar por N° Factura:").upper()
+        # Buscar, filtrar y ordenar en una sola fila; lo que explica cada
+        # filtro va en su ayuda (ⓘ), no debajo ocupando espacio.
+        col_b1, col_b2, col_b3, col_b4 = st.columns([1.1, 1, 1, 1])
+        # Sin ayudas (ⓘ): en un desplegable la ayuda lo baja y la fila queda
+        # desalineada. Lo que hay que saber va en el texto de ejemplo.
+        search_fac_lab = col_b1.text_input(
+            "🔍 Buscar por N° Factura:", placeholder="Busca en todos los estados").upper()
         # Arranca en «Por entregar»: lo que hay que mover hoy. Antes
         # arrancaba en «Todos los Activos», que no filtraba nada -- 6.322
         # trabajos en 422 páginas, de los que solo 22 estaban por entregar
@@ -10300,8 +10310,6 @@ elif modulo == "🔬 Control de Trabajos":
             "Filtrar trabajos por estado:",
             [TRAB_POR_ENTREGAR, "Pendiente de enviar", "En Laboratorio",
              "Recibido en Óptica", "Entregado", TRAB_TODOS])
-        col_b2.caption("«Por entregar»: pendientes de enviar, en el laboratorio y ya "
-                       "llegados. Un N° de factura se busca en todos.")
 
         # Ahora que la entrega es una fecha de verdad, se puede ordenar y
         # filtrar por ella.
@@ -10312,7 +10320,6 @@ elif modulo == "🔬 Control de Trabajos":
         # para cuando lo que se quiere ver es lo atrasado. El orden va
         # primero en la lista porque Streamlit toma la primera opción
         # como la de arranque.
-        col_b3, col_b4 = st.columns(2)
         FILTROS_ENTREGA = ["Todas", "🔴 Atrasadas", "📅 Se entregan hoy",
                            "Próximos 7 días", "Sin fecha acordada", "⏳ Parados"]
         filtro_entrega = col_b3.selectbox("Filtrar por entrega:", FILTROS_ENTREGA,
@@ -10320,7 +10327,6 @@ elif modulo == "🔬 Control de Trabajos":
         orden_trab = col_b4.selectbox(
             "Ordenar por:", ["N° de factura", "Entrega (lo urgente primero)"],
             key="orden_trab_sel")
-        col_b3.caption("Los ya entregados no cuentan como atrasados.")
         
         trabajos_todos = list(_trabajos_cacheados(filtro_estado, search_fac_lab))
         # Lo parado se cuenta antes de filtrar por entrega: el aviso de
@@ -10402,6 +10408,22 @@ elif modulo == "🔬 Control de Trabajos":
         # solo «más de 60 días sin entregar» no distinguía un trabajo que
         # nadie mandó al laboratorio de uno que el cliente no ha recogido,
         # y con ese límite, de 10 trabajos parados avisaba de uno.
+        # Lo parado y el avance en lote, cada uno en una línea (lado a lado
+        # si están los dos; si no, a todo lo ancho): el detalle se abre al
+        # tocarlos. La tanda que llega o sale junta de un laboratorio:
+        _activos_lote = list(_trabajos_cacheados(TRAB_POR_ENTREGAR, ""))
+        _lote = {
+            "📥 Llegaron del laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_EN_LAB),
+                                            TRAB_RECIBIDO, "recibidos en la óptica"),
+            "📤 Salen para el laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_PENDIENTE),
+                                             TRAB_EN_LAB, "enviados al laboratorio"),
+        }
+        _n_lab = sum(len(v) for v in _lote["📥 Llegaron del laboratorio"][0].values())
+        _n_env = sum(len(v) for v in _lote["📤 Salen para el laboratorio"][0].values())
+        if _parados and (_n_lab or _n_env):
+            _av_par, _av_lote = st.columns(2)
+        else:
+            _av_par = _av_lote = st.columns(1)[0]
         if _parados:
             _por_paso = {}
             for _t, (_paso, _) in _parados:
@@ -10415,7 +10437,9 @@ elif modulo == "🔬 Control de Trabajos":
                                 f"{LIMITE_PARADO[TRAB_RECIBIDO]} días sin recoger: "
                                 f"llama al cliente"),
             }
-            _lineas = []
+            _corto = {TRAB_PENDIENTE: "sin enviar", TRAB_EN_LAB: "en el laboratorio",
+                      TRAB_RECIBIDO: "sin recoger"}
+            _lineas, _resumen = [], []
             for _paso in (TRAB_PENDIENTE, TRAB_EN_LAB, TRAB_RECIBIDO):
                 _ts = sorted(_por_paso.get(_paso, []),
                              key=lambda x: -(dias_abierto(x) or 0))
@@ -10425,17 +10449,17 @@ elif modulo == "🔬 Control de Trabajos":
                     f"#{formatear_numero_factura_display(x.get('numero_factura'))}"
                     for x in _ts[:8]) + (f" y {len(_ts) - 8} más" if len(_ts) > 8 else "")
                 _lineas.append(f"- **{len(_ts)}** {_que_hacer[_paso]}: {_nums}")
-            st.warning(
-                f"⏳ **{len(_parados)}{pl(len(_parados), ' trabajo(s)')} "
-                f"{pl(len(_parados), 'parado(s)')}**, contando desde la venta:\n"
-                + "\n".join(_lineas)
-                + "\n\nSi ya se entregó y quedó el estado sin cambiar, avánzalo. "
-                  "Para verlos solos: «Filtrar por entrega» › ⏳ Parados."
-            )
+                _resumen.append(f"{len(_ts)} {_corto[_paso]}")
+            with _av_par.expander(
+                    f":orange[**⏳ {len(_parados)}{pl(len(_parados), ' trabajo(s)')} "
+                    f"{pl(len(_parados), 'parado(s)')}**] · " + " · ".join(_resumen)):
+                st.markdown("Contando desde la venta:\n" + "\n".join(_lineas))
+                st.caption("Si ya se entregó y quedó el estado sin cambiar, avánzalo. "
+                           "Para verlos solos: «Filtrar por entrega» › ⏳ Parados.")
         if _estancados_migrados:
             # No se esconden, se dicen aparte: el dato existe y alguien
             # puede querer mirarlo, pero no es una tarea pendiente.
-            st.caption(
+            _av_par.caption(
                 f"No se cuentan aquí {len(_estancados_migrados)}{pl(len(_estancados_migrados), ' trabajo(s)')} "
                 f"que vienen del registro antiguo y quedaron sin cerrar en la "
                 f"migración. Siguen en la lista, pero no son algo por hacer.")
@@ -10461,18 +10485,9 @@ elif modulo == "🔬 Control de Trabajos":
             }).eq("numero_factura", trab["numero_factura"]).execute()
             anotar_cambios("ventas_facturacion", trab["numero_factura"], trab, _cambio)
 
-        _activos_lote = list(_trabajos_cacheados(TRAB_POR_ENTREGAR, ""))
-        _lote = {
-            "📥 Llegaron del laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_EN_LAB),
-                                            TRAB_RECIBIDO, "recibidos en la óptica"),
-            "📤 Salen para el laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_PENDIENTE),
-                                             TRAB_EN_LAB, "enviados al laboratorio"),
-        }
-        _n_lab = sum(len(v) for v in _lote["📥 Llegaron del laboratorio"][0].values())
-        _n_env = sum(len(v) for v in _lote["📤 Salen para el laboratorio"][0].values())
         if _n_lab or _n_env:
-            with st.expander(f"⚡ Avanzar varios a la vez · {_n_lab} en el laboratorio, "
-                             f"{_n_env} por enviar"):
+            with _av_lote.expander(f"⚡ Avanzar varios a la vez · {_n_lab} en el laboratorio, "
+                                   f"{_n_env} por enviar"):
                 _modo = st.radio("¿Qué pasó?", list(_lote), horizontal=True, key="lote_modo")
                 _grupos, _destino, _texto_dest = _lote[_modo]
                 if not _grupos:
@@ -10579,24 +10594,44 @@ elif modulo == "🔬 Control de Trabajos":
                             f' font-size:0.8em; letter-spacing:0.6px; margin-left:8px;">'
                             f'⏳ {_dias_ab} DÍAS · {_parado_t[1]}</span>')
                     st.markdown(
-                        f'<div style="height:6px; background:{border_color}; border-radius:3px;'
-                        f' margin:0 0 12px 0;"></div>'
-                        f'<div style="margin-bottom:10px;">'
+                        f'<div style="height:4px; background:{border_color}; border-radius:2px;'
+                        f' margin:0 0 10px 0;"></div>'
+                        f'<div style="margin-bottom:6px;">'
                         f'<span style="background-color:{badge_bg}; color:{badge_fg}; padding:4px 12px;'
                         f' border-radius:20px; font-weight:700; font-size:0.8em; letter-spacing:0.6px;">'
                         f'{est_act.upper()}</span>{_sello_viejo}</div>',
                         unsafe_allow_html=True
                     )
 
-                    c1, c2, c3 = st.columns([2, 2, 2])
+                    # La tarjeta, de arriba abajo: qué trabajo es y el paso
+                    # siguiente; los datos del trabajo en una sola fila
+                    # (laboratorio, orden, altura, lote y material del
+                    # lente); y, cuando llega, el control de calidad. El
+                    # lote y el material son los del formato de Dirección
+                    # Científica › Control de calidad: lo que se anota aquí
+                    # sale allá, y al revés.
+                    _cc_t = _cc_por_fac.get(str(fac_id)) or {}
+                    _abierto_t = control_abierto(_cc_t)
+                    _lote_ini = str((_abierto_t or {}).get("lote") or "").strip().upper()
+                    _mat_ini = ((_abierto_t or {}).get("material")
+                                or material_de_descripcion(t.get("descripcion")))
+                    if f"cc_lote_{fac_id}" not in st.session_state:
+                        st.session_state[f"cc_lote_{fac_id}"] = _lote_ini
+                    if f"cc_material_{fac_id}" not in st.session_state:
+                        st.session_state[f"cc_material_{fac_id}"] = _mat_ini
+                    _mat_ops_t = list(MATERIALES)
+                    for _m_t in (_mat_ini, st.session_state[f"cc_material_{fac_id}"]):
+                        if _m_t and _m_t not in _mat_ops_t:
+                            _mat_ops_t.append(_m_t)
+
+                    c1, c2, c3 = st.columns([2.2, 1.5, 1.6])
                     with c1:
-                        st.markdown(f"<span style='font-size:1.3em; font-weight:900; color:#000;'>Fac N° {fac_id_display}</span>", unsafe_allow_html=True)
-                        st.markdown(f"**Titular:** {t['titular_nombre']}")
-                        st.markdown(f"**Detalle:** {t['descripcion']}")
+                        st.markdown(f"<span style='font-size:1.3em; font-weight:900; color:#000;'>Fac N° {fac_id_display}</span>  \n"
+                                    f"**Titular:** {t['titular_nombre']}  \n**Detalle:** {t['descripcion']}",
+                                    unsafe_allow_html=True)
                     with c2:
                         entrega_val = t.get('fecha_entrega', '') or ''
                         entrega_txt = formatear_entrega(entrega_val) or "—"
-                        st.markdown(f"**Entrega:** {entrega_txt}")
                         # Con la fecha guardada como fecha de verdad ya se
                         # puede decir que esta atrasado sin que nadie lo
                         # calcule de cabeza. De las de texto libre de antes
@@ -10607,64 +10642,97 @@ elif modulo == "🔬 Control de Trabajos":
                         _est_ent, _txt_ent = estado_entrega(entrega_val)
                         if est_act == ESTADO_LAB_ENTREGADO:
                             _est_ent = "sin_fecha"
+                        _lineas_c2 = [f"**Entrega:** {entrega_txt}"]
                         if _est_ent != "sin_fecha":
                             _col_ent = {"atrasado": "#b0413c", "hoy": "#b0413c",
                                         "manana": "#9a6a12", "pendiente": "#5f6368",
                                         "proximo": "#2c7a5b"}[_est_ent]
                             _peso = "700" if _est_ent in ("atrasado", "hoy") else "600"
-                            st.markdown(
-                                f"<span style='color:{_col_ent};font-weight:{_peso};"
-                                f"font-size:0.85em;'>{_txt_ent}</span>",
-                                unsafe_allow_html=True)
+                            _lineas_c2.append(f"<span style='color:{_col_ent};font-weight:{_peso};"
+                                              f"font-size:0.85em;'>{_txt_ent}</span>")
                         if int(t.get('saldo', 0)) > 0:
-                            st.markdown(f"**Saldo:** ${format_currency_co(int(t['saldo']))}")
+                            _lineas_c2.append(f"**Saldo:** ${format_currency_co(int(t['saldo']))}")
                         else:
-                            st.markdown("**Pagado 100%** ✅")
-                    with c3:
+                            _lineas_c2.append("**Pagado 100%** ✅")
+                        st.markdown("  \n".join(_lineas_c2), unsafe_allow_html=True)
+
+                    # ---- Los datos del trabajo, en una fila ----
+                    # A la vista, lo del día a día: laboratorio, lote y
+                    # material. Lo que casi no se toca (el estado a mano,
+                    # el N° de orden, la altura focal) va en «⋯ Más datos».
+                    lab_act = t.get("laboratorio") or "NO ASIGNADO"
+                    orden_lab_act = t.get("numero_orden_lab") or ""
+                    _alt_act_n = normalizar_altura_focal(_alt_act)
+                    if _hay_cc:
+                        f_lab, f_lote, f_mat, f_mas = st.columns([1.3, 1, 1.15, 0.85],
+                                                                 vertical_alignment="bottom")
+                    else:
+                        f_lab, f_mas = st.columns([1.3, 0.85], vertical_alignment="bottom")
+                    with f_mas.popover("⋯ Más datos", use_container_width=True):
+                        # El estado a mano, para lo que no es el paso
+                        # siguiente (volver atrás, por ejemplo).
+                        posibles = ["Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"]
+                        idx_est = posibles.index(est_act) if est_act in posibles else 0
+                        nuevo_est = st.selectbox("Estado", posibles, index=idx_est, key=f"est_{fac_id}")
+                        st.caption("El paso siguiente va con el botón de arriba; esto es para "
+                                   "volver atrás o corregir.")
+                        # La referencia que asigna el laboratorio, para
+                        # hacerle seguimiento con ellos.
+                        nuevo_orden_lab = st.text_input(
+                            "N° de orden del laboratorio", value=orden_lab_act,
+                            key=f"orden_lab_{fac_id}", placeholder="La que da el laboratorio").strip()
+                        # La altura focal se puede tomar después de facturar.
+                        # Se compara ya normalizada: '18' y '18 MM' son la
+                        # misma altura, y sin esto cada tarjeta con una altura
+                        # escrita de otra forma sacaba un «Guardar» sin que
+                        # nadie hubiera tocado nada.
+                        nueva_altura = normalizar_altura_focal(st.text_input(
+                            "Altura focal", value=_alt_act, key=f"altura_{fac_id}",
+                            placeholder="p. ej. 18 mm"))
+                    with f_lab:
                         # El laboratorio que ya tenía el trabajo se añade a
                         # la lista aunque esté oculto o venga escrito de otra
                         # forma: si no, abrir la tarjeta se lo cambiaría solo.
-                        lab_act = t.get("laboratorio") or "NO ASIGNADO"
                         _opc_lab_t = list(opciones_labs)
                         if lab_act not in _opc_lab_t:
                             _opc_lab_t.insert(1, lab_act)
                         nuevo_lab_sel = st.selectbox(
-                            "Laboratorio Externo:", _opc_lab_t,
+                            "Laboratorio", _opc_lab_t,
                             index=_opc_lab_t.index(lab_act),
                             accept_new_options=True, key=f"lab_{fac_id}")
                         nuevo_lab_sel = str(nuevo_lab_sel or "NO ASIGNADO").strip().upper()
-                        # Si se escribió uno nuevo, se avisa del parecido ANTES
-                        # de guardar: es donde se cuelan las erratas.
-                        _lab_malo_t = (problema_nombre_laboratorio(nuevo_lab_sel)
-                                       if nuevo_lab_sel not in _opc_lab_t else None)
-                        if _lab_malo_t:
-                            st.warning(f"⚠️ {_lab_malo_t}")
-                        elif nuevo_lab_sel not in _opc_lab_t:
-                            _parecido_t = laboratorio_parecido(nuevo_lab_sel)
-                            if _parecido_t:
-                                st.warning(f"⚠️ «{nuevo_lab_sel}» se parece mucho a "
-                                           f"**{_parecido_t}**, que ya existe. Si es el "
-                                           f"mismo, elígelo de la lista; si de verdad es "
-                                           f"otro, guarda y queda registrado.")
-                            else:
-                                st.caption(f"✨ «{nuevo_lab_sel}» es nuevo: al guardar "
-                                           f"queda en la lista para la próxima vez.")
+                    # Si se escribió uno nuevo, se avisa del parecido ANTES
+                    # de guardar: es donde se cuelan las erratas.
+                    _lab_malo_t = (problema_nombre_laboratorio(nuevo_lab_sel)
+                                   if nuevo_lab_sel not in _opc_lab_t else None)
+                    _lote_cc, _mat_cc_t = _lote_ini, _mat_ini
+                    if _hay_cc:
+                        # El que trae el sobre del lente: con el registro
+                        # sanitario del laboratorio, permite rastrearlo.
+                        _lote_cc = f_lote.text_input(
+                            "Lote del lente", key=f"cc_lote_{fac_id}",
+                            placeholder="El del sobre").strip().upper()
+                        # Viene sugerido de la descripción de la factura
+                        # cuando la dice («POLY», «CR», «1,60»).
+                        _mat_cc_t = f_mat.selectbox(
+                            "Material del lente", _mat_ops_t, key=f"cc_material_{fac_id}",
+                            accept_new_options=True, placeholder="Elige o escribe")
+                    if _lab_malo_t:
+                        st.warning(f"⚠️ {_lab_malo_t}")
+                    elif nuevo_lab_sel not in _opc_lab_t:
+                        _parecido_t = laboratorio_parecido(nuevo_lab_sel)
+                        if _parecido_t:
+                            st.warning(f"⚠️ «{nuevo_lab_sel}» se parece mucho a "
+                                       f"**{_parecido_t}**, que ya existe. Si es el "
+                                       f"mismo, elígelo de la lista; si de verdad es "
+                                       f"otro, guarda y queda registrado.")
+                        else:
+                            st.caption(f"✨ «{nuevo_lab_sel}» es nuevo: al guardar "
+                                       f"queda en la lista para la próxima vez.")
 
-                        # El control de calidad va antes de entregar: si
-                        # falta, se dice junto al botón de entregar (no se
-                        # frena: la entrega es cosa de quien atiende).
-                        _cc_t = _cc_por_fac.get(str(fac_id)) or {}
-                        if (_hay_cc and est_act == "Recibido en Óptica"
-                                and _cc_t.get("resultado") != CUMPLE):
-                            st.caption("⚠️ Falta el control de calidad (abajo).")
-
-                        # Un toque para el paso siguiente. El desplegable de
-                        # abajo sigue para lo demás: volver atrás, cambiar
-                        # de laboratorio o anotar el número de orden.
-                        # El laboratorio que se acaba de elegir arriba cuenta
-                        # para el botón: antes había que guardarlo primero
-                        # y el botón, encima del desplegable, decía «elige
-                        # primero» señalando hacia abajo.
+                    with c3:
+                        # Un toque para el paso siguiente. El laboratorio que
+                        # se acaba de elegir abajo cuenta para el botón.
                         _lab_av = None if nuevo_lab_sel == "NO ASIGNADO" else nuevo_lab_sel
                         _t_av = dict(t, laboratorio=_lab_av)
                         _txt_av = texto_avanzar(_t_av)
@@ -10685,70 +10753,77 @@ elif modulo == "🔬 Control de Trabajos":
                                     limpiar_cache_datos()
                                     st.rerun()
                             if _prob_av:
-                                st.caption(f"↑ {_prob_av}")
-                        posibles = ["Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"]
-                        idx_est = posibles.index(est_act) if est_act in posibles else 0
-                        nuevo_est = st.selectbox("Estado de la Factura", posibles, index=idx_est, key=f"est_{fac_id}")
+                                # El laboratorio se elige justo debajo.
+                                st.caption(("↓ " if "laboratorio" in _prob_av.lower() else "") + _prob_av)
+                        # El control de calidad que falta lo dice su propio
+                        # recuadro, justo debajo (no se frena la entrega: es
+                        # cosa de quien atiende).
 
-                        orden_lab_act = t.get("numero_orden_lab") or ""
-                        nuevo_orden_lab = orden_lab_act
-                        if nuevo_est == "En Laboratorio":
-                            nuevo_orden_lab = st.text_input(
-                                "N° de Orden del Laboratorio:", value=orden_lab_act,
-                                key=f"orden_lab_{fac_id}"
-                            ).strip()
-                            st.caption("La referencia que asigna el laboratorio, "
-                                       "para hacerle seguimiento con ellos.")
-                        elif orden_lab_act:
-                            st.caption(f"📋 Orden Lab: `{orden_lab_act}`")
-
-                        # La altura focal se puede tomar después de facturar:
-                        # aquí se anota, antes de mandar el trabajo.
-                        # Se compara ya normalizada: '18' y '18 MM' son la
-                        # misma altura, y sin esto cada tarjeta con una
-                        # altura escrita de otra forma sacaba un «Guardar»
-                        # sin que nadie hubiera tocado nada.
-                        _alt_act_n = normalizar_altura_focal(_alt_act)
-                        nueva_altura = _alt_act_n
-                        if _pide_altura or _alt_act:
-                            nueva_altura = normalizar_altura_focal(st.text_input(
-                                "Altura focal:", value=_alt_act, key=f"altura_{fac_id}",
-                                placeholder="p. ej. 18 mm"))
-
-                        if (nuevo_est != est_act or nuevo_lab_sel != lab_act
-                                or nuevo_orden_lab != orden_lab_act or nueva_altura != _alt_act_n):
-                            if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary",
-                                         disabled=bool(_lab_malo_t)):
-                                _upd_trab = {
-                                    "estado_lab": nuevo_est,
-                                    "laboratorio": nuevo_lab_sel if nuevo_lab_sel != "NO ASIGNADO" else None,
-                                    "numero_orden_lab": nuevo_orden_lab or None,
-                                }
-                                if nueva_altura != _alt_act_n:
-                                    _upd_trab["altura_focal"] = nueva_altura or None
-                                supabase.table("ventas_facturacion").update({
-                                    **_upd_trab, **sello_auditoria(),
-                                }).eq("numero_factura", fac_id).execute()
-                                anotar_cambios("ventas_facturacion", fac_id, t, _upd_trab)
-                                # Lo que se escribió una vez queda para elegirlo
-                                # después, aquí y al registrar su factura.
-                                if nuevo_lab_sel != "NO ASIGNADO":
-                                    registrar_laboratorio(nuevo_lab_sel)
-                                st.session_state.global_toast = (
-                                    f"Trabajo actualizado a: {nuevo_est}"
-                                    if set(_upd_trab) - {"altura_focal"} and (
-                                        nuevo_est != est_act or nuevo_lab_sel != lab_act
-                                        or nuevo_orden_lab != orden_lab_act)
-                                    else f"#{fac_id_display}: altura focal {nueva_altura or 'borrada'}.")
+                    # ---- Guardar lo que se cambió ----
+                    _venta_cambio = (nuevo_est != est_act or nuevo_lab_sel != lab_act
+                                     or nuevo_orden_lab != orden_lab_act or nueva_altura != _alt_act_n)
+                    _cc_cambio = _hay_cc and (_lote_cc != _lote_ini
+                                              or (_mat_cc_t or None) != (_mat_ini or None))
+                    if _venta_cambio or _cc_cambio:
+                        if st.button(f"💾 Guardar #{fac_id_display}", key=f"btn_est_{fac_id}", type="primary",
+                                     disabled=bool(_lab_malo_t)):
+                            _hecho_g = []
+                            try:
+                                if (_cc_cambio and _abierto_t and _abierto_t.get("resultado") == CUMPLE
+                                        and not _lote_cc):
+                                    raise ValueError("un trabajo con el control de calidad aprobado "
+                                                     "tiene que tener su lote")
+                                if _venta_cambio:
+                                    _upd_trab = {
+                                        "estado_lab": nuevo_est,
+                                        "laboratorio": nuevo_lab_sel if nuevo_lab_sel != "NO ASIGNADO" else None,
+                                        "numero_orden_lab": nuevo_orden_lab or None,
+                                    }
+                                    if nueva_altura != _alt_act_n:
+                                        _upd_trab["altura_focal"] = nueva_altura or None
+                                    supabase.table("ventas_facturacion").update({
+                                        **_upd_trab, **sello_auditoria(),
+                                    }).eq("numero_factura", fac_id).execute()
+                                    anotar_cambios("ventas_facturacion", fac_id, t, _upd_trab)
+                                    # Lo que se escribió una vez queda para elegirlo
+                                    # después, aquí y al registrar su factura.
+                                    if nuevo_lab_sel != "NO ASIGNADO":
+                                        registrar_laboratorio(nuevo_lab_sel)
+                                    if (nuevo_est != est_act or nuevo_lab_sel != lab_act
+                                            or nuevo_orden_lab != orden_lab_act):
+                                        _hecho_g.append(f"Trabajo actualizado a: {nuevo_est}")
+                                    else:
+                                        _hecho_g.append(f"#{fac_id_display}: altura focal "
+                                                        f"{nueva_altura or 'borrada'}")
+                                if _cc_cambio:
+                                    # Lote y material: en la fila que sigue abierta
+                                    # del control (la anotada antes o la aprobada);
+                                    # si no hay, o el lente anterior se devolvió,
+                                    # en una nueva, todavía sin revisar.
+                                    _fila_lm = {"lote": _lote_cc or None, "material": _mat_cc_t or None}
+                                    if _abierto_t:
+                                        supabase.table("control_calidad").update(_fila_lm).eq(
+                                            "id", _abierto_t["id"]).execute()
+                                        anotar_cambios("control_calidad", _abierto_t["id"], _abierto_t, _fila_lm)
+                                    else:
+                                        _lab_lm = None if nuevo_lab_sel == "NO ASIGNADO" else nuevo_lab_sel
+                                        supabase.table("control_calidad").insert({
+                                            "numero_factura": str(fac_id), "laboratorio": _lab_lm,
+                                            "resultado": None, "fecha": now_co().isoformat(),
+                                            **_fila_lm}).execute()
+                                    _hecho_g.append(f"#{fac_id_display}: lote y material anotados")
+                            except Exception as _e_g:
+                                reportar_fallo(f"guardar #{fac_id_display}", _e_g)
+                            else:
+                                st.session_state.global_toast = " · ".join(_hecho_g) + "."
                                 limpiar_cache_datos()
                                 st.rerun()
 
                     # ---- Control de calidad (fase 34) ----
-                    # Lo único que se escribe es el lote: lo demás está en
-                    # la factura, y el registro sanitario es el del
+                    # Lote y material están arriba; aquí solo se decide si
+                    # el lente cumple. El registro sanitario es el del
                     # laboratorio (Configuración › Laboratorios).
                     if _hay_cc:
-                        _cc_t = _cc_por_fac.get(str(fac_id)) or {}
                         _fecha_cc_t = fecha_iso_co(str(_cc_t.get("fecha") or ""))
                         if _cc_t.get("resultado") == CUMPLE:
                             qa, qb = st.columns([3, 1], vertical_alignment="center")
@@ -10770,37 +10845,20 @@ elif modulo == "🔬 Control de Trabajos":
                         elif est_act == "Recibido en Óptica":
                             _lab_cc = str(t.get("laboratorio") or "").strip().upper()
                             _rs_cc = registro_sanitario_de(_lab_cc)
-                            # El lote y el material que ya se anotaron (en
-                            # Dirección Científica › Control de calidad).
-                            _abierto_t = control_abierto(_cc_t)
-                            _mat_ops_t = list(MATERIALES)
-                            if f"cc_lote_{fac_id}" not in st.session_state:
-                                st.session_state[f"cc_lote_{fac_id}"] = str((_abierto_t or {}).get("lote") or "")
-                            if f"cc_material_{fac_id}" not in st.session_state:
-                                _mat_ini_t = ((_abierto_t or {}).get("material")
-                                              or material_de_descripcion(t.get("descripcion")))
-                                st.session_state[f"cc_material_{fac_id}"] = _mat_ini_t
-                            if (st.session_state[f"cc_material_{fac_id}"]
-                                    and st.session_state[f"cc_material_{fac_id}"] not in _mat_ops_t):
-                                _mat_ops_t.append(st.session_state[f"cc_material_{fac_id}"])
+                            _error_cc = None
                             with st.container(border=True, key=f"cc_{fac_id}"):
-                                st.markdown("**🔍 Control de calidad antes de entregar**")
-                                qc1, qc1b, qc2 = st.columns([1, 1, 2])
-                                _lote_cc = qc1.text_input(
-                                    "Lote del lente", key=f"cc_lote_{fac_id}",
-                                    placeholder="El del sobre del lente").strip().upper()
-                                _mat_cc_t = qc1b.selectbox(
-                                    "Material", _mat_ops_t, key=f"cc_material_{fac_id}",
-                                    accept_new_options=True, placeholder="Elige o escribe")
+                                q1, q2, q3 = st.columns([3, 1.1, 1.1], vertical_alignment="center")
+                                # Qué se revisa, en la ayuda (ⓘ): a la vista
+                                # solo el registro sanitario.
+                                _revisa_cc = ("Se revisa: " + "; ".join(p.lower() for p in PUNTOS_VERIFICADOS)
+                                              + ". La fórmula, la DP y la altura son las de la factura.")
                                 if _rs_cc:
-                                    qc2.caption(f"Registro sanitario de {_lab_cc}: **{_rs_cc}**")
+                                    q1.markdown(f"**🔍 Control de calidad** · Registro sanitario de "
+                                                f"{_lab_cc}: **{_rs_cc}**", help=_revisa_cc)
                                 else:
-                                    qc2.caption(f"⚠️ {_lab_cc or 'El trabajo no tiene laboratorio'}"
-                                                f"{' no tiene registro sanitario anotado' if _lab_cc else ''}: "
-                                                f"anótalo en ⚙️ Configuración › Laboratorios. Se puede "
-                                                f"guardar el control igual.")
-                                qc2.caption("Se revisa: " + "; ".join(p.lower() for p in PUNTOS_VERIFICADOS)
-                                            + ". La fórmula, la DP y la altura son las de la factura.")
+                                    q1.markdown("**🔍 Control de calidad**", help=_revisa_cc)
+                                    q1.caption(f"⚠️ {_lab_cc or 'Sin laboratorio'} sin registro sanitario "
+                                               f"· se anota en ⚙️ Configuración › Laboratorios")
 
                                 def _guardar_cc(resultado, motivo=None):
                                     _fila_cc = {
@@ -10819,13 +10877,10 @@ elif modulo == "🔬 Control de Trabajos":
                                     else:
                                         supabase.table("control_calidad").insert(_fila_cc).execute()
 
-                                qd1, qd2 = st.columns(2)
-                                if qd1.button("✅ Cumple", key=f"cc_cumple_{fac_id}", type="primary",
-                                              use_container_width=True):
-                                    _prob_cc = problema_control(CUMPLE, _lote_cc, None)
-                                    if _prob_cc:
-                                        st.error(f"⚠️ {_prob_cc}")
-                                    else:
+                                if q2.button("✅ Cumple", key=f"cc_cumple_{fac_id}", type="primary",
+                                             use_container_width=True):
+                                    _error_cc = problema_control(CUMPLE, _lote_cc, None)
+                                    if not _error_cc:
                                         try:
                                             _guardar_cc(CUMPLE)
                                         except Exception as _e_cc:
@@ -10836,7 +10891,7 @@ elif modulo == "🔬 Control de Trabajos":
                                                 f"#{fac_id_display}: control de calidad guardado.")
                                             limpiar_cache_datos()
                                             st.rerun()
-                                with qd2.popover("❌ No cumple", use_container_width=True):
+                                with q3.popover("❌ No cumple", use_container_width=True):
                                     _motivo_cc = st.text_area(
                                         "¿Qué no cumple?", key=f"cc_motivo_{fac_id}",
                                         placeholder="P. ej. el eje del OD está a 20° y se pidió a 10°")
@@ -10863,6 +10918,8 @@ elif modulo == "🔬 Control de Trabajos":
                                                     f"#{fac_id_display} devuelto a {_lab_cc or 'el laboratorio'}.")
                                                 limpiar_cache_datos()
                                                 st.rerun()
+                                if _error_cc:
+                                    st.error(f"⚠️ {_error_cc}")
 
                     with c3:
                         # Botón WhatsApp — aparece solo cuando el estado es "Recibido en Óptica"
@@ -15164,10 +15221,11 @@ elif modulo == "⚕️ Dirección Científica":
             "El formato de control de calidad del mes, un trabajo por renglón. Casi todo sale "
             "solo: el ingreso es la fecha de la venta, la salida la de entrega, la fórmula y el "
             "laboratorio los de la factura, y el registro sanitario el del laboratorio "
-            "(⚙️ Configuración › Laboratorios). Se escriben el **lote** y el **material** (viene "
-            "sugerido cuando la factura lo dice) y se marca **Aprobado**: la lensometría queda "
-            "igual a la fórmula solicitada. Lo mismo se puede hacer en Control de Trabajos al "
-            "recibir el trabajo.")
+            "(⚙️ Configuración › Laboratorios). La **lensometría** es la misma fórmula "
+            "solicitada; si el lente midió distinto, se corrige ahí mismo. Se escriben el "
+            "**lote** y el **material** (viene sugerido cuando la factura lo dice) y se marca "
+            "**Aprobado**. El lote, el material y la aprobación también se pueden hacer en "
+            "Control de Trabajos al recibir el trabajo.")
         for _err_cc in st.session_state.pop("dc_cc_errores", []):
             st.error(f"⚠️ {_err_cc}")
         if not _hay_cc_dc:
@@ -15191,12 +15249,14 @@ elif modulo == "⚕️ Dirección Científica":
                 _df_cc, key=f"dc_cc_editor_{_mes_dc}", hide_index=True, use_container_width=False,
                 num_rows="fixed",
                 disabled=["Fecha ingreso", "Fecha de salida", "Factura", "Fórmula solicitada",
-                          "Laboratorio", "Registro sanitario", "Lensometría"],
+                          "Laboratorio", "Registro sanitario"],
                 column_config={
                     nombre: (st.column_config.SelectboxColumn(width=ancho, options=_mat_cc)
                              if nombre == "Material" else
                              st.column_config.CheckboxColumn(width=ancho) if nombre == "Aprobado" else
                              st.column_config.TextColumn(width=ancho, max_chars=40) if nombre == "Lote" else
+                             st.column_config.TextColumn(width=ancho, max_chars=120)
+                             if nombre == "Lensometría" else
                              st.column_config.TextColumn(width=ancho))
                     for nombre, ancho in ANCHOS_FORMATO_CC})
 
@@ -15209,15 +15269,19 @@ elif modulo == "⚕️ Dirección Científica":
 
             _cambios_cc = []
             for _v_cc, _antes_cc, _desp_cc in zip(_vent_cc, _filas_cc, _ed_cc.to_dict("records")):
+                # La lensometría se guarda solo si difiere de la fórmula.
+                _form_cc = _antes_cc["Fórmula solicitada"]
                 _nuevo_cc = (_celda_cc(_desp_cc["Lote"]).upper(), _celda_cc(_desp_cc["Material"]),
-                             bool(_desp_cc["Aprobado"]))
-                if _nuevo_cc != (_antes_cc["Lote"].upper(), _antes_cc["Material"], _antes_cc["Aprobado"]):
+                             bool(_desp_cc["Aprobado"]),
+                             lensometria_a_guardar(_celda_cc(_desp_cc["Lensometría"]), _form_cc))
+                if _nuevo_cc != (_antes_cc["Lote"].upper(), _antes_cc["Material"], _antes_cc["Aprobado"],
+                                 lensometria_a_guardar(_antes_cc["Lensometría"], _form_cc)):
                     _cambios_cc.append((_v_cc, *_nuevo_cc))
             if _cambios_cc and st.button(
                     f"💾 Guardar ({len(_cambios_cc)}{pl(len(_cambios_cc), ' trabajo(s)')})",
                     type="primary", key="dc_cc_guardar"):
                 _errores_cc, _hechos_cc = [], 0
-                for _v_cc, _lote_n, _mat_n, _apr_n in _cambios_cc:
+                for _v_cc, _lote_n, _mat_n, _apr_n, _lenso_n in _cambios_cc:
                     _fac_cc = str(_v_cc["numero_factura"])
                     _fac_d_cc = formatear_numero_factura_display(_fac_cc)
                     _abierto_cc = control_abierto(_cc_ultimo_dc.get(_fac_cc))
@@ -15232,7 +15296,7 @@ elif modulo == "⚕️ Dirección Científica":
                         continue
                     _lab_cc_d = str(_v_cc.get("laboratorio") or "").strip().upper()
                     _datos_cc = {"lote": _lote_n or None, "material": _mat_n or None,
-                                 "resultado": CUMPLE if _apr_n else None}
+                                 "lensometria": _lenso_n, "resultado": CUMPLE if _apr_n else None}
                     if _apr_n and not _ya_apr_cc:
                         # Se aprueba ahora: quién, cuándo y el registro
                         # sanitario que tiene hoy el laboratorio.

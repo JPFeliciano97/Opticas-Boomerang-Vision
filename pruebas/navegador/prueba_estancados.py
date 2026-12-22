@@ -49,6 +49,13 @@ async def main():
         if m:
             ok(f"cuenta los {len(parados)} de la app, ninguno migrado",
                int(m.group(1)) == len(parados), f"dice {m.group(1)}")
+        ok("en una línea, cuántos en cada paso", bool(re.search(
+            r"trabajos? parados?\s*·\s*\d+ sin enviar\s*·\s*\d+ en el laboratorio\s*·\s*\d+ sin recoger", cuerpo)),
+           cuerpo[:300].replace("\n", " "))
+        # El detalle, al abrirlo.
+        await pg.get_by_text(re.compile(r"trabajos? parados?")).first.click()
+        await quieta(pg)
+        cuerpo = await pg.inner_text("body")
         ok("separa los que no se enviaron", "sin enviar al laboratorio" in cuerpo)
         ok("los que siguen en el laboratorio", "pregunta cómo van" in cuerpo)
         ok("y los que no recogen", "llama al cliente" in cuerpo)

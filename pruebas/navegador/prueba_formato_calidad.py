@@ -9,8 +9,9 @@ de calidad): un trabajo por renglón, casi todo solo.
     Policarbonato, «1,60» → 1.60).
   · El lote y el material se escriben ahí mismo o en Control de Trabajos,
     y lo de un lado aparece en el otro (es la misma fila).
-  · «Aprobado» pide el lote y que el lente haya llegado; al aprobar, la
-    lensometría queda igual a la fórmula solicitada.
+  · La lensometría es, por defecto, la misma fórmula solicitada; si el
+    lente midió distinto, se corrige ahí mismo y se guarda.
+  · «Aprobado» pide el lote y que el lente haya llegado.
   · Se descarga en PDF (15 por hoja) y en Excel.
 """
 import ast
@@ -154,6 +155,26 @@ async def main(url, app):
         papel = texto_de_pdf(pathlib.Path(await (await espera.value).path()).read_bytes())
         ok("y el formato de ese trabajo también", "Material" in papel and "1.60" in papel)
 
+        print("\n== el lote y el material, en la fila de datos de la tarjeta ==")
+        await caja.fill("F2701")
+        await caja.press("Enter")
+        await quieta(pg)
+        ok("aun en el laboratorio, el material ya viene de la factura («CR»)",
+           await pg.locator(".st-key-cc_material_F2701 input").input_value() == "CR-39")
+        ok("y sin tocar nada no sale «Guardar»", await pg.locator(".st-key-btn_est_F2701 button").count() == 0)
+        lote = pg.locator(".st-key-cc_lote_F2701 input")
+        await lote.fill("l-en-lab")
+        await lote.press("Tab")
+        await quieta(pg)
+        await pg.locator(".st-key-btn_est_F2701 button").click()
+        await quieta(pg)
+        cc = [c for c in app.tabla("control_calidad") if c["numero_factura"] == "F2701"]
+        ok("«Guardar» anota el lote con el material, todavía sin revisar",
+           len(cc) == 1 and cc[0].get("lote") == "L-EN-LAB" and cc[0].get("material") == "CR-39"
+           and not cc[0].get("resultado"), str(cc))
+        venta = next(v for v in app.tabla("ventas_facturacion") if v["numero_factura"] == "F2701")
+        ok("y el trabajo sigue igual", venta.get("estado_lab") == "En Laboratorio")
+
         print("\n== la pestaña del formato ==")
         await lateral.get_by_role("button", name=re.compile("Dirección Científica")).click()
         await quieta(pg)
@@ -164,6 +185,7 @@ async def main(url, app):
         f1 = next((f for f in filas if "F2702" in f), "")
         f3 = next((f for f in filas if "F2703" in f), "")
         f4 = next((f for f in filas if "F2706" in f), "")
+        f2 = next((f for f in filas if "F2701" in f), "")
         ok("un renglón por trabajo del mes", sum(1 for f in filas if re.search(r"F27\d\d", f)) == 4,
            "\n".join(filas[:6]))
         ok("ingreso = la venta, salida = la entrega", HOY.strftime("%d/%m/%Y") in f1
@@ -172,6 +194,10 @@ async def main(url, app):
         ok("el laboratorio y su registro sanitario", "FALCON" in f1 and REGISTRO in f1, f1)
         ok("sin registro anotado en el laboratorio: PENDIENTE", "QARZO" in f3 and "PENDIENTE" in f3, f3)
         ok("el material, sugerido de la descripción («POLY»)", "Policarbonato" in f1, f1)
+        ok("la lensometría ya es la fórmula solicitada, aun sin aprobar",
+           f1.count("OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00") == 2
+           and f3.count("OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00") == 2, f1)
+        ok("lo anotado en Control de Trabajos aparece aquí", "L-EN-LAB" in f2 and "CR-39" in f2, f2)
         ok("lo aprobado en Control de Trabajos aparece aquí, con la lensometría",
            "L-PRE" in f4 and f4.count("OD -2.00 -1.00 x 10°") == 2, f4)
 
@@ -188,7 +214,7 @@ async def main(url, app):
         await guardar(pg)
         ok("un trabajo que sigue en el laboratorio no se aprueba",
            "todavía no ha llegado del laboratorio" in await texto(pg)
-           and not [c for c in app.tabla("control_calidad") if c["numero_factura"] == "F2701"])
+           and not [c for c in app.tabla("control_calidad") if c["numero_factura"] == "F2701" and c.get("resultado")])
         await clic_celda(pg, 2, "Aprobado")
         await quieta(pg)
 
@@ -202,6 +228,22 @@ async def main(url, app):
         f1 = next((f for f in await filas_tabla(pg) if "F2702" in f), "")
         ok("y la lensometría es la fórmula solicitada", f1.count("OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00") == 2, f1)
 
+        print("\n== corregir la lensometría ==")
+        await clic_celda(pg, 3, "Lensometría", veces=2)
+        await pg.keyboard.press("Control+A")
+        await pg.keyboard.type("OD -2.00 -0.75 x 10° / OI -1.75 / ADD +2.00", delay=30)
+        await pg.keyboard.press("Enter")
+        await quieta(pg)
+        ok("al corregirla aparece «Guardar»", await guardar(pg))
+        cc = [c for c in app.tabla("control_calidad") if c["numero_factura"] == "F2703"]
+        ok("se guarda lo que midió el lente", len(cc) == 1
+           and cc[0].get("lensometria") == "OD -2.00 -0.75 x 10° / OI -1.75 / ADD +2.00"
+           and not cc[0].get("resultado"), str(cc))
+        f3 = next((f for f in await filas_tabla(pg) if "F2703" in f), "")
+        ok("y la tabla la muestra", "OD -2.00 -0.75 x 10°" in f3, f3)
+        ok("la de los demás sigue siendo la fórmula (no se guarda)",
+           not [c for c in app.tabla("control_calidad") if c.get("lensometria") and c["numero_factura"] != "F2703"])
+
         print("\n== para imprimir y archivar ==")
         async with pg.expect_download(timeout=60000) as espera:
             await pg.locator(".st-key-dc_desc_formato_cc button").click()
@@ -211,6 +253,7 @@ async def main(url, app):
                              ("las columnas", "LENSOMETRÍA"), ("el lote", "L-77"),
                              ("el material", "Policarbonato"), ("el registro sanitario", REGISTRO),
                              ("lo pendiente", "PENDIENTE"),
+                             ("la lensometría corregida", "-0.75 x 10°"),
                              ("el total", "Total: 4 trabajo(s) · 2 aprobado(s) · 2 sin aprobar"),
                              ("la firma del director", "T.P. 1022396649")):
             ok(f"el PDF trae {que}", buscado in papel, papel[:400] if que == "el título" else "")

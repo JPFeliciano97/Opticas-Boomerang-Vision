@@ -14,8 +14,9 @@ sys.path.insert(0, str(RAIZ))
 from comun import ok, terminar  # noqa: E402
 
 from nucleo.calidad import (CUMPLE, NO_CUMPLE, control_abierto, en_el_periodo,  # noqa: E402
-                            fila_formato, indicadores, material_de_descripcion, problema_aprobar,
-                            problema_control, ultimo_por_factura)
+                            fila_formato, indicadores, lensometria_a_guardar,
+                            material_de_descripcion, problema_aprobar, problema_control,
+                            ultimo_por_factura)
 
 print("== qué hace falta para guardarlo ==")
 ok("si cumple, el lote es lo único que se escribe", "lote" in (problema_control(CUMPLE, "  ", None) or ""))
@@ -72,7 +73,8 @@ ok("ingreso = venta, salida = entrega (sin la hora)", f["Fecha ingreso"] == "02/
    and f["Fecha de salida"] == "05/12/2026", str(f))
 ok("la fórmula solicitada, con la adición", f["Fórmula solicitada"] == "OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00")
 ok("sin registro sanitario anotado: PENDIENTE", f["Registro sanitario"] == "PENDIENTE")
-ok("sin aprobar, sin lensometría", f["Lensometría"] == "" and f["Aprobado"] is False and f["Resultado"] == "PENDIENTE")
+ok("la lensometría es, por defecto, la fórmula solicitada (aun sin aprobar)",
+   f["Lensometría"] == f["Fórmula solicitada"] and f["Aprobado"] is False and f["Resultado"] == "PENDIENTE")
 ok("el material sugerido de la descripción", f["Material"] == "Policarbonato")
 f = fila_formato(venta, {"resultado": CUMPLE, "lote": "L-9", "material": "1.67",
                          "registro_sanitario": "INVIMA X"}, "INVIMA NUEVO")
@@ -80,6 +82,14 @@ ok("aprobado: la lensometría es la misma fórmula", f["Lensometría"] == f["Fó
    and f["Aprobado"] is True and f["Resultado"] == "SÍ")
 ok("lo guardado manda sobre lo sugerido", f["Material"] == "1.67" and f["Lote"] == "L-9")
 ok("y el registro sanitario es el que tenía al aprobarlo", f["Registro sanitario"] == "INVIMA X")
+ok("si se corrigió, la lensometría guardada", fila_formato(
+    venta, {"lensometria": "OD -1.00 -0.75 x 180° / OI -1.25 / ADD +2.00"}, "")["Lensometría"]
+   == "OD -1.00 -0.75 x 180° / OI -1.25 / ADD +2.00")
+_formula = "OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00"
+ok("igual a la fórmula no se guarda (sigue a la fórmula)", lensometria_a_guardar(_formula, _formula) is None
+   and lensometria_a_guardar("od -1.00  -0.50 X 180° / oi -1.25 / add +2.00", _formula) is None)
+ok("vacía tampoco: vuelve a ser la fórmula", lensometria_a_guardar("  ", _formula) is None)
+ok("distinta se guarda tal cual", lensometria_a_guardar(" OD -1.00 -0.75 x 180° ", _formula) == "OD -1.00 -0.75 x 180°")
 ok("un rechazo dice NO", fila_formato(venta, {"resultado": NO_CUMPLE}, "")["Resultado"] == "NO")
 
 terminar()
