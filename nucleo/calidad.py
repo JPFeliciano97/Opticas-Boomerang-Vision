@@ -16,7 +16,7 @@ import re
 
 from nucleo.direccion import dia
 from nucleo.formato import formatear_entrega, formatear_numero_factura_display
-from nucleo.graduaciones import format_add, format_rx_ui
+from nucleo.graduaciones import _rx_a_numeros, format_add, format_rx_ui, interpretar_adicion
 
 CUMPLE = "CUMPLE"
 NO_CUMPLE = "NO CUMPLE"
@@ -177,3 +177,122 @@ def fila_formato(venta, control, registro_lab):
         "Aprobado": aprobado,
         "Resultado": "SÍ" if aprobado else "NO" if c.get("resultado") == NO_CUMPLE else "PENDIENTE",
     }
+
+
+# ---------------------------------------------------------------------
+# ¿El lente medido es el que se pidió? Tolerancias de un lente terminado
+# ---------------------------------------------------------------------
+# Las de la norma ANSI Z80.1 para lentes oftálmicos montados (la ISO
+# 21987 trae otras del mismo orden). Con lentes que vienen de 0,25 en 0,25
+# D, en la práctica: una esfera, un cilindro o una adición que difieren
+# en 0,25 D ya no cumplen; el eje se perdona más cuanto menos cilindro.
+# Son la referencia de la industria para decidir «cumple / no cumple»
+# con números y no a ojo.
+
+RESUMEN_TOLERANCIAS = (
+    "Tolerancias (ANSI Z80.1): esfera y cilindro ±0,13 D (una diferencia de 0,25 D ya no "
+    "cumple; algo más en fórmulas altas), adición ±0,12 D y eje de ±14° (cilindro de 0,25) "
+    "a ±2° (cilindro de más de 1,50).")
+
+
+def tolerancia_esfera(esfera):
+    return 0.13 if abs(esfera) <= 6.50 else round(abs(esfera) * 0.02, 2)
+
+
+def tolerancia_cilindro(cilindro):
+    c = abs(cilindro)
+    return 0.13 if c <= 2.00 else 0.15 if c <= 4.50 else round(c * 0.04, 2)
+
+
+def tolerancia_eje(cilindro):
+    c = abs(cilindro)
+    return 14 if c <= 0.25 else 7 if c <= 0.50 else 5 if c <= 0.75 else 3 if c <= 1.50 else 2
+
+
+def tolerancia_adicion(adicion):
+    return 0.12 if adicion <= 4.00 else 0.18
+
+
+# El cilindro escrito en positivo («-1.50 +0.75 x 180»): el mismo lente
+# que «-0.75 -0.75 x 90». En las facturas no hay ninguno (siempre se
+# escribe en negativo), pero una lensometría anotada a mano sí puede.
+_CIL_POSITIVO = re.compile(r"^\s*(?:[+-]?\s*\d[\d.,]*|N(?:EUTRO)?|PLANO)\s*\+\s*\d", re.I)
+_ETIQUETA = re.compile(r"^\s*(OD|OI|ADD|ADICI[OÓ]N)\b\s*[:.=]?\s*(.*)$", re.I | re.S)
+
+
+def _ojo_a_numeros(texto):
+    """(esfera, cilindro negativo, eje) de un ojo; None si no se lee."""
+    rx = _rx_a_numeros(texto)
+    if not rx or not _CIL_POSITIVO.match(str(texto or "")) or not rx[1]:
+        return rx
+    esfera, cilindro, eje = rx
+    return round(esfera - cilindro, 2), cilindro, (eje + 90) % 180 or 180
+
+
+def _adicion_a_numero(texto):
+    valor, fiable = interpretar_adicion(str(texto or "").strip())
+    try:
+        return float(valor) if fiable and valor else None
+    except ValueError:
+        return None
+
+
+def _partes_formula(texto):
+    """'OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00' → {'OD': ..., 'OI': ..., 'ADD': ...}
+    con cada ojo como (esfera, cilindro, eje) y la adición en número; lo que
+    no se pueda leer, None. Sin las etiquetas OD y OI, el primer ojo
+    escrito es el derecho y el segundo el izquierdo."""
+    out = {"OD": None, "OI": None, "ADD": None}
+    sueltos = []
+    for trozo in re.split(r"[/;\n]", str(texto or "")):
+        if not trozo.strip():
+            continue
+        m = _ETIQUETA.match(trozo)
+        if not m:
+            sueltos.append(trozo)
+        elif m.group(1).upper() in ("OD", "OI"):
+            out[m.group(1).upper()] = _ojo_a_numeros(m.group(2))
+        else:
+            out["ADD"] = _adicion_a_numero(m.group(2))
+    for trozo in sueltos:
+        libre = next((o for o in ("OD", "OI") if out[o] is None), None)
+        if libre:
+            out[libre] = _ojo_a_numeros(trozo)
+    return out
+
+
+def _txt(v, cero="neutra"):
+    return cero if not v else f"{v:+.2f} D"
+
+
+def fuera_de_tolerancia(formula, lensometria):
+    """
+    Lo que del lente medido (`lensometria`) se sale de la tolerancia
+    frente a lo pedido (`formula`), en frases cortas; [] si todo cumple o
+    si no se puede leer (entonces decide quien revisa).
+    """
+    pedida, medida = _partes_formula(formula), _partes_formula(lensometria)
+    problemas = []
+    for ojo in ("OD", "OI"):
+        p, m = pedida[ojo], medida[ojo]
+        if not p or not m:
+            continue
+        (pe, pc, pj), (me, mc, mj) = p, m
+        tol = tolerancia_esfera(pe)
+        if abs(me - pe) > tol + 1e-9:
+            problemas.append(f"{ojo} esfera: pedida {_txt(pe)}, medida {_txt(me)} (tolerancia ±{tol:.2f} D)")
+        tol = tolerancia_cilindro(pc)
+        if abs(mc - pc) > tol + 1e-9:
+            problemas.append(f"{ojo} cilindro: pedido {_txt(pc, 'sin cilindro')}, "
+                             f"medido {_txt(mc, 'sin cilindro')} (tolerancia ±{tol:.2f} D)")
+        if pc and mc:
+            dif = abs(pj - mj) % 180
+            dif = min(dif, 180 - dif)
+            tol = tolerancia_eje(pc)
+            if dif > tol:
+                problemas.append(f"{ojo} eje: pedido {pj}°, medido {mj}° (tolerancia ±{tol}°)")
+    pa, ma = pedida["ADD"], medida["ADD"]
+    if pa and ma is not None and abs(ma - pa) > tolerancia_adicion(pa) + 1e-9:
+        problemas.append(f"adición: pedida {_txt(pa)}, medida {_txt(ma)} "
+                         f"(tolerancia ±{tolerancia_adicion(pa):.2f} D)")
+    return problemas

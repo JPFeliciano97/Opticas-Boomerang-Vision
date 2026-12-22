@@ -244,6 +244,28 @@ async def main(url, app):
         ok("la de los demás sigue siendo la fórmula (no se guarda)",
            not [c for c in app.tabla("control_calidad") if c.get("lensometria") and c["numero_factura"] != "F2703"])
 
+        print("\n== un lente fuera de tolerancia no se aprueba ==")
+        t = await texto(pg)
+        ok("avisa que ese lente no cumple la fórmula, y en qué",
+           "1 lente no cumple la fórmula" in t and "#F2703" in t
+           and "OD cilindro: pedido -1.00 D, medido -0.75 D (tolerancia ±0.13 D)" in t, t[-1500:])
+        await escribir_lote(pg, 3, "l-99")
+        await clic_celda(pg, 3, "Aprobado")
+        await quieta(pg)
+        await guardar(pg)
+        t = await texto(pg)
+        ok("al aprobarlo, no deja: dice por qué y qué hacer",
+           "#F2703: no se puede aprobar, el lente no cumple la fórmula" in t
+           and "Control de Trabajos (❌ No cumple)" in t, t[-1500:])
+        cc = [c for c in app.tabla("control_calidad") if c["numero_factura"] == "F2703"]
+        ok("y no queda aprobado", len(cc) == 1 and not cc[0].get("resultado"), str(cc))
+        await clic_celda(pg, 3, "Aprobado")
+        await quieta(pg)
+        ok("sin marcar «Aprobado», el lote sí se guarda", await guardar(pg))
+        cc = [c for c in app.tabla("control_calidad") if c["numero_factura"] == "F2703"]
+        ok("con la lensometría que midió", len(cc) == 1 and cc[0].get("lote") == "L-99"
+           and not cc[0].get("resultado") and "-0.75 x 10°" in str(cc[0].get("lensometria")), str(cc))
+
         print("\n== para imprimir y archivar ==")
         # El clic de descarga vuelve a cargar la app: se espera a que
         # acabe antes del siguiente, o ese clic se pierde (pasó en el CI).
@@ -258,7 +280,9 @@ async def main(url, app):
                              ("lo pendiente", "PENDIENTE"),
                              ("la lensometría corregida", "-0.75 x 10°"),
                              ("el total", "Total: 4 trabajo(s) · 2 aprobado(s) · 2 sin aprobar"),
-                             ("la firma del director", "T.P. 1022396649")):
+                             ("la firma del director", "T.P. 1022396649"),
+                             ("el criterio de aprobación", "Criterio de aprobación"),
+                             ("las tolerancias", "adición ±0,12 D")):
             ok(f"el PDF trae {que}", buscado in papel, papel[:400] if que == "el título" else "")
         # El clic de descarga vuelve a cargar la app: se espera a que
         # acabe antes del siguiente, o ese clic se pierde (pasó en el CI).

@@ -114,8 +114,9 @@ from nucleo.registros import (AYUDA_CLASIFICACION, CLASIFICACIONES, DIAS_AVISO_E
                               TIPOS_MANTENIMIENTO, TIPOS_QUEJA, aviso_reporte, es_serio,
                               estado_equipo, estado_queja, problema_capacitacion,
                               problema_cierre, problema_evento, problema_queja, vence_queja)
-from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS, control_abierto,
-                            en_el_periodo, fila_formato, formula_solicitada,
+from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
+                            RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo, fila_formato,
+                            formula_solicitada, fuera_de_tolerancia,
                             indicadores as indicadores_calidad, lensometria_a_guardar,
                             lensometria_de, material_de_descripcion, problema_aprobar,
                             problema_control, ultimo_por_factura)
@@ -4933,6 +4934,9 @@ def pdf_formato_calidad(filas, periodo, establecimiento_json="{}", logo_path="lo
             pdf.set_xy(10, y + 2); pdf.set_font("helvetica", "", 8.5)
             pdf.cell(170, 5, f"Total: {len(filas)} trabajo(s) · {aprobados} aprobado(s) · "
                              f"{len(filas) - aprobados} sin aprobar")
+        pdf.set_xy(10, 201); pdf.set_font("helvetica", "", 6.5)
+        pdf.multi_cell(170, 3.2, legible_pdf(
+            "Criterio de aprobación: lensometría frente a la fórmula solicitada. " + RESUMEN_TOLERANCIAS))
         pdf.line(190, 200, 269, 200)
         pdf.set_xy(190, 201); pdf.set_font("helvetica", "", 7.5)
         celda_ajustada(pdf, 79, 4, legible_pdf(
@@ -11273,7 +11277,8 @@ elif modulo == "🔬 Control de Trabajos":
                                 # Qué se revisa, en la ayuda (ⓘ): a la vista
                                 # solo el registro sanitario.
                                 _revisa_cc = ("Se revisa: " + "; ".join(p.lower() for p in PUNTOS_VERIFICADOS)
-                                              + ". La fórmula, la DP y la altura son las de la factura.")
+                                              + ". La fórmula, la DP y la altura son las de la factura. "
+                                              + RESUMEN_TOLERANCIAS)
                                 if _rs_cc:
                                     q1.markdown(f"**🔍 Control de calidad** · Registro sanitario de "
                                                 f"{_lab_cc}: **{_rs_cc}**", help=_revisa_cc)
@@ -15826,7 +15831,8 @@ elif modulo == "⚕️ Dirección Científica":
             "**Aprobado**: también se hace en Control de Trabajos al recibir el trabajo.",
             help="Ingreso: la fecha de la venta. Salida: la de entrega. Fórmula y laboratorio: "
                  "los de la factura. Registro sanitario: el del laboratorio (⚙️ Configuración › "
-                 "Laboratorios). El material viene sugerido cuando la factura lo dice.")
+                 "Laboratorios). El material viene sugerido cuando la factura lo dice. "
+                 + RESUMEN_TOLERANCIAS + " Un lente que se sale no se puede aprobar.")
         for _err_cc in st.session_state.pop("dc_cc_errores", []):
             st.error(f"⚠️ {_err_cc}")
         if not _hay_cc_dc:
@@ -15841,6 +15847,20 @@ elif modulo == "⚕️ Dirección Científica":
                          for v in _vent_cc]
             _mat_cc = list(MATERIALES) + sorted(
                 {f["Material"] for f in _filas_cc if f["Material"]} - set(MATERIALES))
+            # Los que, según la lensometría anotada, el lente no es el que
+            # se pidió: tienen que volver al laboratorio.
+            _fuera_cc = [(f["Factura"], f["Aprobado"],
+                          fuera_de_tolerancia(f["Fórmula solicitada"], f["Lensometría"]))
+                         for f in _filas_cc]
+            _fuera_cc = [x for x in _fuera_cc if x[2]]
+            if _fuera_cc:
+                st.warning(
+                    f"⚠️ **{len(_fuera_cc)}{pl(len(_fuera_cc), ' lente(s)')} no "
+                    f"{'cumple' if len(_fuera_cc) == 1 else 'cumplen'} la fórmula** según la "
+                    "lensometría anotada. Se devuelve al laboratorio en 📦 Control de Trabajos "
+                    "(❌ No cumple), o se corrige la lensometría si se anotó mal.\n\n"
+                    + "\n".join(f"- **#{fa}**{' (marcado aprobado)' if apr else ''}: {'; '.join(p)}"
+                                 for fa, apr, p in _fuera_cc))
             # Sin material, en blanco (y no «None» en gris).
             _df_cc = pd.DataFrame(_filas_cc).drop(columns=["Resultado"])
             _df_cc["Material"] = _df_cc["Material"].map(lambda m: m or CELDA_SIN_ELEGIR)
@@ -15894,6 +15914,14 @@ elif modulo == "⚕️ Dirección Científica":
                             continue
                     if _apr_n and not _lote_n:
                         _errores_cc.append(f"#{_fac_d_cc}: un trabajo aprobado tiene que tener su lote.")
+                        continue
+                    _fuera_n = _apr_n and _lenso_n and fuera_de_tolerancia(
+                        formula_solicitada(_v_cc), _lenso_n)
+                    if _fuera_n:
+                        _errores_cc.append(
+                            f"#{_fac_d_cc}: no se puede aprobar, el lente no cumple la fórmula "
+                            f"({'; '.join(_fuera_n)}). Se devuelve al laboratorio en 📦 Control "
+                            "de Trabajos (❌ No cumple), o se corrige la lensometría si se anotó mal.")
                         continue
                     _lab_cc_d = str(_v_cc.get("laboratorio") or "").strip().upper()
                     _datos_cc = {"lote": _lote_n or None, "material": _mat_n or None,
