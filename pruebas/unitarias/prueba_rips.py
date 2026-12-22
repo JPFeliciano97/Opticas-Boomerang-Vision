@@ -16,7 +16,8 @@ from comun import ok, terminar  # noqa: E402
 
 from nucleo.rips import (CODIGOS, MUNICIPIOS, SUGERIDOS, armar_rips,  # noqa: E402
                          aviso_tipo_documento, cie10_rips, codigo_municipio,
-                         con_sugeridos, consultas_del_periodo, faltan_codigos, fecha_hora_rips, opciones)
+                         con_sugeridos, consultas_del_periodo, faltan_codigos, fecha_hora_rips, meses_sin_rips,
+                         opciones)
 
 D = datetime.date
 # Los sugeridos (de las tablas de SISPRO) y un código de habilitación de
@@ -120,5 +121,13 @@ ok("aunque en la historia diga otra persona, o nadie",
 ok("sin pago moderador", c[0]["valorPagoModerador"] == 0 and c[0]["numFEVPagoModerador"] is None)
 texto = json.dumps(rips, ensure_ascii=False)
 ok("se escribe como JSON con null de verdad", '"numFactura": null' in texto and '"codigoVIDA": null' in texto)
+
+print("\n== los meses que deben su RIPS ==")
+import datetime as _dt  # noqa: E402
+_hoy = _dt.date(2026, 12, 22)
+ok("todos los meses cerrados con consultas y sin RIPS, del más viejo al más nuevo",
+   meses_sin_rips({"2026-08", "2026-09", "2026-11", "2026-12"}, {"2026-09"}, _hoy) == ["2026-08", "2026-11"])
+ok("el mes en curso todavía no se debe", meses_sin_rips({"2026-12"}, set(), _hoy) == [])
+ok("con todo generado, nada", meses_sin_rips({"2026-10", "2026-11"}, {"2026-10", "2026-11"}, _hoy) == [])
 
 terminar()
