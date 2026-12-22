@@ -15255,10 +15255,11 @@ elif modulo == "⚕️ Dirección Científica":
         if _hay_cc_dc:
             _ind_cc = indicadores_calidad(_controles_dc, _entregados_mes)
             _devueltos_mes = [c for c in _controles_mes if c.get("resultado") == NO_CUMPLE]
-            e1.metric("🔍 Con control de calidad",
+            e1.metric("🔍 Revisadas",
                       f"{_ind_cc['con_control']} de {_ind_cc['entregados']}",
-                      help="Las entregadas en el mes cuyo último control de calidad dice que cumple.")
-            e2.metric("↩️ Devueltas al laboratorio", len(_devueltos_mes),
+                      help="Las entregadas en el mes con control de calidad: su último control "
+                           "dice que cumple.")
+            e2.metric("↩️ Devueltas", len(_devueltos_mes),
                       help="Controles del mes que no cumplieron: el trabajo volvió al laboratorio.")
             if _ind_cc["sin_control"]:
                 st.caption("⚠️ Entregadas sin control de calidad: " + ", ".join(
