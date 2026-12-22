@@ -115,7 +115,7 @@ async def main(url):
         await caja.fill(numero)
         await caja.press("Enter")
         await quieta(pg)
-        await escribir(pg, "Altura focal:", "18,5")
+        await escribir(pg, "Altura focal", "18,5")
         await pg.get_by_role("button", name=re.compile(f"Guardar #")).first.click()
         await quieta(pg)
         venta = next(v for v in datos_actuales()["ventas_facturacion"]
