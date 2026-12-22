@@ -35,6 +35,10 @@ from nucleo.direccion import (BOGOTA, dia, diagnosticos_de_historia, edad_en,
                               tipo_documento_probable)
 
 PAIS_COLOMBIA = "170"
+# Soacha: donde queda la óptica y donde vive la mayoría de los pacientes
+# (son también los 5 primeros dígitos de su código de habilitación). Es el
+# municipio que viene puesto en el Consultorio; se cambia si vive en otro.
+MUNICIPIO_DE_LA_OPTICA = "25754"
 VERSION_DOCUMENTO = "Documento Técnico 1, versión 001 (4 de junio de 2026)"
 
 # El tipo de documento del profesional que atendió: solo estos (campo C15).

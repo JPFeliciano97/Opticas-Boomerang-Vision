@@ -27,7 +27,7 @@ from comun import (DATOS, app_corriendo, entrar, exige_navegador, ok,  # noqa: E
                    poner_fecha, quieta, terminar)
 
 DOC = "88100001"
-COLUMNAS = {"pacientes": ("tipo_documento", "sexo", "estado_civil"),
+COLUMNAS = {"pacientes": ("tipo_documento", "sexo", "estado_civil", "cod_municipio_residencia"),
             "historias_clinicas": ("profesional", "profesional_usuario", "av_sc_od", "av_sc_oi",
                                    "av_od", "av_oi", "av_cerca_od", "av_cerca_oi", "diagnostico",
                                    "valor_consulta"),
@@ -88,6 +88,8 @@ async def main(url, app):
            "CC · Cédula de ciudadanía (deducido)" in tipo, tipo)
         await elegir(pg, "sexo_input", "^Mujer$")
         await elegir(pg, "est_civil_input", "CASADO")
+        muni = await valor(pg, "muni_input")
+        ok("el municipio viene puesto en Soacha, donde queda la óptica", "SOACHA" in muni and "25754" in muni, muni)
 
         print("\n== refracción ==")
         await pg.get_by_role("button", name=re.compile("Siguiente: .*Refracción")).click()
@@ -159,9 +161,12 @@ async def main(url, app):
            str({k: pac.get(k) for k in COLUMNAS["pacientes"]}))
         ok("y el tipo de documento deducido no se guarda como si lo hubieran elegido",
            pac.get("tipo_documento") is None)
+        ok("sin tocarlo, el municipio queda en Soacha (para el RIPS)",
+           pac.get("cod_municipio_residencia") == "25754", str(pac.get("cod_municipio_residencia")))
         ok("el formulario queda limpio para el siguiente",
            await pg.locator('input[aria-label="Documento *"]').first.input_value() == ""
-           and await valor(pg, "sexo_input") == "" and await chips(pg) in ([], ["Z01.0 · Examen de ojos y de la visión (sin defecto refractivo)"]))
+           and await valor(pg, "sexo_input") == "" and "SOACHA" in await valor(pg, "muni_input")
+           and await chips(pg) in ([], ["Z01.0 · Examen de ojos y de la visión (sin defecto refractivo)"]))
 
         print("\n== editar la historia ==")
         await pg.get_by_role("tab", name=re.compile("Editar Historia")).click()
