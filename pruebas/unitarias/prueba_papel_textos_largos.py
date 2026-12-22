@@ -144,6 +144,21 @@ exec(next(t for t in trozos if t.lstrip().startswith(("@st.cache_data(ttl=300, s
 ns_l["pdf_listado_calidad"](tuple([fila] * 15), "Diciembre 2026", "{}")
 ok("y en el listado ningún texto se sale de su casilla", not pdf_l.desbordes, str(pdf_l.desbordes[:4]))
 
+print("\n== el formato de control de calidad del mes ==")
+fila_f = ("21/12/2026", "24/12/2026", "5612", "OD -10.25 -2.50 x 175° / OI -9.75 -2.25 x 5° / ADD +3.00",
+          "LABORATORIO OFTALMICO DEL SUR", "INVIMA 2019DM-0012345-R1", "L-2026-0457-AB",
+          "OD -10.25 -2.50 x 175° / OI -9.75 -2.25 x 5° / ADD +3.00", "Policarbonato", "SÍ")
+datos_f = ns["pdf_formato_calidad"](tuple([fila_f] * 31), "Diciembre 2026", "{}")
+paginas_f = datos_f.count(b"/Type /Page") - datos_f.count(b"/Type /Pages")
+ok("31 trabajos, en 3 hojas de 15", paginas_f == 3, str(paginas_f))
+pathlib.Path(os.environ.get("BV_SALIDA_PAPEL", "/nonexistent")).is_dir() and (
+    pathlib.Path(os.environ["BV_SALIDA_PAPEL"]) / "formato_calidad.pdf").write_bytes(datos_f)
+pdf_f = PapelQueMide(orientation="L", unit="mm", format="Letter")
+ns_f = dict(ns, FPDFLegible=lambda *a, **k: pdf_f)
+exec(next(t for t in trozos if re.search(r"^def pdf_formato_calidad\(", t, re.M)), ns_f)
+ns_f["pdf_formato_calidad"](tuple([fila_f] * 15), "Diciembre 2026", "{}")
+ok("y en el formato ningún texto se sale de su casilla", not pdf_f.desbordes, str(pdf_f.desbordes[:4]))
+
 print("\n== las letras que no son de la máquina de escribir ==")
 # 1.025 facturas del cuaderno viejo traen la raya «—» en la descripción, y
 # del teléfono llegan comillas “ ”, puntos suspensivos «…» y emojis. Con

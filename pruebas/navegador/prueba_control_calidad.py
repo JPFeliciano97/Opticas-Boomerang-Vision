@@ -175,8 +175,11 @@ async def main(url, app):
            and REGISTRO in lista and "NO CUMPLE" in lista)
         ok("y el total al pie", "Total: 2 control(es) · 1 cumplen · 1 devuelto(s)" in lista,
            lista[lista.find("Total"):][:80])
-        ok("el listado también se imprime desde aquí",
-           await pg.frame_locator("iframe").locator("button", has_text="Imprimir listado").count() == 1)
+        # Hay más de un panel de impresión en Dirección Científica: se busca en todos.
+        _marcos = pg.frame_locator("iframe")
+        _botones = [await _marcos.nth(i).locator("button", has_text="Imprimir listado").count()
+                    for i in range(await pg.locator("iframe").count())]
+        ok("el listado también se imprime desde aquí", sum(_botones) == 1, str(_botones))
         async with pg.expect_download(timeout=60000) as espera:
             await pg.get_by_role("button", name=re.compile("Formatos de control de calidad del mes")).click()
         papel = texto_de_pdf(pathlib.Path(await (await espera.value).path()).read_bytes())

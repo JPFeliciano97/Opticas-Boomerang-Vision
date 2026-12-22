@@ -13,7 +13,8 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.calidad import (CUMPLE, NO_CUMPLE, en_el_periodo, indicadores,  # noqa: E402
+from nucleo.calidad import (CUMPLE, NO_CUMPLE, control_abierto, en_el_periodo,  # noqa: E402
+                            fila_formato, indicadores, material_de_descripcion, problema_aprobar,
                             problema_control, ultimo_por_factura)
 
 print("== qué hace falta para guardarlo ==")
@@ -40,5 +41,45 @@ ok("sin control: el rechazado y el que nunca se revisó", i["sin_control"] == ["
 ok("los rechazos, por laboratorio", i["rechazos"] == {"FALCON": ["EJE"], "QARZO": ["RAYA"]}, str(i["rechazos"]))
 ok("los del mes, en hora Colombia",
    [x["id"] for x in en_el_periodo(r, datetime.date(2026, 12, 11), datetime.date(2026, 12, 15))] == [2])
+
+print("\n== el material, de la descripción de la factura ==")
+for desc, esperado in (("LENTES POLY AR BLUE", "Policarbonato"), ("LENTE POLICARBONATO", "Policarbonato"),
+                       ("CR BLANCO AR", "CR-39"), ("LENTES CR-39", "CR-39"), ("LENTES 1,60 AR", "1.60"),
+                       ("LENTES 1.6 AR", "1.60"), ("ALTO INDICE 1.67", "1.67"), ("1.74 AR", "1.74"),
+                       ("MONTURA REF. DZM110", None), (None, None)):
+    ok(f"«{desc}» → {esperado}", material_de_descripcion(desc) == esperado, str(material_de_descripcion(desc)))
+ok("un precio no es un índice («1.600.000»)", material_de_descripcion("PROMO 1.600.000") is None)
+ok("si dice dos materiales, no se adivina", material_de_descripcion("POLY O 1.60") is None)
+
+print("\n== qué control se completa y qué se puede aprobar ==")
+ok("el pendiente (lote anotado antes de revisar) se completa", control_abierto({"id": 1, "resultado": None})["id"] == 1)
+ok("el aprobado se corrige en su misma fila", control_abierto({"id": 2, "resultado": CUMPLE})["id"] == 2)
+ok("tras un rechazo, el lente que llega es otro: fila nueva", control_abierto({"id": 3, "resultado": NO_CUMPLE}) is None)
+ok("sin control, fila nueva", control_abierto(None) is None)
+ok("lo que sigue en el laboratorio no se aprueba", "no ha llegado" in (problema_aprobar("En Laboratorio", "L1") or ""))
+ok("ni lo que no se ha enviado", "no ha llegado" in (problema_aprobar("Pendiente de enviar", "L1") or ""))
+ok("sin lote, tampoco", "lote" in (problema_aprobar("Recibido en Óptica", " ") or ""))
+ok("recibido o entregado, con lote, sí", problema_aprobar("Recibido en Óptica", "L1") is None
+   and problema_aprobar("Entregado", "L1") is None)
+
+print("\n== la fila del formato ==")
+venta = {"numero_factura": "5612", "fecha_venta": "2026-12-02T10:00:00-05:00",
+         "fecha_entrega": "2026-12-05 17:30", "rx_final_od": "-1.00 -0.50 x 180",
+         "rx_final_oi": "-1.25", "adicion": "+2.00", "laboratorio": "falcon",
+         "descripcion": "LENTES POLY AR"}
+f = fila_formato(venta, None, "")
+ok("ingreso = venta, salida = entrega (sin la hora)", f["Fecha ingreso"] == "02/12/2026"
+   and f["Fecha de salida"] == "05/12/2026", str(f))
+ok("la fórmula solicitada, con la adición", f["Fórmula solicitada"] == "OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00")
+ok("sin registro sanitario anotado: PENDIENTE", f["Registro sanitario"] == "PENDIENTE")
+ok("sin aprobar, sin lensometría", f["Lensometría"] == "" and f["Aprobado"] is False and f["Resultado"] == "PENDIENTE")
+ok("el material sugerido de la descripción", f["Material"] == "Policarbonato")
+f = fila_formato(venta, {"resultado": CUMPLE, "lote": "L-9", "material": "1.67",
+                         "registro_sanitario": "INVIMA X"}, "INVIMA NUEVO")
+ok("aprobado: la lensometría es la misma fórmula", f["Lensometría"] == f["Fórmula solicitada"]
+   and f["Aprobado"] is True and f["Resultado"] == "SÍ")
+ok("lo guardado manda sobre lo sugerido", f["Material"] == "1.67" and f["Lote"] == "L-9")
+ok("y el registro sanitario es el que tenía al aprobarlo", f["Registro sanitario"] == "INVIMA X")
+ok("un rechazo dice NO", fila_formato(venta, {"resultado": NO_CUMPLE}, "")["Resultado"] == "NO")
 
 terminar()
