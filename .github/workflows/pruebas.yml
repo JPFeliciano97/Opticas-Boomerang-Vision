@@ -49,6 +49,11 @@ jobs:
       - name: Instalar dependencias
         run: pip install -r requirements.txt -r respaldo/requirements.txt
 
+      # La prueba del papel lee el PDF para comprobar que la raya «—» y
+      # las comillas salen escritas (sin pdftotext dice «NO SE PUDO»).
+      - name: Leer los PDF de las facturas
+        run: sudo apt-get install -y --no-install-recommends poppler-utils
+
       - name: Correr las pruebas unitarias
         run: python3 pruebas/ejecutar.py --unitarias
 
