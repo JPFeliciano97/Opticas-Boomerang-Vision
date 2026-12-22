@@ -129,7 +129,7 @@ from nucleo.direccion import (CAMPOS_AUDITADOS, CAMPOS_FASE_33, ESTADOS_CIVILES,
 from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
                             datos_de_la_otra_ficha, grupos_de_fichas_repetidas,
                             lo_que_falta, problema_en_ficha, proponer_documento)
-from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,
+from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.frecuentes import pagos_frecuentes
@@ -8140,8 +8140,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                     # formulario lo enseñe.
                     _dinero_upd, _problema_dinero = {}, None
                     if _dinero_e:
-                        _dinero_upd = {"metodo_pago": e_metodo,
-                                       "total": int(e_total), "subtotal": int(e_total)}
+                        # El descuento que se dio se conserva: el subtotal
+                        # es el total más el descuento (y si el total no
+                        # cambia, no se escriben).
+                        _dinero_upd = {"metodo_pago": e_metodo, **total_corregido(venta_e, e_total)}
                         if _abono_ed:
                             _ab_cambios, _problema_dinero = abono_desde_inicial(
                                 e_total, e_inicial, _cobrado_e)

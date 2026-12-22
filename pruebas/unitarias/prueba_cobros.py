@@ -14,7 +14,7 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,  # noqa: E402
+from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido,  # noqa: E402
                            cobros_vigentes, recargo_de)
 
 # Factura de 500.000: abonó 200.000 al comprar y después cobró 100.000.
@@ -69,5 +69,15 @@ c, p = abono_desde_inicial(500000, 500000, 0)
 ok("sin cobros, puede llegar justo al total", c == {"abono": 500000, "saldo": 0}, str(c))
 c, p = abono_desde_inicial(500000, -1000, 0)
 ok("ni negativo", c is None, str(p))
+
+print("\n== corregir el total de una factura con descuento ==")
+_v = {"subtotal": 120000, "descuento": 30000, "total": 90000}
+ok("si el total no cambia (se corrigió otra cosa), no se tocan ni el total ni el subtotal",
+   total_corregido(_v, 90000) == {})
+ok("si cambia, el descuento se conserva y el subtotal es total + descuento",
+   total_corregido(_v, 100000) == {"total": 100000, "subtotal": 130000}, str(total_corregido(_v, 100000)))
+ok("y en el papel la cuenta da: subtotal − descuento = total",
+   total_corregido(_v, 100000)["subtotal"] - _v["descuento"] == 100000)
+ok("sin descuento, subtotal = total", total_corregido({"total": 50000}, 60000) == {"total": 60000, "subtotal": 60000})
 
 terminar()
