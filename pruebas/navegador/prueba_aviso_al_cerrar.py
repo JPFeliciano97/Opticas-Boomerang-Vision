@@ -36,6 +36,13 @@ async def main(url):
         await nombre.press("Tab")
         await quieta(pg)
         ok("con un nombre a medio registrar, avisa antes de cerrar", await pg.evaluate(AVISO))
+        # Y junto al botón de guardar (pestaña de cierre), lo que la historia
+        # clínica pide y aún no está. La base de prueba no tiene las columnas
+        # de sexo y estado civil (fase 33): esas no se piden aquí.
+        pide = await pg.get_by_text("La historia clínica pide también").all_inner_texts()
+        ok("recuerda la identificación que falta (sin frenar el guardado)",
+           len(pide) == 1 and all(x in pide[0] for x in ("fecha de nacimiento", "ocupación",
+                                                          "dirección")), str(pide))
         await nombre.fill("")
         await nombre.press("Tab")
         await quieta(pg)

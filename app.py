@@ -5967,6 +5967,19 @@ if modulo == "👨‍⚕️ Consultorio":
             st.warning(f"⚠️ **Falta la D.P. de {' y '.join(_dnp_faltan)}** (en 🔬 Refracción, "
                        f"la de cada ojo: p. ej. 31/31). Sin ella, la orden del "
                        f"laboratorio sale incompleta.")
+        # La identificación que pide la historia clínica (Res. 1995 de
+        # 1999, art. 10). Se recuerda lo que falta, sin frenar: el estado
+        # civil, por ejemplo, no se había anotado en ninguna consulta del
+        # último año, y la Dirección Científica lo cuenta como faltante.
+        _ident_faltan = [nombre_d for nombre_d, vacio in (
+            ("fecha de nacimiento", not fecha_nacimiento),
+            ("sexo", _hay_f33_pac and not sexo),
+            ("estado civil", _hay_f33_pac and not estado_civil),
+            ("ocupación", not str(ocupacion or "").strip()),
+            ("dirección", not str(direccion or "").strip())) if vacio]
+        if _ident_faltan and (nombre or documento):
+            st.caption("📝 La historia clínica pide también " + ", ".join(_ident_faltan)
+                       + f" (en {TAB_ADM}). Se puede guardar sin ellos.")
 
         st.markdown("<br>", unsafe_allow_html=True)
         if st.button("💾 Guardar Historia Clínica", type="primary", width="stretch"):
