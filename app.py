@@ -10408,9 +10408,22 @@ elif modulo == "🔬 Control de Trabajos":
         # solo «más de 60 días sin entregar» no distinguía un trabajo que
         # nadie mandó al laboratorio de uno que el cliente no ha recogido,
         # y con ese límite, de 10 trabajos parados avisaba de uno.
-        # Lo parado y el avance en lote, cada uno en una línea, lado a lado:
-        # el detalle se abre al tocarlos.
-        _av_par, _av_lote = st.columns(2)
+        # Lo parado y el avance en lote, cada uno en una línea (lado a lado
+        # si están los dos; si no, a todo lo ancho): el detalle se abre al
+        # tocarlos. La tanda que llega o sale junta de un laboratorio:
+        _activos_lote = list(_trabajos_cacheados(TRAB_POR_ENTREGAR, ""))
+        _lote = {
+            "📥 Llegaron del laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_EN_LAB),
+                                            TRAB_RECIBIDO, "recibidos en la óptica"),
+            "📤 Salen para el laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_PENDIENTE),
+                                             TRAB_EN_LAB, "enviados al laboratorio"),
+        }
+        _n_lab = sum(len(v) for v in _lote["📥 Llegaron del laboratorio"][0].values())
+        _n_env = sum(len(v) for v in _lote["📤 Salen para el laboratorio"][0].values())
+        if _parados and (_n_lab or _n_env):
+            _av_par, _av_lote = st.columns(2)
+        else:
+            _av_par = _av_lote = st.columns(1)[0]
         if _parados:
             _por_paso = {}
             for _t, (_paso, _) in _parados:
@@ -10472,15 +10485,6 @@ elif modulo == "🔬 Control de Trabajos":
             }).eq("numero_factura", trab["numero_factura"]).execute()
             anotar_cambios("ventas_facturacion", trab["numero_factura"], trab, _cambio)
 
-        _activos_lote = list(_trabajos_cacheados(TRAB_POR_ENTREGAR, ""))
-        _lote = {
-            "📥 Llegaron del laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_EN_LAB),
-                                            TRAB_RECIBIDO, "recibidos en la óptica"),
-            "📤 Salen para el laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_PENDIENTE),
-                                             TRAB_EN_LAB, "enviados al laboratorio"),
-        }
-        _n_lab = sum(len(v) for v in _lote["📥 Llegaron del laboratorio"][0].values())
-        _n_env = sum(len(v) for v in _lote["📤 Salen para el laboratorio"][0].values())
         if _n_lab or _n_env:
             with _av_lote.expander(f"⚡ Avanzar varios a la vez · {_n_lab} en el laboratorio, "
                                    f"{_n_env} por enviar"):
@@ -10590,9 +10594,9 @@ elif modulo == "🔬 Control de Trabajos":
                             f' font-size:0.8em; letter-spacing:0.6px; margin-left:8px;">'
                             f'⏳ {_dias_ab} DÍAS · {_parado_t[1]}</span>')
                     st.markdown(
-                        f'<div style="height:6px; background:{border_color}; border-radius:3px;'
-                        f' margin:0 0 12px 0;"></div>'
-                        f'<div style="margin-bottom:10px;">'
+                        f'<div style="height:4px; background:{border_color}; border-radius:2px;'
+                        f' margin:0 0 10px 0;"></div>'
+                        f'<div style="margin-bottom:6px;">'
                         f'<span style="background-color:{badge_bg}; color:{badge_fg}; padding:4px 12px;'
                         f' border-radius:20px; font-weight:700; font-size:0.8em; letter-spacing:0.6px;">'
                         f'{est_act.upper()}</span>{_sello_viejo}</div>',
@@ -10853,8 +10857,8 @@ elif modulo == "🔬 Control de Trabajos":
                                                 f"{_lab_cc}: **{_rs_cc}**", help=_revisa_cc)
                                 else:
                                     q1.markdown("**🔍 Control de calidad**", help=_revisa_cc)
-                                    q1.caption(f"⚠️ {_lab_cc or 'Sin laboratorio'}: sin registro sanitario "
-                                               f"(⚙️ Configuración › Laboratorios). Se puede guardar igual.")
+                                    q1.caption(f"⚠️ {_lab_cc or 'Sin laboratorio'} sin registro sanitario "
+                                               f"· se anota en ⚙️ Configuración › Laboratorios")
 
                                 def _guardar_cc(resultado, motivo=None):
                                     _fila_cc = {
