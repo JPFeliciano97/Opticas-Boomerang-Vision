@@ -56,6 +56,33 @@ CODIGOS = (
 )
 
 
+# Los municipios de la zona con su código DANE (DIVIPOLA). PROVISIONAL:
+# se reemplaza por la tabla «Municipio» de SISPRO en cuanto esté. Otro
+# municipio se puede escribir con su código de 5 dígitos.
+MUNICIPIOS = {
+    "25754": "SOACHA", "11001": "BOGOTÁ, D.C.", "25740": "SIBATÉ", "25312": "GRANADA",
+    "25290": "FUSAGASUGÁ", "25743": "SILVANIA", "25473": "MOSQUERA", "25286": "FUNZA",
+    "25430": "MADRID", "25269": "FACATATIVÁ", "25175": "CHÍA", "25307": "GIRARDOT",
+}
+
+
+def nombre_municipio(codigo):
+    """'25754' → 'SOACHA (25754)'; un código que no está en la lista, tal cual."""
+    c = str(codigo or "").strip()
+    return f"{MUNICIPIOS[c]} ({c})" if c in MUNICIPIOS else c
+
+
+def codigo_municipio(texto):
+    """De lo que se eligió o se escribió, el código de 5 dígitos; None si no lo es."""
+    t = str(texto or "").strip()
+    if t in MUNICIPIOS:
+        return t
+    for cod, nombre in MUNICIPIOS.items():
+        if t.upper() in (nombre, f"{nombre} ({cod})"):
+            return cod
+    return t if len(t) == 5 and t.isdigit() else None
+
+
 def faltan_codigos(cfg):
     """Los ajustes que faltan para poder armar el RIPS."""
     return [etiqueta for clave, etiqueta, _ in CODIGOS if not str((cfg or {}).get(clave) or "").strip()]

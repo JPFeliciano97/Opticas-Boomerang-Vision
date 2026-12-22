@@ -51,6 +51,7 @@ TABLAS_RESPALDO = (
     ("equipos",                   "Equipos",                 "Negocio"),
     ("mantenimientos_equipo",     "MantenimientosEquipo",    "Negocio"),
     ("capacitaciones",            "Capacitaciones",          "Negocio"),
+    ("rips_reportados",           "RipsReportados",          "Negocio"),
     ("facturas_laboratorio",      "FacturasLaboratorio",     "Negocio"),
     ("pagos_laboratorio",         "PagosLaboratorio",        "Negocio"),
     ("registro_legado",           "RegistroLegado",          "Negocio"),
