@@ -19,13 +19,17 @@ Lo que dice el documento y se sigue aquí al pie de la letra:
   · Lo que no se tenga va en null (cadenas) o 0 (números).
   · Los consecutivos empiezan en 1 y no se repiten.
 
-Lo que el documento NO dice, porque está en las tablas de referencia de
-web.sispro.gov.co (tipo de usuario, modalidad, grupo de servicios,
-servicio, finalidad, causa, tipo de diagnóstico, concepto de recaudo,
-zona, sí/no): son ajustes de la óptica (CODIGOS). Mientras falte alguno,
-no se arma el archivo: un RIPS con un código adivinado lo rechaza el MUV.
+Lo que el documento remite a las tablas de referencia de SISPRO (tipo de
+usuario, modalidad, grupo, servicio, finalidad, causa, concepto de
+recaudo, CUPS, zona, sí/no, municipios) sale de nucleo/datos/
+rips_tablas.json, sacado de las tablas oficiales. Son ajustes de la
+óptica con un valor sugerido; mientras falte alguno o no esté en su
+tabla (el código de habilitación, por ejemplo), no se arma el archivo.
 """
+import json
+import pathlib
 from datetime import datetime
+import re
 
 from nucleo.direccion import (BOGOTA, dia, diagnosticos_de_historia, edad_en,
                               tipo_documento_probable)
@@ -36,56 +40,97 @@ VERSION_DOCUMENTO = "Documento Técnico 1, versión 001 (4 de junio de 2026)"
 # El tipo de documento del profesional que atendió: solo estos (campo C15).
 TIPOS_DOC_PROFESIONAL = ("CC", "CE", "CD", "PA", "SC", "PE", "DE", "PT")
 
-# (clave, qué es, de dónde sale). Se guardan en la configuración de la app.
+# Las tablas de referencia de SISPRO que usa el RIPS de consultas, tal
+# como las publica el Ministerio (ver «fuente» dentro del archivo).
+TABLAS = json.loads((pathlib.Path(__file__).parent / "datos" / "rips_tablas.json")
+                    .read_text(encoding="utf-8"))
+
+# (clave, qué es, tabla de SISPRO o None, valor sugerido). Se guardan en la
+# configuración de la app. Los sugeridos salen de las tablas: particular
+# (12), intramural (01), consulta externa (01), optometría (337),
+# diagnóstico (15), enfermedad general (38), no aplica pago moderador
+# (05), consulta de primera vez (890207) y de control (890307) por
+# optometría, «NO» en la tabla de sí/no y zona urbana (02).
 CODIGOS = (
-    ("nit", "NIT de la óptica, sin dígito de verificación",
-     "El de la factura; debe estar en la tabla IPSCodHabilitación."),
-    ("cod_prestador", "Código de habilitación (12 dígitos)", "El del REPS."),
-    ("tipo_usuario", "Tipo de usuario de un paciente particular", "Tabla RIPSTipoUsuarioVersion2."),
-    ("modalidad", "Modalidad del grupo de servicios", "Tabla ModalidadAtencion."),
-    ("grupo_servicios", "Grupo de servicios", "Tabla GrupoServicios."),
-    ("cod_servicio", "Código del servicio habilitado (optometría)", "Tabla Servicios; el del REPS."),
-    ("finalidad", "Finalidad de la consulta", "Tabla RIPSFinalidadConsultaVersion2."),
-    ("causa", "Causa que motiva la atención", "Tabla RIPSCausaExternaVersion2."),
-    ("tipo_diagnostico", "Tipo de diagnóstico principal", "Tabla RIPSTipoDiagnosticoPrincipalVersion2."),
-    ("concepto_recaudo", "Concepto de recaudo (sin pago moderador)", "Tabla conceptoRecaudo."),
-    ("cups_primera_vez", "CUPS de la consulta de primera vez", "Tabla CUPSRips."),
-    ("cups_control", "CUPS de la consulta de control", "Tabla CUPSRips."),
-    ("incapacidad_no", "«No» en la tabla de sí/no", "Tabla LstSiNo."),
-    ("zona_urbana", "Zona territorial urbana", "Tabla ZonaVersion2."),
+    ("nit", "NIT de la óptica, sin dígito de verificación", None, "1022396649"),
+    ("cod_prestador", "Código de habilitación del REPS (12 dígitos)", None, ""),
+    ("tipo_usuario", "Tipo de usuario", "tipo_usuario", "12"),
+    ("modalidad", "Modalidad", "modalidad", "01"),
+    ("grupo_servicios", "Grupo de servicios", "grupo_servicios", "01"),
+    ("cod_servicio", "Servicio habilitado", "servicios", "337"),
+    ("finalidad", "Finalidad de la consulta", "finalidad", "15"),
+    ("causa", "Causa que motiva la atención", "causa", "38"),
+    ("concepto_recaudo", "Concepto de recaudo", "concepto_recaudo", "05"),
+    ("cups_primera_vez", "CUPS de la consulta de primera vez", "cups_consulta", "890207"),
+    ("cups_control", "CUPS de la consulta de control", "cups_consulta", "890307"),
+    ("incapacidad_no", "Incapacidad: «no»", "si_no", "NO"),
+    ("zona_urbana", "Zona de residencia por defecto", "zona", "02"),
 )
+SUGERIDOS = {clave: sugerido for clave, _, _, sugerido in CODIGOS if sugerido}
+
+# Tipo de diagnóstico (tabla RIPSTipoDiagnosticoPrincipalVersion2): en la
+# consulta de primera vez el de la refracción es «confirmado nuevo»; en
+# la de control, «confirmado repetido».
+TIPO_DX = {"Primera vez": "02", "Control": "03"}
 
 
-# Los municipios de la zona con su código DANE (DIVIPOLA). PROVISIONAL:
-# se reemplaza por la tabla «Municipio» de SISPRO en cuanto esté. Otro
-# municipio se puede escribir con su código de 5 dígitos.
-MUNICIPIOS = {
-    "25754": "SOACHA", "11001": "BOGOTÁ, D.C.", "25740": "SIBATÉ", "25312": "GRANADA",
-    "25290": "FUSAGASUGÁ", "25743": "SILVANIA", "25473": "MOSQUERA", "25286": "FUNZA",
-    "25430": "MADRID", "25269": "FACATATIVÁ", "25175": "CHÍA", "25307": "GIRARDOT",
-}
+def opciones(tabla):
+    """{código: nombre} de una tabla de SISPRO."""
+    return {f[0]: f[1] for f in TABLAS.get(tabla) or []}
+
+
+# Los municipios de la tabla oficial (DIVIPOLA), los de la zona primero.
+_CERCANOS = ("25754", "11001", "25740", "25312", "25290", "25743", "25473", "25286",
+             "25430", "25269", "25175", "25307")
+MUNICIPIOS = {c: TABLAS["municipios"][c] for c in _CERCANOS if c in TABLAS["municipios"]}
+MUNICIPIOS.update(sorted(((c, v) for c, v in TABLAS["municipios"].items() if c not in MUNICIPIOS),
+                         key=lambda x: (x[1][0], x[1][1])))
 
 
 def nombre_municipio(codigo):
-    """'25754' → 'SOACHA (25754)'; un código que no está en la lista, tal cual."""
+    """'25754' → 'SOACHA, CUNDINAMARCA (25754)'. Un código que no está, tal cual."""
     c = str(codigo or "").strip()
-    return f"{MUNICIPIOS[c]} ({c})" if c in MUNICIPIOS else c
+    if c not in MUNICIPIOS:
+        return c
+    nombre, depto = MUNICIPIOS[c]
+    return f"{nombre} ({c})" if nombre == depto else f"{nombre}, {depto} ({c})"
 
 
 def codigo_municipio(texto):
-    """De lo que se eligió o se escribió, el código de 5 dígitos; None si no lo es."""
+    """De lo que se eligió o se escribió, el código; None si no es uno de la tabla."""
     t = str(texto or "").strip()
     if t in MUNICIPIOS:
         return t
-    for cod, nombre in MUNICIPIOS.items():
-        if t.upper() in (nombre, f"{nombre} ({cod})"):
-            return cod
-    return t if len(t) == 5 and t.isdigit() else None
+    hallado = re.search(r"\((\d{5})\)\s*$", t)
+    if hallado and hallado.group(1) in MUNICIPIOS:
+        return hallado.group(1)
+    por_nombre = [c for c, (n, _) in MUNICIPIOS.items() if n == t.upper()]
+    return por_nombre[0] if len(por_nombre) == 1 else None
+
+
+def codigo_invalido(clave, valor):
+    """Por qué un ajuste no vale, o None."""
+    tabla = next((tb for cl, _, tb, _ in CODIGOS if cl == clave), None)
+    v = str(valor or "").strip()
+    if clave == "nit" and not (v.isdigit() and 4 <= len(v) <= 12):
+        return "el NIT son de 4 a 12 dígitos, sin el de verificación"
+    if clave == "cod_prestador" and not (v.isdigit() and len(v) == 12):
+        return "el código de habilitación son 12 dígitos"
+    if tabla and v not in opciones(tabla):
+        return f"«{v}» no está en la tabla de SISPRO"
+    return None
 
 
 def faltan_codigos(cfg):
-    """Los ajustes que faltan para poder armar el RIPS."""
-    return [etiqueta for clave, etiqueta, _ in CODIGOS if not str((cfg or {}).get(clave) or "").strip()]
+    """Los ajustes que faltan o no valen para poder armar el RIPS."""
+    out = []
+    for clave, etiqueta, _, _ in CODIGOS:
+        valor = str((cfg or {}).get(clave) or "").strip()
+        if not valor:
+            out.append(etiqueta)
+        elif codigo_invalido(clave, valor):
+            out.append(f"{etiqueta} ({codigo_invalido(clave, valor)})")
+    return out
 
 
 def cie10_rips(codigo):
@@ -209,7 +254,7 @@ def armar_rips(cfg, items):
                 "codDiagnosticoRelacionado3": dx[3] if len(dx) > 3 else None,
                 "codDiagnosticoRelacionado3CIE11": None,
                 "nomCodDiagnosticoRelacionado3CIE11": None,
-                "tipoDiagnosticoPrincipal": str(cfg["tipo_diagnostico"]).strip(),
+                "tipoDiagnosticoPrincipal": TIPO_DX.get(it["tipo"], TIPO_DX["Primera vez"]),
                 "tipoDocumentoIdentificacion": "CC",
                 "numDocumentoIdentificacion": str(h.get("profesional_usuario")).strip(),
                 "vrServicio": it["valor"],

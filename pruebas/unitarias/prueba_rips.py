@@ -14,14 +14,14 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.rips import (CODIGOS, armar_rips, aviso_tipo_documento, cie10_rips,  # noqa: E402
-                         consultas_del_periodo, faltan_codigos, fecha_hora_rips)
+from nucleo.rips import (CODIGOS, MUNICIPIOS, SUGERIDOS, armar_rips,  # noqa: E402
+                         aviso_tipo_documento, cie10_rips, codigo_municipio,
+                         consultas_del_periodo, faltan_codigos, fecha_hora_rips, opciones)
 
 D = datetime.date
-# Valores de mentira para probar la forma del archivo: los de verdad salen
-# de las tablas de SISPRO y se ponen en la configuración.
-CFG = {clave: f"X{i:02d}" for i, (clave, _, _) in enumerate(CODIGOS)}
-CFG.update(nit="1022396649", cod_prestador="257540000001", cod_servicio="999")
+# Los sugeridos (de las tablas de SISPRO) y un código de habilitación de
+# mentira.
+CFG = dict(SUGERIDOS, cod_prestador="257540000001")
 
 print("== formatos ==")
 ok("el diagnóstico va sin punto y con 4 caracteres", cie10_rips("H52.1") == "H521" and cie10_rips("z01.0") == "Z010")
@@ -29,6 +29,24 @@ ok("lo que no da 4 caracteres no se manda", cie10_rips("H52") is None and cie10_
 ok("la hora de la atención, en hora de Colombia", fecha_hora_rips("2026-12-21T15:30:00+00:00") == "2026-12-21 10:30")
 ok("sin fecha, None", fecha_hora_rips(None) is None)
 ok("sin ajustes, dice cuáles faltan", len(faltan_codigos({})) == len(CODIGOS) and faltan_codigos(CFG) == [])
+ok("y si uno no está en su tabla de SISPRO, también", len(faltan_codigos(dict(CFG, finalidad="99"))) == 1
+   and "no está en la tabla" in faltan_codigos(dict(CFG, finalidad="99"))[0])
+ok("el código de habilitación son 12 dígitos", "12 dígitos" in " ".join(faltan_codigos(dict(CFG, cod_prestador="2575404692"))))
+
+print("\n== las tablas de SISPRO ==")
+ok("lo sugerido es lo de una consulta de optometría de un particular",
+   opciones("tipo_usuario")[SUGERIDOS["tipo_usuario"]] == "Particular"
+   and opciones("servicios")[SUGERIDOS["cod_servicio"]] == "OPTOMETRIA"
+   and opciones("cups_consulta")[SUGERIDOS["cups_primera_vez"]] == "CONSULTA DE PRIMERA VEZ POR OPTOMETRIA"
+   and opciones("cups_consulta")[SUGERIDOS["cups_control"]].startswith("CONSULTA DE CONTROL")
+   and opciones("finalidad")[SUGERIDOS["finalidad"]] == "DIAGNOSTICO"
+   and opciones("causa")[SUGERIDOS["causa"]] == "ENFERMEDAD GENERAL"
+   and opciones("zona")[SUGERIDOS["zona_urbana"]] == "Urbano")
+ok("los 1.123 municipios, los de la zona primero", len(MUNICIPIOS) == 1123 and list(MUNICIPIOS)[:2] == ["25754", "11001"])
+ok("el municipio, por código, por nombre o como se muestra",
+   codigo_municipio("25754") == codigo_municipio("soacha") == codigo_municipio("SOACHA, CUNDINAMARCA (25754)") == "25754")
+ok("un nombre que está en varios departamentos no se adivina", codigo_municipio("GRANADA") is None)
+ok("ni un código que no existe", codigo_municipio("99999") is None)
 
 print("\n== tipo de documento y edad (RVC007) ==")
 hoy = D(2026, 12, 21)
@@ -78,7 +96,11 @@ ok("diagnóstico principal y relacionado", c[0]["codDiagnosticoPrincipal"] == "H
    and c[0]["codDiagnosticoRelacionado1"] == "H522" and c[0]["codDiagnosticoRelacionado2"] is None)
 ok("sin diagnóstico anotado, el que se deduce de la fórmula", c[1]["codDiagnosticoPrincipal"] == "H520")
 ok("la fecha de atención en hora de Colombia", c[0]["fechaInicioAtencion"] == "2026-12-02 09:00")
-ok("el código del servicio es un número", c[0]["codServicio"] == 999)
+ok("el código del servicio es un número", c[0]["codServicio"] == 337)
+ok("tipo de diagnóstico: confirmado nuevo en primera vez, repetido en control",
+   c[0]["tipoDiagnosticoPrincipal"] == "02" and c[1]["tipoDiagnosticoPrincipal"] == "03")
+ok("particular, zona urbana y sin incapacidad", u1["tipoUsuario"] == "12" and u1["codZonaTerritorialResidencia"] == "02"
+   and u1["incapacidad"] == "NO")
 ok("gratis con las gafas: valor 0; la que se cobró, lo que pagó",
    c[0]["vrServicio"] == 0 and us[1]["servicios"]["consultas"][0]["vrServicio"] == 50000)
 ok("quien atendió, por su cédula", c[0]["tipoDocumentoIdentificacion"] == "CC"

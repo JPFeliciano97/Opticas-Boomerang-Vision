@@ -103,9 +103,10 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
 from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
-from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIOS, VERSION_DOCUMENTO, armar_rips,
-                         aviso_tipo_documento, codigo_municipio, consultas_del_periodo,
-                         faltan_codigos, nombre_municipio, problemas_consulta)
+from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIOS, SUGERIDOS as SUGERIDOS_RIPS,
+                         VERSION_DOCUMENTO, armar_rips, aviso_tipo_documento, codigo_invalido,
+                         codigo_municipio, consultas_del_periodo, faltan_codigos,
+                         nombre_municipio, opciones as opciones_rips, problemas_consulta)
 from nucleo.registros import (AYUDA_CLASIFICACION, CLASIFICACIONES, DIAS_AVISO_EQUIPO,
                               DIAS_HABILES_RESPUESTA, DISPOSITIVOS, EQUIPOS_SUGERIDOS,
                               TIPOS_MANTENIMIENTO, TIPOS_QUEJA, aviso_reporte, es_serio,
@@ -5487,7 +5488,7 @@ if modulo == "👨‍⚕️ Consultorio":
                     placeholder="Elegir o escribir el código DANE")
                 municipio = codigo_municipio(_muni_txt)
                 if _muni_txt and not municipio:
-                    col1.caption("⚠️ Escribe el código DANE de 5 dígitos del municipio.")
+                    col1.caption("⚠️ Elige el municipio de la lista (se puede buscar escribiendo).")
 
         col_mot, col_ctrl = st.columns([2, 1])
         motivo = col_mot.text_input("Motivo de Consulta", key="mot_input")
@@ -12697,7 +12698,7 @@ elif modulo == "📅 CRM y Fidelización":
                         format_func=nombre_municipio, accept_new_options=True,
                         placeholder="Sin anotar")
                     if _mun_txt and not codigo_municipio(_mun_txt):
-                        ef9.caption("⚠️ Escribe el código DANE de 5 dígitos del municipio.")
+                        ef9.caption("⚠️ Elige el municipio de la lista (se puede buscar escribiendo).")
                     else:
                         _propuesta["cod_municipio_residencia"] = codigo_municipio(_mun_txt)
                 _cambios_f = cambios_de_ficha(_p_ed, _propuesta)
@@ -14768,11 +14769,12 @@ elif modulo == "⚕️ Dirección Científica":
                 _pend_dc.append(("error" if _est_e == "vencido" else "warning",
                                  f"🔧 {_eqp.get('nombre')}: la calibración o el mantenimiento "
                                  f"{'venció' if _est_e == 'vencido' else 'vence'} el {_prox_e:%d/%m/%Y}."))
-        _cert_dc = datos_direccion_cientifica().get("certificado_vence")
-        if _cert_dc and (date.fromisoformat(_cert_dc) - _hoy_dc).days <= 60:
-            _pend_dc.append(("error" if date.fromisoformat(_cert_dc) < _hoy_dc else "warning",
-                             f"🏥 El certificado de dispensación vence el "
-                             f"{date.fromisoformat(_cert_dc):%d/%m/%Y}."))
+        for _clave_v, _que_v in (("certificado_vence", "El certificado de dispensación"),
+                                 ("reps_vence", "La inscripción en el REPS")):
+            _vence_v = datos_direccion_cientifica().get(_clave_v)
+            if _vence_v and (date.fromisoformat(_vence_v) - _hoy_dc).days <= 60:
+                _pend_dc.append(("error" if date.fromisoformat(_vence_v) < _hoy_dc else "warning",
+                                 f"🏥 {_que_v} vence el {date.fromisoformat(_vence_v):%d/%m/%Y}."))
         if _pend_dc:
             with st.container(key="pendientes_dc"):
                 st.markdown(f"**📌 {len(_pend_dc)}{pl(len(_pend_dc), ' pendiente(s)')}**")
@@ -15521,12 +15523,19 @@ elif modulo == "⚕️ Dirección Científica":
                     "El certificado vence el", format="DD/MM/YYYY", key="dc_cert_vence",
                     value=date.fromisoformat(_datos_dc["certificado_vence"])
                     if _datos_dc.get("certificado_vence") else None)
+                # La inscripción en el REPS también vence (la «Fecha de
+                # Vencimiento» de la consulta pública del REPS).
+                _dc_reps_vence = st.date_input(
+                    "La inscripción en el REPS vence el", format="DD/MM/YYYY", key="dc_reps_vence",
+                    value=date.fromisoformat(_datos_dc["reps_vence"])
+                    if _datos_dc.get("reps_vence") else None)
                 if st.form_submit_button("💾 Guardar", type="primary", use_container_width=True):
                     _nuevo_dc = {"director": _dc_nombre.strip().upper(),
                                  "tarjeta_profesional": _dc_tp.strip(),
                                  "codigo_reps": _dc_reps.strip(),
                                  "certificado": _dc_cert.strip(),
-                                 "certificado_vence": _dc_vence.isoformat() if _dc_vence else None}
+                                 "certificado_vence": _dc_vence.isoformat() if _dc_vence else None,
+                                 "reps_vence": _dc_reps_vence.isoformat() if _dc_reps_vence else None}
                     try:
                         supabase.table("configuracion").upsert({
                             "clave": "direccion_cientifica",
@@ -15550,21 +15559,38 @@ elif modulo == "⚕️ Dirección Científica":
             # archivo: un código adivinado lo rechaza el validador.
             if _hay_rips_dc:
                 _cfg_r = configuracion_json("rips")
-                _sug_r = {"nit": "1022396649",
-                          "cod_prestador": _datos_dc.get("codigo_reps", "")
-                          if len(str(_datos_dc.get("codigo_reps", ""))) == 12 else ""}
+                # Lo sugerido sale de las tablas de SISPRO; el código de
+                # habilitación, del REPS anotado arriba.
+                _sug_r = dict(SUGERIDOS_RIPS)
+                _reps_dc = "".join(ch for ch in str(_datos_dc.get("codigo_reps") or "") if ch.isdigit())
+                if len(_reps_dc) == 12:
+                    _sug_r["cod_prestador"] = _reps_dc
                 with st.expander("📨 Códigos del RIPS", expanded=bool(faltan_codigos(_cfg_r))):
-                    st.caption("Salen del REPS (código de habilitación y servicio habilitado) y de las "
-                               "tablas de referencia de web.sispro.gov.co (el nombre de la tabla "
-                               "aparece al pasar el ratón por cada «?»).")
+                    st.caption("Vienen puestos los que corresponden a una consulta de optometría de "
+                               "un paciente particular, sacados de las tablas oficiales de SISPRO. "
+                               "Revísalos y guárdalos.")
                     with st.form("form_rips_codigos"):
                         _nuevo_r = {}
                         _cols_r = st.columns(2)
-                        for _i_r, (_cl_r, _et_r, _fu_r) in enumerate(CODIGOS_RIPS):
-                            _nuevo_r[_cl_r] = _cols_r[_i_r % 2].text_input(
-                                _et_r, value=str(_cfg_r.get(_cl_r) or _sug_r.get(_cl_r, "")),
-                                help=_fu_r, key=f"rips_cod_{_cl_r}").strip()
-                        if st.form_submit_button("💾 Guardar códigos", use_container_width=True):
+                        for _i_r, (_cl_r, _et_r, _tb_r, _) in enumerate(CODIGOS_RIPS):
+                            _val_r = str(_cfg_r.get(_cl_r) or _sug_r.get(_cl_r, ""))
+                            if _tb_r:
+                                _op_r = opciones_rips(_tb_r)
+                                _nuevo_r[_cl_r] = _cols_r[_i_r % 2].selectbox(
+                                    _et_r, list(_op_r), key=f"rips_cod_{_cl_r}",
+                                    index=list(_op_r).index(_val_r) if _val_r in _op_r else None,
+                                    format_func=lambda c, _op=_op_r: f"{c} · {_op[c]}")
+                            else:
+                                _nuevo_r[_cl_r] = _cols_r[_i_r % 2].text_input(
+                                    _et_r, value=_val_r, key=f"rips_cod_{_cl_r}").strip()
+                        _nuevo_r = {k: (v or "") for k, v in _nuevo_r.items()}
+                        _guardar_r = st.form_submit_button("💾 Guardar códigos", use_container_width=True)
+                        _malos_r = [f"{et}: {codigo_invalido(cl, _nuevo_r.get(cl))}"
+                                    for cl, et, _, _ in CODIGOS_RIPS
+                                    if codigo_invalido(cl, _nuevo_r.get(cl))]
+                        if _guardar_r and _malos_r:
+                            st.error("⚠️ " + "; ".join(_malos_r) + ".")
+                        elif _guardar_r:
                             try:
                                 supabase.table("configuracion").upsert({
                                     "clave": "rips",

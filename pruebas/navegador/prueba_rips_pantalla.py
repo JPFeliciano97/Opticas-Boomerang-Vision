@@ -23,10 +23,8 @@ from comun import DATOS, app_corriendo, entrar, exige_navegador, ok, quieta, ter
 
 CO = timezone(timedelta(hours=-5))
 HOY = datetime.now(CO).date()
-CODIGOS = {"tipo_usuario": "12", "modalidad": "01", "grupo_servicios": "01", "cod_servicio": "999",
-           "finalidad": "15", "causa": "38", "tipo_diagnostico": "01", "concepto_recaudo": "05",
-           "cups_primera_vez": "890207", "cups_control": "890307", "incapacidad_no": "02",
-           "zona_urbana": "01", "cod_prestador": "257540000001"}
+# Un código de habilitación de mentira (el de verdad lo anota la óptica).
+REPS = "257540000001"
 
 
 def base(carpeta):
@@ -48,6 +46,10 @@ def base(carpeta):
                                 h(9302, "88200002", "10:00", "H52.4")]
     db["historias_clinicas"][0].update(av_sc_od=None)
     db["rips_reportados"] = []
+    # El REPS anotado en Establecimiento: el RIPS toma de ahí el código de
+    # habilitación, y la inscripción vence en 30 días.
+    db["configuracion"].append({"clave": "direccion_cientifica", "valor": json.dumps(
+        {"codigo_reps": REPS, "reps_vence": (HOY + timedelta(days=30)).isoformat()})})
     ruta = pathlib.Path(carpeta) / "rips.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
     return ruta
@@ -77,7 +79,7 @@ async def main(url, app):
         await pg.get_by_role("tab", name=re.compile("Reportes")).click()
         await quieta(pg)
         t = await texto(pg)
-        ok("sin los códigos de SISPRO no hay archivo, y lo dice", "Faltan" in t and "códigos" in t
+        ok("sin los códigos guardados no hay archivo, y lo dice", "Faltan" in t and "códigos" in t
            and await pg.locator(".st-key-dc_desc_rips").count() == 0)
         filas = await tabla_visible(pg)
         sin_mun = next((f for f in filas if "RIPS SIN MUNICIPIO" in f), "")
@@ -87,16 +89,25 @@ async def main(url, app):
         print("== los códigos ==")
         await pg.get_by_role("tab", name=re.compile("Establecimiento")).click()
         await quieta(pg)
-        for clave, valor in CODIGOS.items():
-            caja = pg.locator(f".st-key-rips_cod_{clave} input")
-            await caja.fill(valor)
         ok("el NIT ya viene puesto (el de la factura, sin dígito de verificación)",
            await pg.locator(".st-key-rips_cod_nit input").input_value() == "1022396649")
+        ok("el código de habilitación sale del REPS anotado",
+           await pg.locator(".st-key-rips_cod_cod_prestador input").input_value() == REPS)
+        ok("y lo demás viene sugerido de las tablas de SISPRO",
+           (await pg.locator(".st-key-rips_cod_tipo_usuario input").input_value()).startswith("12 · Particular")
+           and (await pg.locator(".st-key-rips_cod_cod_servicio input").input_value()).startswith("337 · OPTOMETRIA")
+           and (await pg.locator(".st-key-rips_cod_zona_urbana input").input_value()).startswith("02 · Urbano"))
+        await pg.locator(".st-key-rips_cod_cod_prestador input").fill("2575400000")
+        await pg.get_by_role("button", name=re.compile("Guardar códigos")).click()
+        await quieta(pg)
+        ok("un código de habilitación de 10 dígitos no se guarda", "12 dígitos" in await texto(pg)
+           and not any(f.get("clave") == "rips" for f in app.tabla("configuracion")))
+        await pg.locator(".st-key-rips_cod_cod_prestador input").fill(REPS)
         await pg.get_by_role("button", name=re.compile("Guardar códigos")).click()
         await quieta(pg)
         cfg = next((json.loads(f["valor"]) for f in app.tabla("configuracion") if f.get("clave") == "rips"), {})
-        ok("se guardan en la configuración", cfg.get("cups_primera_vez") == "890207" and cfg.get("nit") == "1022396649",
-           str(cfg))
+        ok("se guardan en la configuración", cfg.get("cups_primera_vez") == "890207" and cfg.get("nit") == "1022396649"
+           and cfg.get("tipo_usuario") == "12" and cfg.get("cod_prestador") == REPS, str(cfg))
 
         print("\n== corregir en la tabla ==")
         await pg.get_by_role("tab", name=re.compile("Reportes")).click()
@@ -144,8 +155,10 @@ async def main(url, app):
            and rips["usuarios"][0]["numDocumentoIdentificacion"] == "88200001")
         u = rips["usuarios"][0]
         c = u["servicios"]["consultas"][0]
-        ok("con los códigos de la configuración", u["tipoUsuario"] == "12" and c["codPrestador"] == "257540000001"
-           and c["codServicio"] == 999 and c["finalidadTecnologiaSalud"] == "15")
+        ok("con los códigos de la configuración", u["tipoUsuario"] == "12" and c["codPrestador"] == REPS
+           and c["codServicio"] == 337 and c["finalidadTecnologiaSalud"] == "15"
+           and c["causaMotivoAtencion"] == "38" and c["tipoDiagnosticoPrincipal"] == "02"
+           and u["codZonaTerritorialResidencia"] == "02" and u["incapacidad"] == "NO")
         ok("primera vez, diagnóstico sin punto, quién atendió y lo que pagó (0)",
            c["codConsulta"] == "890207" and c["codDiagnosticoPrincipal"] == "H521"
            and c["codDiagnosticoRelacionado1"] == "H522" and c["numDocumentoIdentificacion"] == "1000000000"
@@ -158,6 +171,10 @@ async def main(url, app):
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
+        await pg.get_by_role("tab", name=re.compile("Tablero")).click()
+        await quieta(pg)
+        ok("el Tablero avisa que la inscripción en el REPS vence pronto",
+           "La inscripción en el REPS vence el" in await texto(pg))
         ok("sin errores de javascript", not errores, str(errores[:2]))
         await nav.close()
 
