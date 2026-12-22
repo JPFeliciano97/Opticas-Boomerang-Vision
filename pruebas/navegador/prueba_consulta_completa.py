@@ -147,7 +147,7 @@ async def main(url, app):
         ok("y el diagnóstico, el principal primero", h.get("diagnostico") == "H52.1, H52.2, H52.4, H04.1",
            str(h.get("diagnostico")))
         pac = next((x for x in app.tabla("pacientes") if x.get("documento") == DOC), {})
-        ok("la ficha guarda sexo y estado civil", pac.get("sexo") == "M" and pac.get("estado_civil") == "CASADO(A)",
+        ok("la ficha guarda sexo y estado civil, con los códigos del RIPS (F: femenino)", pac.get("sexo") == "F" and pac.get("estado_civil") == "CASADO(A)",
            str({k: pac.get(k) for k in COLUMNAS["pacientes"]}))
         ok("y el tipo de documento deducido no se guarda como si lo hubieran elegido",
            pac.get("tipo_documento") is None)
@@ -222,7 +222,7 @@ async def main(url, app):
         await quieta(pg)
         pac = next((x for x in app.tabla("pacientes") if x.get("documento") == DOC), {})
         ok("y guarda el tipo de documento elegido", pac.get("tipo_documento") == "CE"
-           and pac.get("sexo") == "M", str({k: pac.get(k) for k in COLUMNAS["pacientes"]}))
+           and pac.get("sexo") == "F", str({k: pac.get(k) for k in COLUMNAS["pacientes"]}))
 
         print("\n== usuarios: quién firma la receta ==")
         await pg.locator('[data-testid="stSidebar"]').get_by_role("button", name=re.compile("Configuración")).click()
