@@ -1908,10 +1908,23 @@ def _parecidos_historial(texto, excluir=()):
     except Exception as e:
         reportar_fallo("buscar los parecidos", e, aviso=False)
         return {}
+    # La búsqueda exacta junta las filas de una persona con lo poco que
+    # trajo; el índice, con todo. La misma persona podría salir dos veces
+    # (exacta por el nombre, parecida por el documento): se quita aquí.
+    if isinstance(excluir, dict):
+        ya_docs = {solo_cifras(i.get("documento")) for i in excluir.values()} - {""}
+        # Por el nombre, solo las exactas SIN documento: un homónimo (otra
+        # persona, otro documento) sí tiene que salir.
+        ya_nombres = {normalizar_texto_busqueda(i.get("nombre")) for i in excluir.values()
+                      if not solo_cifras(i.get("documento"))} - {""}
+    else:
+        ya_docs, ya_nombres = set(), set()
     return {k: {"documento": ide["documento"], "nombre": ide["nombre"], "celular": ide["celular"],
                 "activo": ide["activo"], "n_legado": ide["n_legado"], "parecido": True,
                 "puntos": puntos, "motivo": motivo}
-            for k, ide, puntos, motivo in hallados}
+            for k, ide, puntos, motivo in hallados
+            if solo_cifras(ide["documento"]) not in ya_docs
+            and not ({normalizar_texto_busqueda(n) for n in ide["nombres"]} & ya_nombres)}
 
 
 def fichas_con_documento_parecido(documento, cuantas=5):
@@ -2256,8 +2269,8 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
                        "trabajos anotados en el cuaderno.")
         if parecidos:
             if candidatos:
-                st.markdown(f"##### 🔎 Y {len(parecidos)}{pl(len(parecidos), ' parecido(s)')}, "
-                            f"por si se escribió distinto")
+                st.markdown(f"##### 🔎 Y {len(parecidos)} más que se "
+                            f"{'parece' if len(parecidos) == 1 else 'parecen'}")
             else:
                 st.info(f"No hay coincidencia exacta para “{query_hecha}”. Estos se parecen, "
                         f"del más al menos parecido:")
