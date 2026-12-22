@@ -61,8 +61,15 @@ ok("la segunda (aunque el documento venga con espacios): control", t[4] == "Cont
 
 print("\n== qué le falta a la historia ==")
 c = completitud({"motivo_consulta": "CONTROL", "rx_final_od": "-1.00", "rx_final_oi": "-1.00",
-                 "dp": "31/31"}, {"fecha_nacimiento": "1990-01-01", "habeas_data": True})
+                 "dp": "31/31"}, {"fecha_nacimiento": "1990-01-01", "habeas_data": True,
+                                  "ocupacion": "DOCENTE", "direccion": "CALLE 1 # 2-3",
+                                  "celular": "3000000000"})
 ok("completa", all(c.values()), str(c))
+c = completitud({"motivo_consulta": "CONTROL", "rx_final_od": "-1.00", "rx_final_oi": "-1.00",
+                 "dp": "31/31"}, {"fecha_nacimiento": "1990-01-01", "habeas_data": True,
+                                  "ocupacion": "N/A", "direccion": " ", "celular": "3000000000"})
+ok("un «N/A» o un espacio no cuentan como ocupación ni dirección",
+   not c["ocupacion"] and not c["direccion"] and c["telefono"], str(c))
 c = completitud({"motivo_consulta": "", "rx_final_od": "N/A", "rx_final_oi": "", "dp": ""}, None)
 ok("sin nada: falta todo", not any(c.values()), str(c))
 

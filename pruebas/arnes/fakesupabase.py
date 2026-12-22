@@ -167,6 +167,12 @@ class _Q:
         return True
 
     def execute(self):
+        # Cada viaje a la base, anotado (tabla y operación), para medir
+        # cuántos hace la app por clic. Se activa con FAKE_CONTEO=archivo.
+        _conteo = os.environ.get("FAKE_CONTEO")
+        if _conteo:
+            with _LOCK, open(_conteo, "a", encoding="utf-8") as _f:
+                _f.write(f"{self.tabla}\t{self.op}\n")
         # Fallos a propósito, para probar que la aplicación los cuenta en
         # vez de tragárselos. Se le pasa por FAKE_FALLA una lista como
         # "movimientos_inventario:insert,configuracion:upsert" (la
