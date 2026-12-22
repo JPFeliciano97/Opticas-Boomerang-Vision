@@ -16,7 +16,7 @@ from comun import ok, terminar  # noqa: E402
 
 from nucleo.rips import (CODIGOS, MUNICIPIOS, SUGERIDOS, armar_rips,  # noqa: E402
                          aviso_tipo_documento, cie10_rips, codigo_municipio,
-                         consultas_del_periodo, faltan_codigos, fecha_hora_rips, opciones)
+                         con_sugeridos, consultas_del_periodo, faltan_codigos, fecha_hora_rips, opciones)
 
 D = datetime.date
 # Los sugeridos (de las tablas de SISPRO) y un código de habilitación de
@@ -34,6 +34,12 @@ ok("y si uno no está en su tabla de SISPRO, también", len(faltan_codigos(dict(
 ok("el código de habilitación son 12 dígitos", "12 dígitos" in " ".join(faltan_codigos(dict(CFG, cod_prestador="2575404692"))))
 ok("la cédula del optómetra viene puesta: la del director científico",
    CFG["doc_profesional"] == "1022396649")
+_guardado_antes = {k: v for k, v in CFG.items() if k != "doc_profesional"}
+ok("guardados antes de existir la cédula del optómetra, no falta nada: toma la sugerida",
+   faltan_codigos(con_sugeridos(_guardado_antes)) == []
+   and con_sugeridos(_guardado_antes)["doc_profesional"] == "1022396649")
+ok("lo guardado no se toca", con_sugeridos(dict(CFG, finalidad="10"))["finalidad"] == "10")
+ok("sin nada guardado, no se completa nada (se revisan y se guardan)", con_sugeridos({}) == {})
 ok("y si se cambia, que sean solo dígitos", "dígitos" in " ".join(faltan_codigos(dict(CFG, doc_profesional="MATEO"))))
 
 print("\n== las tablas de SISPRO ==")

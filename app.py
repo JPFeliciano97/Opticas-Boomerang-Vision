@@ -104,7 +104,7 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
 from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
-from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIOS, SUGERIDOS as SUGERIDOS_RIPS,
+from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIOS, SUGERIDOS as SUGERIDOS_RIPS, con_sugeridos,
                          VERSION_DOCUMENTO, armar_rips, aviso_tipo_documento, codigo_invalido,
                          codigo_municipio, consultas_del_periodo, faltan_codigos,
                          nombre_municipio, opciones as opciones_rips, problemas_consulta)
@@ -15646,7 +15646,7 @@ elif modulo == "⚕️ Dirección Científica":
         if not _hay_rips_dc:
             st.info("Para generar los RIPS falta correr la migración de la fase 36.")
         else:
-            _cfg_rips = configuracion_json("rips")
+            _cfg_rips = con_sugeridos(configuracion_json("rips"))
             _faltan_r = faltan_codigos(_cfg_rips)
             st.caption(
                 "RIPS sin factura (Resolución 948 de 2026, " + VERSION_DOCUMENTO + "): la óptica no "
@@ -15881,7 +15881,7 @@ elif modulo == "⚕️ Dirección Científica":
             # referencia de web.sispro.gov.co. Sin ellos no se genera el
             # archivo: un código adivinado lo rechaza el validador.
             if _hay_rips_dc:
-                _cfg_r = configuracion_json("rips")
+                _cfg_r = con_sugeridos(configuracion_json("rips"))
                 # Lo sugerido sale de las tablas de SISPRO; el código de
                 # habilitación, del REPS anotado arriba.
                 _sug_r = dict(SUGERIDOS_RIPS)

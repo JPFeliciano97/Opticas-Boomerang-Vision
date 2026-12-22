@@ -125,6 +125,21 @@ def codigo_invalido(clave, valor):
     return None
 
 
+def con_sugeridos(cfg):
+    """
+    Los ajustes guardados, con el valor sugerido de los que se agregaron a
+    la app después de guardarlos (la cédula del optómetra, por ejemplo):
+    sin esto, el RIPS diría que falta un código que nadie ha podido poner.
+    Sin nada guardado no se completa nada: los códigos se revisan y se
+    guardan una vez.
+    """
+    cfg = dict(cfg or {})
+    if cfg:
+        for clave, sugerido in SUGERIDOS.items():
+            cfg.setdefault(clave, sugerido)
+    return cfg
+
+
 def faltan_codigos(cfg):
     """Los ajustes que faltan o no valen para poder armar el RIPS."""
     out = []
