@@ -174,6 +174,19 @@ def entregados_sin_control(ventas, entregas, ultimos, desde=CONTROL_ANTES_DE_ENT
     return sorted(out)
 
 
+def esperan_control(trabajos, ultimos):
+    """
+    Las facturas cuyo lente ya llegó a la óptica y espera su control de
+    calidad aprobado: hasta entonces no se puede entregar. `ultimos`:
+    {factura: su último control}. Un lente devuelto al laboratorio
+    (último control «No cumple») que volvió a llegar también espera: el
+    que llegó es otro y hay que revisarlo.
+    """
+    return sorted(str(t.get("numero_factura")) for t in trabajos or ()
+                  if t.get("estado_lab") == "Recibido en Óptica"
+                  and problema_entregar(t, ultimos.get(str(t.get("numero_factura")))))
+
+
 def formula_solicitada(venta):
     """'OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00', la de la factura."""
     partes = [f"OD {format_rx_ui(venta.get('rx_final_od') or '')}",

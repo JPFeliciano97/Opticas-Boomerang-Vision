@@ -14,6 +14,9 @@ es el lote.
   · «No cumple» pide qué no cumple y devuelve el trabajo al laboratorio.
   · Sin el control aprobado no se entrega (Res. 4396 de 2008, 10.1 f):
     ni con el botón, ni con el estado a mano; aprobado, sí.
+  · Arriba se avisa de los lentes en la óptica que esperan su control,
+    con un botón para ver solo esos; Dirección Científica lo tiene en sus
+    pendientes. Al aprobarlo (o devolverlo) sale de la cuenta.
   · Dirección Científica cuenta entregadas con control y devueltas, y da
     los formatos del mes en un PDF.
 """
@@ -30,6 +33,8 @@ import openpyxl
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from nucleo.calidad import esperan_control  # noqa: E402
 from comun import (DATOS, app_corriendo, carpeta_salida, entrar, exige_navegador,  # noqa: E402
                    ok, quieta, terminar, texto_de_pdf)
 
@@ -74,6 +79,17 @@ async def buscar(pg, num):
     await quieta(pg)
 
 
+def esperados(app):
+    """Los lentes que esperan su control, con la misma regla de la app."""
+    from nucleo.calidad import ultimo_por_factura
+    ventas = [v for v in app.tabla("ventas_facturacion") if v.get("estado") != "ANULADA"
+              and not str(v["numero_factura"]).startswith("MEN-")]
+    return esperan_control(ventas, ultimo_por_factura(app.tabla("control_calidad")))
+
+
+AVISO = re.compile(r"🔍\s*(\d+) lentes? en la óptica esperan? su control de calidad")
+
+
 async def main(url, app):
     async with async_playwright() as p:
         nav = await p.chromium.launch(executable_path=exige_navegador())
@@ -103,9 +119,34 @@ async def main(url, app):
         ok("queda guardado en el laboratorio", lab.get("registro_sanitario") == REGISTRO,
            str(lab.get("registro_sanitario")))
 
-        print("\n== en Control de Trabajos: la fila y la ventana del control ==")
+        print("\n== los lentes que esperan su control ==")
+        esperan = esperados(app)
+        await lateral.get_by_role("button", name=re.compile("Dirección Científica")).click()
+        await quieta(pg)
+        t = await texto(pg)
+        ok(f"Dirección Científica lo tiene en sus pendientes ({len(esperan)})",
+           f"{len(esperan)} lentes en la óptica esperan el control de calidad" in t
+           and f"#{BUENO}" in t and f"#{MALO}" in t, t[:900])
         await lateral.get_by_role("button", name=re.compile("Control de Trabajos")).click()
         await quieta(pg)
+        t = await texto(pg)
+        m = AVISO.search(t)
+        ok(f"Control de Trabajos avisa cuántos esperan ({len(esperan)}) y cuáles",
+           bool(m) and int(m.group(1)) == len(esperan) and f"#{BUENO}" in t and f"#{MALO}" in t
+           and "no se entregan hasta aprobarlos" in t, t[:900])
+        await pg.locator(".st-key-cc_esperan_btn button").click()
+        await quieta(pg)
+        tarjetas = await pg.locator('[class*="st-key-cc_abrir_"]').count()
+        filtro = await pg.locator(".st-key-filtro_entrega_trab input").input_value()
+        ok("«Ver solo esos» deja solo esos, con el filtro puesto",
+           tarjetas == min(len(esperan), 15) and "Falta el control de calidad" in filtro,
+           f"{tarjetas} tarjetas, filtro «{filtro}»")
+        await pg.locator(".st-key-cc_esperan_btn button").click()
+        await quieta(pg)
+        filtro = await pg.locator(".st-key-filtro_entrega_trab input").input_value()
+        ok("y «Ver todos» lo quita", "Todas" in filtro, filtro)
+
+        print("\n== en Control de Trabajos: la fila y la ventana del control ==")
         await buscar(pg, BUENO)
         t = await texto(pg)
         abrir = pg.locator(f".st-key-cc_abrir_{BUENO} button").first
@@ -193,6 +234,9 @@ async def main(url, app):
         ok("la tarjeta lo dice: cumple, con el lente y su lote", "Control: cumple" in t
            and "VARILUX COMFORT MAX · ESSILOR · lote L-2026-0457" in t, t[-700:])
         ok("y ya se puede entregar", not await pg.locator(f".st-key-avanzar_{BUENO} button").first.is_disabled())
+        m = AVISO.search(t)
+        ok("aprobado, sale de los que esperan", bool(m) and int(m.group(1)) == len(esperan) - 1
+           and f"#{BUENO}" not in t[m.start():t.find("\n", m.start())], t[:600])
 
         await pg.locator(f".st-key-cc_abrir_{BUENO} button").first.click()
         await quieta(pg)
@@ -239,6 +283,10 @@ async def main(url, app):
         print("\n== en Dirección Científica ==")
         await lateral.get_by_role("button", name=re.compile("Dirección Científica")).click()
         await quieta(pg)
+        _quedan = len(esperados(app))
+        ok(f"en sus pendientes ya no están los revisados (quedan {_quedan})",
+           (f"{_quedan} lente" in await texto(pg)) if _quedan else
+           "esperan el control de calidad" not in await texto(pg))
         cifras = await pg.locator('.st-key-cifras_disp [data-testid="stMetricValue"]').all_inner_texts()
         ok("cuenta las devueltas al laboratorio", cifras[-1:] == ["1"], str(cifras))
         # El listado y los formatos de las revisiones están en la pestaña de Calidad.

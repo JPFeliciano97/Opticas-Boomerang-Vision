@@ -121,7 +121,8 @@ from nucleo.registros import (AREAS_OPTICA, AYUDA_CLASIFICACION, CLASIFICACIONES
 from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
                             RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo,
                             fabricantes_para_elegir, fabricantes_sin_domicilio, fila_formato,
-                            entregados_sin_control, formula_solicitada, fuera_de_tolerancia,
+                            entregados_sin_control, esperan_control, formula_solicitada,
+                            fuera_de_tolerancia,
                             lleva_control, problema_entregar, ESTADOS_CON_LENTE,
                             indicadores as indicadores_calidad, lensometria_a_guardar,
                             lensometria_de, material_de_descripcion, problema_aprobar,
@@ -10791,8 +10792,10 @@ elif modulo == "🔬 Control de Trabajos":
         # para cuando lo que se quiere ver es lo atrasado. El orden va
         # primero en la lista porque Streamlit toma la primera opción
         # como la de arranque.
+        FILTRO_FALTA_CC = "🔍 Falta el control de calidad"
         FILTROS_ENTREGA = ["Todas", "🔴 Atrasadas", "📅 Se entregan hoy",
-                           "Próximos 7 días", "Sin fecha acordada", "⏳ Parados"]
+                           "Próximos 7 días", "Sin fecha acordada", "⏳ Parados",
+                           FILTRO_FALTA_CC]
         filtro_entrega = col_b3.selectbox("Filtrar por entrega:", FILTROS_ENTREGA,
                                           key="filtro_entrega_trab")
         orden_trab = col_b4.selectbox(
@@ -10821,6 +10824,23 @@ elif modulo == "🔬 Control de Trabajos":
         _parados = [(t, trabajo_parado(t, dias_abierto(t))) for t in trabajos_todos]
         _parados = [(t, p) for t, p in _parados if p]
         _ids_parados = {t.get("numero_factura") for t, _ in _parados}
+        # Los lentes que ya llegaron y esperan su control de calidad: no se
+        # entregan hasta aprobarlos. Igual que lo parado, se cuentan sobre
+        # todo lo que está por entregar, no sobre lo filtrado.
+        _hay_cc = tabla_existe("control_calidad")
+        _activos_lote = list(_trabajos_cacheados(TRAB_POR_ENTREGAR, ""))
+        _recibidos_cc = [t for t in _activos_lote
+                         if t.get("estado_lab") == TRAB_RECIBIDO and lleva_control(t)]
+        _ids_esperan = []
+        if _hay_cc and _recibidos_cc:
+            try:
+                _ids_esperan = sorted(esperan_control(_recibidos_cc, ultimo_por_factura(consulta(
+                    "control_calidad",
+                    (("in", "numero_factura",
+                      tuple(str(t["numero_factura"]) for t in _recibidos_cc)),)))),
+                    key=valor_numerico_factura)
+            except Exception as _e_esp:
+                reportar_fallo("leer los controles de los lentes recibidos", _e_esp)
         # Se ordena en Python por el valor numérico real de la factura
         # (no por fecha_venta como texto, que puede tener inconsistencias
         # de formato entre facturas nuevas y migradas). Como TRABAJOS.xlsx
@@ -10837,6 +10857,8 @@ elif modulo == "🔬 Control de Trabajos":
             def _casa_entrega(t):
                 if str(t.get("estado_lab") or "") == ESTADO_LAB_ENTREGADO:
                     return False
+                if filtro_entrega == FILTRO_FALTA_CC:
+                    return str(t.get("numero_factura")) in _ids_esperan
                 if filtro_entrega.endswith("Parados"):
                     return t.get("numero_factura") in _ids_parados
                 _e, _ = estado_entrega(t.get("fecha_entrega"))
@@ -10898,7 +10920,6 @@ elif modulo == "🔬 Control de Trabajos":
         # Lo parado y el avance en lote, cada uno en una línea (lado a lado
         # si están los dos; si no, a todo lo ancho): el detalle se abre al
         # tocarlos. La tanda que llega o sale junta de un laboratorio:
-        _activos_lote = list(_trabajos_cacheados(TRAB_POR_ENTREGAR, ""))
         _lote = {
             "📥 Llegaron del laboratorio": (agrupar_por_laboratorio(_activos_lote, TRAB_EN_LAB),
                                             TRAB_RECIBIDO, "recibidos en la óptica"),
@@ -11018,11 +11039,32 @@ elif modulo == "🔬 Control de Trabajos":
                         limpiar_cache_datos()
                         st.rerun()
 
+        # Los lentes que esperan su control, con un botón para ver solo esos:
+        # con la entrega frenada hasta aprobarlos, que no haya que buscarlos
+        # tarjeta por tarjeta.
+        if _ids_esperan:
+            _n_esp = len(_ids_esperan)
+            _solo_esp = filtro_entrega == FILTRO_FALTA_CC
+
+            def _filtrar_esperan(valor):
+                st.session_state.filtro_entrega_trab = valor
+
+            with st.container(border=True, key="cc_esperan"):
+                _c_esp, _b_esp = st.columns([5, 1.2], vertical_alignment="center")
+            _c_esp.markdown(
+                f":red[**🔍 {_n_esp}{pl(_n_esp, ' lente(s) en la óptica espera(n) su control de calidad')}**]"
+                f" · " + ", ".join(f"#{formatear_numero_factura_display(f)}" for f in _ids_esperan[:8])
+                + (f" y {_n_esp - 8} más" if _n_esp > 8 else "")
+                + f" — {'no se entrega' if _n_esp == 1 else 'no se entregan'} hasta "
+                  f"{'aprobarlo' if _n_esp == 1 else 'aprobarlos'}.")
+            _b_esp.button("Ver todos" if _solo_esp else "Ver solo esos", key="cc_esperan_btn",
+                          width="stretch", on_click=_filtrar_esperan,
+                          args=("Todas" if _solo_esp else FILTRO_FALTA_CC,))
+
         if trabajos_todos:
             st.caption(f"**{total_trab}**{pl(total_trab, ' trabajo(s)')} · Página **{pag_trab}** de **{total_pags_trab}**")
 
         # Los controles de calidad de los trabajos de esta página (fase 34).
-        _hay_cc = tabla_existe("control_calidad")
         _cc_por_fac = {}
         if _hay_cc and trabajos:
             try:
@@ -15538,6 +15580,18 @@ elif modulo == "⚕️ Dirección Científica":
     _sin_cc_dc = entregados_sin_control(
         _ventas_dc, {f: p["Entregado"].astimezone(TZ_CO).date() for f, p in _pasos_dc.items()
                      if p.get("Entregado")}, _cc_ultimo_dc) if _hay_cc_dc else []
+    # Los lentes que ya llegaron y esperan su control para poder entregarse.
+    # Los de hoy, sin importar el mes que se mire: son trabajo por hacer.
+    _esperan_dc = []
+    if _hay_cc_dc:
+        try:
+            _esperan_dc = sorted(esperan_control(consulta(
+                "ventas_facturacion",
+                (("eq", "estado_lab", "Recibido en Óptica"), ("neq", "estado", "ANULADA")),
+                columnas="numero_factura,laboratorio,estado_lab", todas=True), _cc_ultimo_dc),
+                key=valor_numerico_factura)
+        except Exception as _e_esp_dc:
+            reportar_fallo("leer los lentes recibidos", _e_esp_dc)
     # Las revisiones hechas en el mes. Un control sin resultado es solo el
     # lote o el material anotados antes de revisar: no es una revisión.
     _controles_mes = [c for c in en_el_periodo(_controles_dc, _ini_dc, _fin_dc) if c.get("resultado")]
@@ -15600,6 +15654,13 @@ elif modulo == "⚕️ Dirección Científica":
                              + ", ".join(f"#{formatear_numero_factura_display(f)}" for f in _sin_cc_dc[:8])
                              + ("…" if len(_sin_cc_dc) > 8 else "")
                              + ". Se completa en 🔬 Calidad, en el mes de su venta: el lote y «Aprobado»."))
+        if _esperan_dc:
+            _pend_dc.append(("warning",
+                             f"🔍 {len(_esperan_dc)}{pl(len(_esperan_dc), ' lente(s) en la óptica espera(n)')} "
+                             "el control de calidad para poder entregarse: "
+                             + ", ".join(f"#{formatear_numero_factura_display(f)}" for f in _esperan_dc[:8])
+                             + ("…" if len(_esperan_dc) > 8 else "")
+                             + ". Se hace en 🔬 Control de Trabajos › «🔍 Hacer el control de calidad»."))
         for _niv_s, _txt_s in avisos_saneamiento(_san_dc, _hoy_dc) if _hay_san_dc else ():
             _pend_dc.append((_niv_s, _txt_s + " Se registra en 🏥 Establecimiento › Limpieza y plagas."))
         # El RIPS de un mes se carga en el MUV en los 5 primeros días del

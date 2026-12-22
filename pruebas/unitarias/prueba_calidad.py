@@ -122,4 +122,18 @@ ok("solo el entregado sin control aprobado, desde que se lleva el control (ni el
    "uno de antes, ni uno sin laboratorio, ni uno sin entregar)",
    entregados_sin_control(ventas, entregas, ultimos) == ["F1"])
 
+print("\n== los lentes que esperan su control en la óptica ==")
+from nucleo.calidad import esperan_control  # noqa: E402
+trabajos = [{"numero_factura": 7, "laboratorio": "FALCON", "estado_lab": "Recibido en Óptica"},
+            {"numero_factura": 8, "laboratorio": "FALCON", "estado_lab": "Recibido en Óptica"},
+            {"numero_factura": 9, "laboratorio": "FALCON", "estado_lab": "Recibido en Óptica"},
+            {"numero_factura": 10, "laboratorio": "FALCON", "estado_lab": "En Laboratorio"},
+            {"numero_factura": 11, "laboratorio": "NO ASIGNADO", "estado_lab": "Recibido en Óptica"},
+            {"numero_factura": 12, "laboratorio": "FALCON", "estado_lab": "Entregado"}]
+ultimos = {"8": {"resultado": CUMPLE}, "9": {"resultado": NO_CUMPLE}}
+ok("esperan el que llegó sin revisar y el que volvió tras devolverlo (no el aprobado, ni el que "
+   "sigue en el laboratorio, ni uno sin laboratorio, ni uno ya entregado)",
+   esperan_control(trabajos, ultimos) == ["7", "9"])
+ok("sin trabajos, nada", esperan_control(None, {}) == [])
+
 terminar()
