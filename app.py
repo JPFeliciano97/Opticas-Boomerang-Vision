@@ -1132,20 +1132,38 @@ def _ventas_activas_cacheadas():
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def _trabajos_cacheados(filtro_estado, numero_factura):
+def _trabajos_cacheados(filtro_estado, numero_factura, documentos=()):
     """Los trabajos del Control de Trabajos, con 10 minutos de caché. Mismo
     motivo que arriba: se releía la tabla de ventas entera en cada
-    interacción de la pantalla (cambiar un filtro, pasar de página)."""
+    interacción de la pantalla (cambiar un filtro, pasar de página).
+
+    `numero_factura` es lo que se escribió en el buscador: un número de
+    factura, o (desde diciembre de 2026) el nombre del paciente, su
+    cédula o su celular. `documentos`: los trabajos de esos pacientes
+    (los parecidos, cuando lo escrito no halló nada)."""
     def _filtros(q):
         q = q.neq("estado", "ANULADA")
         # Las ventas menores (cordones, líquidos, etc.) no tienen
         # seguimiento de laboratorio -- no pertenecen a esta vista.
         q = q.not_.like("numero_factura", "MEN-%")
+        # Buscando, se busca en TODOS los estados: con el filtro de
+        # arranque («Por entregar») una factura ya entregada no saldría,
+        # y parecería que no existe.
+        if documentos:
+            return q.in_("paciente_documento", list(documentos))
         if numero_factura:
-            # Buscando un número, se busca en TODOS los estados: con el
-            # filtro de arranque («Por entregar») una factura ya
-            # entregada no saldría, y parecería que no existe.
-            return q.eq("numero_factura", numero_factura)
+            texto = numero_factura.strip()
+            if not re.fullmatch(r"[A-Z]{0,4}-?\d+", texto):
+                # Un nombre: cada palabra en cualquier orden, sin tildes.
+                conds = filtro_nombre_por_palabras("titular_nombre", texto)
+                return q.or_(",".join(conds)) if conds else q.eq("numero_factura", texto)
+            # Un número: la factura, o la cédula o el celular del paciente.
+            cifras = "".join(ch for ch in texto if ch.isdigit())
+            conds = [f"numero_factura.eq.{texto}"]
+            if len(cifras) >= 6 and cifras == texto:
+                conds += [f"paciente_documento.eq.{cifras}", f"titular_doc.eq.{cifras}",
+                          f"titular_tel.eq.{cifras}"]
+            return q.or_(",".join(conds))
         if filtro_estado == TRAB_POR_ENTREGAR:
             # Sin estado (no debería haber) cuenta como por entregar: es
             # mejor verlo de más que perderlo.
@@ -10688,7 +10706,8 @@ elif modulo == "🔬 Control de Trabajos":
         # Sin ayudas (ⓘ): en un desplegable la ayuda lo baja y la fila queda
         # desalineada. Lo que hay que saber va en el texto de ejemplo.
         search_fac_lab = col_b1.text_input(
-            "🔍 Buscar por N° Factura:", placeholder="Busca en todos los estados").upper()
+            "🔍 Buscar por N° Factura, nombre o cédula:",
+            placeholder="Busca en todos los estados").upper().strip()
         # Arranca en «Por entregar»: lo que hay que mover hoy. Antes
         # arrancaba en «Todos los Activos», que no filtraba nada -- 6.322
         # trabajos en 422 páginas, de los que solo 22 estaban por entregar
@@ -10716,6 +10735,22 @@ elif modulo == "🔬 Control de Trabajos":
             key="orden_trab_sel")
         
         trabajos_todos = list(leer("los trabajos", _trabajos_cacheados, filtro_estado, search_fac_lab))
+        # Lo escrito no halló nada: los trabajos de los pacientes con un
+        # nombre o un número parecido (mal escrito, a medias, una cifra
+        # distinta), del más al menos parecido.
+        _trab_parecidos = []
+        if search_fac_lab and not trabajos_todos:
+            _trab_parecidos = [x for x in _parecidos_historial(search_fac_lab).values()
+                               if x["documento"]][:10]
+            if _trab_parecidos:
+                trabajos_todos = list(leer(
+                    "los trabajos", _trabajos_cacheados, filtro_estado, "",
+                    tuple(x["documento"] for x in _trab_parecidos)))
+            if trabajos_todos:
+                st.info(f"No hay trabajos con “{search_fac_lab}”. Estos son de pacientes con un "
+                        f"nombre o un número parecido: "
+                        + ", ".join(f"{x['nombre']} ({x['motivo']})" for x in _trab_parecidos[:3])
+                        + ("…" if len(_trab_parecidos) > 3 else "") + ".")
         # Lo parado se cuenta antes de filtrar por entrega: el aviso de
         # arriba no debe cambiar según qué filtro se tenga puesto.
         _parados = [(t, trabajo_parado(t, dias_abierto(t))) for t in trabajos_todos]

@@ -194,6 +194,30 @@ async def main(url):
            "Estos se parecen" in await pg.inner_text('[data-testid="stMain"]')
            and any("MARIA ALEJANDRA RODRIGUEZ GOMEZ" in f for f in filas), str(filas[:3]))
 
+        print("\n== Control de Trabajos: por nombre o cédula, no solo por factura ==")
+        await lateral.get_by_role("button", name=re.compile("Control de Trabajos")).click()
+        await quieta(pg)
+        caja_t = pg.get_by_label(re.compile("Buscar por N° Factura"))
+
+        async def trabajos(texto):
+            await caja_t.fill(texto)
+            await caja_t.press("Enter")
+            await quieta(pg)
+            return await pg.inner_text('[data-testid="stMain"]')
+
+        t = await trabajos("gomez maria")
+        ok("por el nombre, en otro orden, sale el trabajo de MARIA GOMEZ (F2700)",
+           "F2700" in t and "MARIA GOMEZ" in t, t[-300:])
+        t = await trabajos("1000000003")
+        ok("por la cédula, aunque el trabajo ya se entregó (se busca en todos los estados)",
+           "F2703" in t and "LUIS MEJIA" in t, t[-300:])
+        t = await trabajos("mria gomez")
+        ok("con el nombre mal escrito, avisa y trae los trabajos de la paciente parecida",
+           "No hay trabajos con" in t and "F2700" in t, t[-400:])
+        await caja_t.fill("")
+        await caja_t.press("Enter")
+        await quieta(pg)
+
         await pg.locator(PANEL).get_by_role("button").first.click()
         await quieta(pg)
 
