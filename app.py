@@ -134,6 +134,7 @@ from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
 from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
+from nucleo.buscar import armar_indice, buscar_parecidos
 from nucleo.frecuentes import pagos_frecuentes
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
@@ -1267,6 +1268,7 @@ _CACHES_DE_TABLA = {
     "laboratorios": ("_catalogo_laboratorios",),
     "inventario": ("query_cached",),
     "usuarios_app": ("_filas_usuarios",),
+    "registro_legado": ("_legado_para_buscar",),
 }
 
 
@@ -1854,6 +1856,64 @@ def _buscar_candidatos_historial(query_texto):
     return identidades, error_busqueda, trabajos_sueltos
 
 
+# Los parecidos se enseñan de a tantos, con un «Ver más» al final.
+PARECIDOS_POR_TANDA = 12
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def _legado_para_buscar():
+    """Las ~6.700 filas del cuaderno viejo, solo lo que identifica a la
+    persona. Casi nunca cambia: seis horas de caché, y una escritura en
+    la tabla la vacía (ver _CACHES_DE_TABLA)."""
+    return traer_todas_las_filas("registro_legado", columnas="cedula,nombre,celular")
+
+
+@st.cache_resource(ttl=900, max_entries=2, show_spinner=False)
+def _indice_para_buscar(versiones):
+    """
+    El índice de todas las personas para hallar los PARECIDOS (ver
+    nucleo/buscar.py): pacientes, historias, facturas y cuaderno viejo.
+    Se arma una vez para todo el servidor (~0,3 s con el volumen real) y
+    se vuelve a armar cuando se escribe en alguna de esas tablas
+    (`versiones` cambia). cache_resource y no cache_data: el índice no
+    se copia en cada búsqueda; nadie lo modifica.
+    """
+    filas = [{"documento": p.get("documento"), "nombre": p.get("nombre_completo"),
+              "celular": p.get("celular"), "activo": True} for p in pacientes_para_listas()]
+    filas += [{"documento": h.get("paciente_documento"), "nombre": h.get("nombre_legado"),
+               "celular": h.get("celular_legado"), "legado": True}
+              for h in _indice_historias_cacheado()
+              if h.get("nombre_legado") or h.get("celular_legado")]
+    filas += [{"documento": v.get("paciente_documento") or v.get("titular_doc"),
+               "nombre": v.get("titular_nombre"), "celular": v.get("titular_tel"),
+               "legado": str(v.get("origen") or "").upper() == "LEGADO"}
+              for v in _ventas_activas_cacheadas()]
+    filas += [{"documento": r.get("cedula"), "nombre": r.get("nombre"),
+               "celular": r.get("celular"), "legado": True} for r in _legado_para_buscar()]
+    return armar_indice(filas)
+
+
+def _parecidos_historial(texto, excluir=()):
+    """
+    Lo que se PARECE a lo buscado, además de lo exacto que trae
+    _buscar_candidatos_historial: el nombre con letras de más, de menos
+    o cambiadas, en otro orden o a medias, y el documento o el celular
+    en parte o con una cifra mal tecleada. {clave: tarjeta}, del más al
+    menos parecido. Si algo falla, {} y la búsqueda exacta sigue sola.
+    """
+    try:
+        versiones = tuple(_versiones_de_tablas().get(t, 0) for t in (
+            "pacientes", "historias_clinicas", "ventas_facturacion", "registro_legado"))
+        hallados = buscar_parecidos(_indice_para_buscar(versiones), texto, excluir=set(excluir))
+    except Exception as e:
+        reportar_fallo("buscar los parecidos", e, aviso=False)
+        return {}
+    return {k: {"documento": ide["documento"], "nombre": ide["nombre"], "celular": ide["celular"],
+                "activo": ide["activo"], "n_legado": ide["n_legado"], "parecido": True,
+                "puntos": puntos, "motivo": motivo}
+            for k, ide, puntos, motivo in hallados}
+
+
 def _cargar_detalle_historial(doc_sel, nombre_sel):
     """
     Carga el historial completo (ficha activa + historias + ventas +
@@ -2074,10 +2134,9 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
     paciente volvería a ejecutar el formulario que se está llenando
     detrás -- que es justo lo que el panel existe para evitar.
     """
-    st.caption("Busca por cédula, nombre, celular o N° de factura/trabajo. Incluye "
-               "historias e información de venta activas, y también registros de "
-               "años anteriores migrados desde archivos antiguos, aunque no sean "
-               "una historia clínica o factura completa.")
+    st.caption("Escribe el nombre (a medias, en otro orden o mal escrito también sirve), "
+               "la cédula o el celular (completos o una parte) o el N° de factura o de "
+               "trabajo. Busca también en los registros de años anteriores.")
     col_h1, col_h2 = st.columns([3, 1])
     with col_h1:
         query_hist = st.text_input(
@@ -2087,63 +2146,104 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
         st.write(""); st.write("")
         buscar_hist = st.button("Buscar", key=f"{key_prefix}_btn", width="stretch")
 
-    if buscar_hist and query_hist:
+    # También con Enter: antes había que pulsar «Buscar» aunque se hubiera
+    # escrito y dado Enter. Se busca cuando cambia lo escrito o se pulsa.
+    if query_hist and (buscar_hist or query_hist != st.session_state.get(f"{key_prefix}_query_hecha")):
         with st.spinner("Buscando..."):
             (identidades, error_busqueda,
              trabajos_sueltos) = _buscar_candidatos_historial(query_hist)
+            parecidos = _parecidos_historial(query_hist, excluir=identidades)
         if error_busqueda:
             st.caption(f"⚠️ Ocurrió un problema al buscar ({error_busqueda}).")
         st.session_state[f"{key_prefix}_candidatos"] = identidades
+        st.session_state[f"{key_prefix}_parecidos"] = parecidos
         st.session_state[f"{key_prefix}_sueltos"] = trabajos_sueltos
         st.session_state[f"{key_prefix}_query_hecha"] = query_hist
         st.session_state[f"{key_prefix}_sel"] = None
+        st.session_state[f"{key_prefix}_cuantos"] = PARECIDOS_POR_TANDA
 
     candidatos = st.session_state.get(f"{key_prefix}_candidatos")
     if candidatos is None:
         return
 
     sueltos = st.session_state.get(f"{key_prefix}_sueltos") or []
+    parecidos = st.session_state.get(f"{key_prefix}_parecidos") or {}
+    query_hecha = st.session_state.get(f"{key_prefix}_query_hecha", "")
 
-    if len(candidatos) == 0 and not sueltos:
-        st.error(f"No se encontró ningún registro para "
-                 f"“{st.session_state.get(f'{key_prefix}_query_hecha','')}”.")
+    if not candidatos and not sueltos and not parecidos:
+        st.error(f"No se encontró ningún registro para “{query_hecha}”, ni nada que se le "
+                 f"parezca. Prueba con menos palabras, con el celular o con parte del documento.")
         return
 
-    if len(candidatos) == 0:
-        st.warning("Ese número no lleva a ningún paciente, pero sí a "
-                   "trabajos anotados en el cuaderno.")
-        mostrar_trabajos_sueltos(sueltos)
-        return
-
-    sel_info = None
-    if len(candidatos) == 1:
-        sel_info = list(candidatos.values())[0]
-    else:
-        sel_key = st.session_state.get(f"{key_prefix}_sel")
-        if sel_key and sel_key in candidatos:
-            # Ya hay una selección: se oculta la lista larga para que el
-            # detalle aparezca inmediatamente, sin tener que hacer scroll
-            # a través de todos los demás candidatos.
-            sel_info = candidatos[sel_key]
-            if st.button("🔙 Ver los demás resultados", key=f"{key_prefix}_volver"):
-                st.session_state[f"{key_prefix}_sel"] = None
+    def _lista(grupo, con_motivo=False):
+        """Las tarjetas de una lista de resultados, cada una con su «Ver».
+        Los parecidos, de a PARECIDOS_POR_TANDA, con su porcentaje y por
+        qué se parecen."""
+        claves = list(grupo)
+        cuantos = (st.session_state.get(f"{key_prefix}_cuantos", PARECIDOS_POR_TANDA)
+                   if con_motivo else len(claves))
+        for k in claves[:cuantos]:
+            info = grupo[k]
+            # El nombre arriba y los datos en una línea debajo, con el
+            # botón aparte: en el panel flotante (angosto) las tres
+            # columnas de antes partían el documento en dos renglones y
+            # el botón salía cortado («V..»).
+            with st.container(border=True):
+                cc1, cc2 = st.columns([4, 1.4], vertical_alignment="center")
+                cc1.markdown(f"**{info['nombre'] or '—'}**"
+                             + (" · ✅ activo" if info["activo"] else ""))
+                cc1.caption(" · ".join(x for x in (
+                    f"🪪 {info['documento']}" if info["documento"] else "🪪 sin documento",
+                    f"📱 {info['celular']}" if info["celular"] else "",
+                    (f"📜 {info['n_legado']}{pl(info['n_legado'], ' registro(s)')} antiguo(s)"
+                     if info["n_legado"] else "")) if x))
+                if con_motivo:
+                    cc1.caption(f"≈ **{round(100 * info['puntos'])} %** parecido · {info['motivo']}")
+                if cc2.button("Ver", key=f"{key_prefix}_ver_{k}", width="stretch"):
+                    st.session_state[f"{key_prefix}_sel"] = k
+                    st.rerun(scope=ambito)
+        if con_motivo and len(claves) > cuantos:
+            if st.button(f"Ver {min(PARECIDOS_POR_TANDA, len(claves) - cuantos)} más "
+                         f"(quedan {len(claves) - cuantos})", key=f"{key_prefix}_mas"):
+                st.session_state[f"{key_prefix}_cuantos"] = cuantos + PARECIDOS_POR_TANDA
                 st.rerun(scope=ambito)
-            st.caption(f"Mostrando: **{sel_info['nombre'] or '—'}** "
-                       f"(de {len(candidatos)} coincidencias para "
-                       f"“{st.session_state.get(f'{key_prefix}_query_hecha','')}”)")
-        else:
+
+    todos = {**candidatos, **parecidos}
+    sel_info = None
+    sel_key = st.session_state.get(f"{key_prefix}_sel")
+    if sel_key and sel_key in todos:
+        # Ya hay una selección: se oculta la lista para que el detalle
+        # aparezca enseguida, sin bajar por todos los demás.
+        sel_info = todos[sel_key]
+        if len(todos) > 1 and st.button("🔙 Ver los demás resultados", key=f"{key_prefix}_volver"):
+            st.session_state[f"{key_prefix}_sel"] = None
+            st.rerun(scope=ambito)
+        st.caption(f"Mostrando: **{sel_info['nombre'] or '—'}**"
+                   + (f" (parecido: {sel_info['motivo']})" if sel_info.get("motivo") else "")
+                   + f" · {len(todos)}{pl(len(todos), ' resultado(s)')} para “{query_hecha}”")
+    elif len(candidatos) == 1:
+        # Una sola coincidencia exacta: se abre directo, como siempre, y
+        # los parecidos quedan a mano por si era otra persona.
+        sel_info = list(candidatos.values())[0]
+        if parecidos:
+            with st.expander(f"🔎 Además, {len(parecidos)}{pl(len(parecidos), ' parecido(s)')} "
+                             f"a “{query_hecha}”, por si se escribió distinto"):
+                _lista(parecidos, con_motivo=True)
+    else:
+        if candidatos:
             st.markdown(f"##### Se encontraron **{len(candidatos)}** coincidencias — selecciona una:")
-            for k, info in candidatos.items():
-                with st.container(border=True):
-                    cc1, cc2, cc3 = st.columns([3, 2, 1])
-                    etiqueta_activo = " · ✅ Paciente activo" if info["activo"] else ""
-                    cc1.markdown(f"**{info['nombre'] or '—'}**{etiqueta_activo}")
-                    cc2.markdown(f"Doc: `{info['documento'] or '—'}` · "
-                                 f"Tel: `{info['celular'] or '—'}` · "
-                                 f"{info['n_legado']}{pl(info['n_legado'], ' registro(s)')} legado")
-                    if cc3.button("Ver", key=f"{key_prefix}_ver_{k}", width="stretch"):
-                        st.session_state[f"{key_prefix}_sel"] = k
-                        st.rerun(scope=ambito)
+            _lista(candidatos)
+        elif sueltos and not parecidos:
+            st.warning("Ese número no lleva a ningún paciente, pero sí a "
+                       "trabajos anotados en el cuaderno.")
+        if parecidos:
+            if candidatos:
+                st.markdown(f"##### 🔎 Y {len(parecidos)}{pl(len(parecidos), ' parecido(s)')}, "
+                            f"por si se escribió distinto")
+            else:
+                st.info(f"No hay coincidencia exacta para “{query_hecha}”. Estos se parecen, "
+                        f"del más al menos parecido:")
+            _lista(parecidos, con_motivo=True)
 
     if sueltos:
         mostrar_trabajos_sueltos(sueltos)

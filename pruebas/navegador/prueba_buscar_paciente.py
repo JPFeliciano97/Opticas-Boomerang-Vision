@@ -1,0 +1,139 @@
+"""
+🔎 Historial › buscar a un paciente aunque no se escriba exacto.
+
+Lo exacto (documento o celular completos, todas las palabras del nombre)
+sale como siempre, y si es uno solo se abre directo. Además, ahora:
+  · un nombre mal escrito, en otro orden o a medias encuentra a la
+    persona, en una lista de «parecidos» del más al menos parecido,
+    cada uno con su porcentaje y por qué se parece;
+  · un trozo del documento o del celular, o el documento con una cifra
+    mal tecleada, también;
+  · si hay una coincidencia exacta, se abre y los parecidos quedan a
+    mano en un desplegable, por si era otra persona;
+  · «Ver» abre el historial del que se elija.
+Los nombres y números son inventados.
+"""
+import asyncio
+import json
+import pathlib
+import re
+import sys
+import tempfile
+
+from playwright.async_api import async_playwright
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
+from comun import DATOS, app_corriendo, entrar, exige_navegador, ok, quieta, terminar  # noqa: E402
+
+PANEL = ".st-key-bv_flotante_abierto, .st-key-bv_flotante_cerrado"
+
+
+def base(carpeta):
+    db = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
+    db["pacientes"] += [
+        {"documento": "1033445566", "nombre_completo": "MARIA ALEJANDRA RODRIGUEZ GOMEZ",
+         "celular": "3117654321", "habeas_data": True},
+        {"documento": "52998877", "nombre_completo": "KAREN LOPEZ QUINTERO",
+         "celular": "3159990000", "habeas_data": True},
+    ]
+    db["registro_legado"] += [
+        {"id": 77001, "hoja": "TRABAJOS 2021", "numero_factura": "LEG-77001", "numero_origen": "77001",
+         "fecha": "2021-05-05", "nombre": "JHON JAIRO PEÑA", "nombre_norm": "JHON JAIRO PENA",
+         "cedula": None, "celular": "3104445566", "celular_norm": "3104445566",
+         "descripcion": "MONTURA Y LENTES", "formula": "OD:-1,00 OI:-1,00", "estado": "ENTREGADO"},
+    ]
+    ruta = pathlib.Path(carpeta) / "buscar.json"
+    ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+    return ruta
+
+
+async def buscar(pg, texto):
+    caja = pg.locator(PANEL).get_by_role("textbox").first
+    await caja.fill(texto)
+    await caja.press("Enter")
+    await quieta(pg)
+    await pg.locator(PANEL).get_by_role("button", name=re.compile("^Buscar$")).first.click()
+    await quieta(pg)
+    return await pg.locator(PANEL).inner_text()
+
+
+async def main(url):
+    async with async_playwright() as p:
+        nav = await p.chromium.launch(executable_path=exige_navegador())
+        pg = await nav.new_page(viewport={"width": 1500, "height": 1100})
+        errores = []
+        pg.on("pageerror", lambda e: errores.append(str(e)))
+        await entrar(pg, url)
+        await pg.locator(PANEL).get_by_role("button").first.click()
+        await quieta(pg)
+
+        print("== nombres mal escritos, desordenados o a medias ==")
+        t = await buscar(pg, "rodriges gomes alejandra")
+        ok("«rodriges gomes alejandra» no es exacto, pero trae a MARIA ALEJANDRA RODRIGUEZ GOMEZ",
+           "No hay coincidencia exacta" in t and "MARIA ALEJANDRA RODRIGUEZ GOMEZ" in t, t[-400:])
+        ok("y dice por qué se parece", "se escribió RODRIGES, está como RODRIGUEZ" in t, t[-400:])
+        ok("con su porcentaje de parecido", re.search(r"≈ \d+ % parecido", t.replace("**", "")) is not None)
+        t = await buscar(pg, "caren lopes")
+        ok("«caren lopes» (C por K, S por Z) trae a KAREN LOPEZ QUINTERO",
+           "KAREN LOPEZ QUINTERO" in t, t[-300:])
+        t = await buscar(pg, "john pena")
+        ok("«john pena» trae a JHON JAIRO PEÑA, del cuaderno viejo (sin ficha)",
+           "JHON JAIRO PEÑA" in t, t[-300:])
+        t = await buscar(pg, "alej rodr")
+        ok("«alej rodr» (a medias) trae a MARIA ALEJANDRA", "MARIA ALEJANDRA RODRIGUEZ GOMEZ" in t)
+
+        print("\n== documento y celular en parte o con una cifra mal ==")
+        t = await buscar(pg, "7654321")
+        ok("los últimos 7 del celular", "MARIA ALEJANDRA RODRIGUEZ GOMEZ" in t
+           and "el celular termina en 7654321" in t, t[-300:])
+        t = await buscar(pg, "1033445567")
+        ok("el documento con la última cifra mal", "MARIA ALEJANDRA RODRIGUEZ GOMEZ" in t
+           and "1 cifra distinta" in t, t[-300:])
+        t = await buscar(pg, "033445")
+        ok("un trozo del medio del documento", "el documento contiene 033445" in t, t[-300:])
+
+        print("\n== lo exacto se abre directo, con los parecidos a mano ==")
+        t = await buscar(pg, "52998877")
+        ok("el documento exacto abre la ficha directo", "KAREN LOPEZ QUINTERO" in t
+           and "Se encontraron" not in t, t[-300:])
+
+        print("\n== elegir un parecido abre su historial ==")
+        await buscar(pg, "rodriges gomes alejandra")
+        n_resultados = await pg.locator(PANEL).get_by_role("button", name="Ver").count()
+        await pg.locator(PANEL).get_by_role("button", name="Ver").first.click()
+        await quieta(pg)
+        t = await pg.locator(PANEL).inner_text()
+        ok("«Ver» muestra a quién se abrió y por qué salió",
+           "Mostrando: MARIA ALEJANDRA RODRIGUEZ GOMEZ" in t.replace("**", "") and "parecido:" in t,
+           t[:400])
+        ok("con su documento en el historial", "1033445566" in t)
+        ok("y se puede volver a la lista si había más de uno (con uno solo, no hace falta)",
+           await pg.locator(PANEL).get_by_role(
+               "button", name=re.compile("Ver los demás resultados")).count() == (1 if n_resultados > 1 else 0),
+           f"resultados: {n_resultados}")
+        t = await buscar(pg, "quintro")
+        n = await pg.locator(PANEL).get_by_role("button", name="Ver").count()
+        ok("una sola palabra con una letra de menos («quintro») trae la lista de parecidos",
+           n >= 1 and "KAREN LOPEZ QUINTERO" in t and "está como QUINTERO" in t, f"{n} resultados")
+
+        # Con Enter basta, sin pulsar «Buscar».
+        caja = pg.locator(PANEL).get_by_role("textbox").first
+        await caja.fill("caren lopes")
+        await caja.press("Enter")
+        await quieta(pg)
+        ok("con Enter basta para buscar, sin pulsar «Buscar»",
+           "KAREN LOPEZ QUINTERO" in await pg.locator(PANEL).inner_text())
+
+        t = await buscar(pg, "zzqxw")
+        ok("algo que no se parece a nadie lo dice claro", "ni nada que se le parezca" in t, t[-200:])
+        ok("ningún error de Streamlit en pantalla",
+           await pg.locator('[data-testid="stException"]').count() == 0)
+        ok("sin errores de javascript", not errores, str(errores[:2]))
+        await nav.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as carpeta:
+        with app_corriendo(base(carpeta)) as app:
+            asyncio.run(main(app.url))
+    terminar()
