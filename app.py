@@ -109,11 +109,15 @@ from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIO_DE_LA_OPTICA, MUNICI
                          VERSION_DOCUMENTO, armar_rips, aviso_tipo_documento, codigo_invalido,
                          codigo_municipio, consultas_del_periodo, faltan_codigos,
                          nombre_municipio, opciones as opciones_rips, problemas_consulta)
-from nucleo.registros import (AYUDA_CLASIFICACION, CLASIFICACIONES, DIAS_AVISO_EQUIPO,
-                              DIAS_HABILES_RESPUESTA, DISPOSITIVOS, EQUIPOS_SUGERIDOS,
-                              TIPOS_MANTENIMIENTO, TIPOS_QUEJA, aviso_reporte, es_serio,
-                              estado_equipo, estado_queja, problema_capacitacion,
-                              problema_cierre, problema_evento, problema_queja, vence_queja)
+from nucleo.registros import (AREAS_OPTICA, AYUDA_CLASIFICACION, CLASIFICACIONES,
+                              DIAS_AVISO_EQUIPO, DIAS_HABILES_RESPUESTA, DISPOSITIVOS,
+                              EQUIPOS_MINIMOS_OPTICA, EQUIPOS_SUGERIDOS, LIMPIEZA,
+                              MESES_CONTROL_PLAGAS, PLAGAS, TIPOS_MANTENIMIENTO, TIPOS_QUEJA,
+                              aviso_reporte, avisos_saneamiento, equipos_minimos_faltantes,
+                              es_serio, estado_equipo, estado_queja, filas_saneamiento,
+                              problema_capacitacion,
+                              problema_cierre, problema_evento, problema_queja,
+                              problema_saneamiento, sumar_meses, ultimo_saneamiento, vence_queja)
 from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
                             RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo, fila_formato,
                             formula_solicitada, fuera_de_tolerancia,
@@ -15334,6 +15338,22 @@ elif modulo == "⚕️ Dirección Científica":
     _mant_dc = _registros_dc("mantenimientos_equipo")
     _cap_dc = _registros_dc("capacitaciones")
     _quien_dc = st.session_state.user_info.get("nombre")
+    # Limpieza y desinfección, y control de plagas (fase 39). Los productos
+    # de la limpieza vienen puestos con los de la última vez.
+    _hay_san_dc = _hay_reg_dc and tabla_existe("saneamiento")
+    _san_dc = _registros_dc("saneamiento") if _hay_san_dc else []
+    _prod_san_dc = next((r.get("productos") for r in sorted(
+        _san_dc, key=lambda r: (str(r.get("fecha")), r.get("id") or 0), reverse=True)
+        if r.get("tipo") == LIMPIEZA and r.get("productos")), "")
+    _limpiar_san = st.session_state.pop("limpiar_san", False)
+    for _k_dc, _v_dc in {"san_fecha": _hoy_dc, "san_areas": list(AREAS_OPTICA),
+                         "san_productos": _prod_san_dc, "san_obs": ""}.items():
+        if _limpiar_san or _k_dc not in st.session_state:
+            st.session_state[_k_dc] = _v_dc
+    _limpiar_pla = st.session_state.pop("limpiar_pla", False)
+    for _k_dc, _v_dc in {"pla_fecha": _hoy_dc, "pla_empresa": "", "pla_cert": "", "pla_obs": ""}.items():
+        if _limpiar_pla or _k_dc not in st.session_state:
+            st.session_state[_k_dc] = _v_dc
 
     def _cargar_factura(prefijo):
         """on_change del campo de factura: llena lo que la factura sabe."""
@@ -15446,6 +15466,15 @@ elif modulo == "⚕️ Dirección Científica":
             _pend_dc.append(("warning",
                              f"🔧 Sin calibración ni mantenimiento anotados: {', '.join(_sin_registro_e)}. "
                              "Se anotan en 🏥 Establecimiento › Equipos."))
+        _faltan_eq_dc = equipos_minimos_faltantes(_equipos_dc) if _hay_reg_dc else []
+        if _faltan_eq_dc:
+            _pend_dc.append(("warning",
+                             f"🔧 Faltan {len(_faltan_eq_dc)} de los {len(EQUIPOS_MINIMOS_OPTICA)} equipos "
+                             f"que toda óptica debe tener (Resolución 4396 de 2008): "
+                             f"{', '.join(f.lower() for f in _faltan_eq_dc)}. "
+                             "Se anotan en 🏥 Establecimiento › Equipos."))
+        for _niv_s, _txt_s in avisos_saneamiento(_san_dc, _hoy_dc) if _hay_san_dc else ():
+            _pend_dc.append((_niv_s, _txt_s + " Se registra en 🏥 Establecimiento › Limpieza y plagas."))
         # El RIPS de un mes se carga en el MUV en los 5 primeros días del
         # siguiente. Se avisa de TODOS los meses con consultas y sin RIPS
         # generado: antes solo se miraba el mes anterior, y los que se
@@ -15482,7 +15511,7 @@ elif modulo == "⚕️ Dirección Científica":
                     (st.error if _tipo_p == "error" else st.warning)(_txt_p)
         elif _hay_reg_dc:
             st.caption("📌 Sin pendientes: ni reportes al INVIMA, ni quejas por responder, ni "
-                       "equipos por calibrar.")
+                       "equipos por calibrar o por anotar, ni limpieza o control de plagas atrasados.")
         _primeras = sum(1 for h in _del_mes if _tipo_dc.get(h.get("id_consulta")) == "Primera vez")
         with st.container(key="cifras_dc"):
             k1, k2, k3, k4 = st.columns(4)
@@ -16325,6 +16354,8 @@ elif modulo == "⚕️ Dirección Científica":
                             "Fecha": dia(c.get("fecha")).strftime("%d/%m/%Y"), "Tema": c.get("tema"),
                             "Quién la dio": c.get("capacitador"), "Asistentes": c.get("asistentes"),
                             "Horas": c.get("horas")} for c in _cap_dc if _en_mes_reg(c, "fecha")]),
+                        *((("Limpieza y plagas", filas_saneamiento(
+                            [r for r in _san_dc if _en_mes_reg(r, "fecha")])),) if _hay_san_dc else ()),
                     ):
                         pd.DataFrame(_filas_h or [{"": "Nada registrado"}]).to_excel(
                             w, index=False, sheet_name=_hoja)
@@ -16520,10 +16551,11 @@ elif modulo == "⚕️ Dirección Científica":
 
     # ---------------- Establecimiento ----------------
     with tab_dc_est:
-        # Tres cosas del establecimiento en una pestaña: sus datos, sus
-        # equipos y la capacitación del personal.
+        # Lo del establecimiento en una pestaña: sus datos, sus equipos, la
+        # limpieza y el control de plagas, y la capacitación del personal.
         _secc_est = st.segmented_control(
-            "Sección", ["🏥 Datos", "🔧 Equipos", "🎓 Capacitación"], default="🏥 Datos",
+            "Sección", ["🏥 Datos", "🔧 Equipos", "🧽 Limpieza y plagas", "🎓 Capacitación"],
+            default="🏥 Datos",
             key="dc_secc_est", label_visibility="collapsed") or "🏥 Datos"
         if _secc_est == "🏥 Datos":
             st.markdown("#### Datos del establecimiento")
@@ -16627,6 +16659,31 @@ elif modulo == "⚕️ Dirección Científica":
             if not _hay_reg_dc:
                 st.info("Falta correr la migración de la fase 35 para llevar este registro.")
             else:
+                # Lo que toda óptica debe tener (Res. 4396 de 2008, 5.2.1).
+                _faltan_eq = equipos_minimos_faltantes(_equipos_dc)
+                if _faltan_eq:
+                    em1, em2 = st.columns([3, 1], vertical_alignment="center")
+                    em1.warning(
+                        f"**Faltan {len(_faltan_eq)} de los {len(EQUIPOS_MINIMOS_OPTICA)} equipos que toda "
+                        "óptica debe tener** (Resolución 4396 de 2008, numeral 5.2.1): "
+                        + ", ".join(f.lower() for f in _faltan_eq) + ".")
+                    if em2.button("➕ Anotarlos", key="eq_minimos", width="stretch",
+                                  help="Quedan en la lista con revisión cada 12 meses; la marca, "
+                                       "el modelo y la serie se completan con ✏️ Editar."):
+                        try:
+                            supabase.table("equipos").insert(
+                                [{"nombre": f, "periodicidad_meses": 12} for f in _faltan_eq]).execute()
+                        except Exception as _e_em:
+                            reportar_fallo("anotar los equipos mínimos", _e_em)
+                        else:
+                            st.session_state.global_toast = (
+                                f"{len(_faltan_eq)}{pl(len(_faltan_eq), ' equipo(s)')} anotado(s): "
+                                "complétales la marca, el modelo y la serie con ✏️ Editar.")
+                            limpiar_cache_datos()
+                            st.rerun()
+                else:
+                    st.caption(f"✅ Están los {len(EQUIPOS_MINIMOS_OPTICA)} equipos que toda óptica debe "
+                               "tener (Resolución 4396 de 2008, numeral 5.2.1).")
                 with st.expander("➕ Agregar un equipo", expanded=not _equipos_dc):
                     eq1, eq2, eq3 = st.columns(3)
                     eq1.selectbox("Equipo", EQUIPOS_SUGERIDOS, index=None, accept_new_options=True,
@@ -16681,7 +16738,49 @@ elif modulo == "⚕️ Dirección Científica":
                             st.caption(f"✅ Al día: {_txt_e}")
                         _hist_e = sorted([m for m in _mant_dc if str(m.get("equipo_id")) == str(_id_eq)],
                                          key=lambda m: str(m.get("fecha")), reverse=True)
-                        me1, me2 = st.columns(2)
+                        me1, me2, me3 = st.columns([2, 1, 1])
+                        with me3.popover("✏️ Editar", width="stretch"):
+                            _ed_eq = {
+                                "marca": st.text_input("Marca", value=_eqp.get("marca") or "",
+                                                       key=f"eqe_marca_{_id_eq}"),
+                                "modelo": st.text_input("Modelo", value=_eqp.get("modelo") or "",
+                                                        key=f"eqe_modelo_{_id_eq}"),
+                                "serie": st.text_input("Serie", value=_eqp.get("serie") or "",
+                                                       key=f"eqe_serie_{_id_eq}"),
+                                "registro_sanitario": st.text_input(
+                                    "Registro sanitario (si tiene)", value=_eqp.get("registro_sanitario") or "",
+                                    key=f"eqe_registro_{_id_eq}")}
+                            _ed_eq = {k: " ".join(str(v).split()).upper() or None for k, v in _ed_eq.items()}
+                            _ed_eq["periodicidad_meses"] = int(st.number_input(
+                                "Cada cuántos meses se calibra o se revisa", min_value=1, max_value=60, step=1,
+                                value=int(_eqp.get("periodicidad_meses") or 12), key=f"eqe_meses_{_id_eq}"))
+                            if st.button("💾 Guardar", type="primary", key=f"eqe_guardar_{_id_eq}",
+                                         width="stretch"):
+                                try:
+                                    supabase.table("equipos").update({**_ed_eq, **sello_auditoria()}).eq(
+                                        "id", _id_eq).execute()
+                                    anotar_cambios("equipos", _id_eq, _eqp, _ed_eq)
+                                except Exception as _e_ee:
+                                    reportar_fallo(f"guardar {_eqp.get('nombre')}", _e_ee)
+                                else:
+                                    st.session_state.global_toast = f"{_eqp.get('nombre')} guardado."
+                                    limpiar_cache_datos()
+                                    st.rerun()
+                            # Un equipo dañado o que ya no se usa sale de la
+                            # lista (Res. 4396, 5.1 k); su hoja de vida queda.
+                            st.caption("Si está dañado o ya no se usa, se da de baja: sale de la lista "
+                                       "y su hoja de vida se conserva.")
+                            if st.button("🚫 Fuera de uso", key=f"eqe_baja_{_id_eq}", width="stretch"):
+                                try:
+                                    supabase.table("equipos").update({"activo": False, **sello_auditoria()}).eq(
+                                        "id", _id_eq).execute()
+                                    anotar_cambios("equipos", _id_eq, _eqp, {"activo": False})
+                                except Exception as _e_eb:
+                                    reportar_fallo(f"dar de baja {_eqp.get('nombre')}", _e_eb)
+                                else:
+                                    st.session_state.global_toast = f"{_eqp.get('nombre')}: fuera de uso."
+                                    limpiar_cache_datos()
+                                    st.rerun()
                         with me1.popover("🔧 Registrar calibración o mantenimiento", width="stretch"):
                             _fm = st.date_input("Fecha", value=_hoy_dc, max_value=_hoy_dc,
                                                 format="DD/MM/YYYY", key=f"eqm_fecha_{_id_eq}")
@@ -16710,6 +16809,76 @@ elif modulo == "⚕️ Dirección Científica":
                                     "Quién": m.get("realizado_por"), "Certificado": m.get("certificado"),
                                     "Observaciones": m.get("observaciones")} for m in _hist_e]),
                                     width="stretch", hide_index=True)
+
+        # ---- Limpieza y plagas ----
+        elif _secc_est == "🧽 Limpieza y plagas":
+            st.caption("El registro del programa de limpieza y desinfección y del de control de "
+                       "plagas (Resolución 4396 de 2008, numeral 3, literales e y g). Los "
+                       "procedimientos escritos van en el manual de la óptica.")
+            if not _hay_san_dc:
+                st.info("Falta correr la migración de la fase 39 para llevar este registro.")
+            else:
+                def _guardar_san(fila, limpiar, aviso):
+                    _prob_s = problema_saneamiento(fila)
+                    if _prob_s:
+                        st.error(f"⚠️ {_prob_s}")
+                        return
+                    try:
+                        supabase.table("saneamiento").insert(fila).execute()
+                    except Exception as _e_san:
+                        reportar_fallo("guardar el registro", _e_san)
+                    else:
+                        st.session_state[limpiar] = True
+                        st.session_state.global_toast = aviso
+                        limpiar_cache_datos()
+                        st.rerun()
+
+                ls1, ls2 = st.columns(2)
+                with ls1.container(border=True, key="san_limpieza"):
+                    _ult_l = ultimo_saneamiento(_san_dc, LIMPIEZA)
+                    st.markdown("**🧽 Limpieza y desinfección**")
+                    st.caption(f"La última: {_ult_l:%d/%m/%Y}." if _ult_l else "Ninguna registrada todavía.")
+                    st.date_input("Fecha", max_value=_hoy_dc, format="DD/MM/YYYY", key="san_fecha")
+                    st.multiselect("Áreas", AREAS_OPTICA, key="san_areas", accept_new_options=True)
+                    st.text_input("Productos", key="san_productos",
+                                  placeholder="P. ej. alcohol al 70 %, hipoclorito, jabón")
+                    st.text_input("Observaciones", key="san_obs")
+                    if st.button("💾 Registrar limpieza", type="primary", key="san_guardar", width="stretch"):
+                        ss = st.session_state
+                        _guardar_san({
+                            "tipo": LIMPIEZA, "fecha": ss.san_fecha.isoformat() if ss.get("san_fecha") else None,
+                            "areas": ", ".join(ss.get("san_areas") or []),
+                            "productos": " ".join(str(ss.get("san_productos") or "").split()).upper() or None,
+                            "observaciones": str(ss.get("san_obs") or "").strip().upper() or None,
+                            "realizado_por": _quien_dc, "registrado_por": _quien_dc},
+                            "limpiar_san", "Limpieza registrada.")
+                with ls2.container(border=True, key="san_plagas"):
+                    _ult_p = ultimo_saneamiento(_san_dc, PLAGAS)
+                    st.markdown("**🪳 Control de plagas**")
+                    st.caption(f"El último: {_ult_p:%d/%m/%Y} · el siguiente, hacia el "
+                               f"{sumar_meses(_ult_p, MESES_CONTROL_PLAGAS):%d/%m/%Y}." if _ult_p
+                               else "Ninguno registrado todavía.")
+                    st.date_input("Fecha", max_value=_hoy_dc, format="DD/MM/YYYY", key="pla_fecha")
+                    st.text_input("Empresa que lo hizo", key="pla_empresa")
+                    st.text_input("N° de certificado", key="pla_cert")
+                    st.text_input("Observaciones", key="pla_obs")
+                    if st.button("💾 Registrar control de plagas", type="primary", key="pla_guardar",
+                                 width="stretch"):
+                        ss = st.session_state
+                        _guardar_san({
+                            "tipo": PLAGAS, "fecha": ss.pla_fecha.isoformat() if ss.get("pla_fecha") else None,
+                            "realizado_por": " ".join(str(ss.get("pla_empresa") or "").split()).upper() or None,
+                            "certificado": str(ss.get("pla_cert") or "").strip().upper() or None,
+                            "observaciones": str(ss.get("pla_obs") or "").strip().upper() or None,
+                            "registrado_por": _quien_dc},
+                            "limpiar_pla", "Control de plagas registrado.")
+                if _san_dc:
+                    _df_san = pd.DataFrame(filas_saneamiento(_san_dc))
+                    st.dataframe(_df_san.head(60), width="stretch", hide_index=True)
+                    st.download_button(
+                        "📊 Descargar el registro (.xlsx)",
+                        data=functools.partial(convert_df_to_excel, _df_san, "Limpieza y plagas"),
+                        file_name="limpieza_y_plagas.xlsx", key="san_descargar")
 
         # ---- Capacitación ----
         else:
