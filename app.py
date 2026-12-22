@@ -104,7 +104,8 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
 from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
-from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIOS, SUGERIDOS as SUGERIDOS_RIPS, con_sugeridos,
+from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIO_DE_LA_OPTICA, MUNICIPIOS,
+                         SUGERIDOS as SUGERIDOS_RIPS, con_sugeridos,
                          VERSION_DOCUMENTO, armar_rips, aviso_tipo_documento, codigo_invalido,
                          codigo_municipio, consultas_del_periodo, faltan_codigos,
                          nombre_municipio, opciones as opciones_rips, problemas_consulta)
@@ -128,7 +129,7 @@ from nucleo.direccion import (CAMPOS_AUDITADOS, CAMPOS_FASE_33, ESTADOS_CIVILES,
 from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
                             datos_de_la_otra_ficha, grupos_de_fichas_repetidas,
                             lo_que_falta, problema_en_ficha, proponer_documento)
-from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta,
+from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.frecuentes import pagos_frecuentes
@@ -4703,7 +4704,9 @@ if "trigger_clear_doc" in st.session_state and st.session_state.trigger_clear_do
     for k in ["esf_od", "cil_od", "eje_od", "esf_oi", "cil_oi", "eje_oi", "add_input"]: st.session_state[k] = 0.0 if "eje" not in k else 0
     st.session_state.fecha_nac_input = None
     # Lo de la fase 33: identificación, agudeza visual y diagnóstico.
-    for k in ["tipo_doc_input", "sexo_input", "est_civil_input", "muni_input"]: st.session_state[k] = None
+    for k in ["tipo_doc_input", "sexo_input", "est_civil_input"]: st.session_state[k] = None
+    # El municipio viene puesto en el de la óptica (Soacha): ahí vive la mayoría.
+    st.session_state.muni_input = MUNICIPIO_DE_LA_OPTICA
     for k in ["av_sc_od_input", "av_sc_oi_input", "av_cc_od_input", "av_cc_oi_input",
               "av_vp_od_input", "av_vp_oi_input"]: st.session_state[k] = ""
     st.session_state.dx_sel = []
@@ -5496,7 +5499,7 @@ if modulo == "👨‍⚕️ Consultorio":
                     st.session_state.sexo_input = p.get("sexo") if p.get("sexo") in SEXOS else None
                     st.session_state.est_civil_input = (
                         p.get("estado_civil") if p.get("estado_civil") in ESTADOS_CIVILES else None)
-                    st.session_state.muni_input = p.get("cod_municipio_residencia") or None
+                    st.session_state.muni_input = p.get("cod_municipio_residencia") or MUNICIPIO_DE_LA_OPTICA
                     st.toast("Paciente cargado.", icon="✅", duration=3)
                     st.session_state.doc_autofill_preview = None
                     # Y la graduación de la vez pasada, que es por donde
@@ -5608,11 +5611,14 @@ if modulo == "👨‍⚕️ Consultorio":
                 estado_civil = col3.selectbox("Estado civil", ESTADOS_CIVILES, index=None,
                                               key="est_civil_input", placeholder="Elegir")
             # El municipio donde vive, con su código DANE: lo pide el RIPS.
+            # Viene puesto en Soacha, donde queda la óptica y vive la
+            # mayoría; si vive en otro, se cambia.
             municipio = None
             if _hay_muni:
+                st.session_state.setdefault("muni_input", MUNICIPIO_DE_LA_OPTICA)
                 col1, _, _ = st.columns(3)
                 _muni_txt = col1.selectbox(
-                    "Municipio donde vive", list(MUNICIPIOS), index=None, key="muni_input",
+                    "Municipio donde vive", list(MUNICIPIOS), key="muni_input",
                     format_func=nombre_municipio, accept_new_options=True,
                     placeholder="Elegir o escribir el código DANE")
                 municipio = codigo_municipio(_muni_txt)
@@ -8134,8 +8140,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                     # formulario lo enseñe.
                     _dinero_upd, _problema_dinero = {}, None
                     if _dinero_e:
-                        _dinero_upd = {"metodo_pago": e_metodo,
-                                       "total": int(e_total), "subtotal": int(e_total)}
+                        # El descuento que se dio se conserva: el subtotal
+                        # es el total más el descuento (y si el total no
+                        # cambia, no se escriben).
+                        _dinero_upd = {"metodo_pago": e_metodo, **total_corregido(venta_e, e_total)}
                         if _abono_ed:
                             _ab_cambios, _problema_dinero = abono_desde_inicial(
                                 e_total, e_inicial, _cobrado_e)

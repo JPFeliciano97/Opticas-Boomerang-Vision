@@ -66,6 +66,23 @@ def recargo_de(monto, metodo, pct, metodos_con_recargo):
     return int(round(_entero(monto) * (float(pct) / 100.0)))
 
 
+def total_corregido(venta, nuevo_total):
+    """
+    Lo que se escribe al corregir el total de una factura.
+
+    El editor guardaba «subtotal = total» en cada guardado y dejaba el
+    descuento como estaba: una factura de $120.000 con $30.000 de
+    descuento quedaba en «Subtotal $90.000 · Descuento $30.000 · Total
+    $90.000» con solo corregirle la descripción, y así salía impresa.
+    Ahora el descuento que se dio se conserva y el subtotal es el total
+    más ese descuento. Si el total no cambia, no se toca nada.
+    """
+    total = _entero(nuevo_total)
+    if total == _entero(venta.get("total")):
+        return {}
+    return {"total": total, "subtotal": total + _entero(venta.get("descuento"))}
+
+
 def abono_desde_inicial(total, inicial, cobrado):
     """
     El abono y el saldo de una factura cuando se corrige su abono INICIAL.

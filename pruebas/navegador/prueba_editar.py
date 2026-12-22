@@ -15,9 +15,24 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
 from comun import (app_lista, abrir_accion_factura, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
-                   quieta, terminar)
+                   quieta, terminar, DATOS)
+import tempfile  # noqa: E402
 
-BASE = None
+
+def _base():
+    """La base de prueba, con F2700 vendida con descuento: el editor
+    reescribía «subtotal = total» en cada guardado y el descuento ya no
+    cuadraba en el papel."""
+    datos = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
+    for v in datos["ventas_facturacion"]:
+        if v["numero_factura"] == "F2700":
+            v.update(subtotal=500000, descuento=50000, total=450000)
+    ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-editar-")) / "editar.json"
+    ruta.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+    return ruta
+
+
+BASE = _base()
 S = str(carpeta_salida())
 
 
@@ -138,6 +153,9 @@ async def main():
         ok("la correccion queda en la factura",
            "-2.25" in str(f.get("rx_final_od") or ""),
            f"od={f.get('rx_final_od')!r}")
+        ok("corregir la fórmula no le toca el dinero: subtotal, descuento y total siguen",
+           (f.get("subtotal"), f.get("descuento"), f.get("total")) == (500000, 50000, 450000),
+           str((f.get("subtotal"), f.get("descuento"), f.get("total"))))
         ok("y queda el sello de quien la cambio",
            bool((f.get("modificado_por") or "").strip()),
            "sin sello no se sabe quien corrigio la factura")
