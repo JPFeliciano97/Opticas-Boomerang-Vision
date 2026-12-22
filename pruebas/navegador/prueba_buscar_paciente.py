@@ -124,6 +124,45 @@ async def main(url):
         ok("con Enter basta para buscar, sin pulsar «Buscar»",
            "KAREN LOPEZ QUINTERO" in await pg.locator(PANEL).inner_text())
 
+        print("\n== una cédula con una cifra mal, en Nueva Venta y en el Consultorio ==")
+        await pg.locator(PANEL).get_by_role("button", name="✕").first.click()
+        await quieta(pg)
+        lateral = pg.locator('[data-testid="stSidebar"]')
+        await lateral.get_by_role("button", name=re.compile("Óptica y Facturación")).click()
+        await quieta(pg)
+        caja = pg.get_by_label("🔍 Buscar Cédula del Paciente:")
+        await caja.fill("1033445567")
+        await caja.press("Enter")
+        await quieta(pg)
+        sugerida = pg.get_by_role("button", name=re.compile("MARIA ALEJANDRA RODRIGUEZ GOMEZ · 1033445566"))
+        ok("Nueva Venta: la cédula no existe, y sugiere la ficha con una cifra distinta",
+           "documento casi igual" in await pg.inner_text('[data-testid="stMain"]')
+           and await sugerida.count() == 1)
+        if await sugerida.count():
+            await sugerida.click()
+            await quieta(pg)
+        ok("al elegirla, queda puesta en el buscador", await caja.input_value() == "1033445566")
+
+        await lateral.get_by_role("button", name=re.compile("Consultorio")).click()
+        await quieta(pg)
+        cargar = pg.get_by_label("🔍 Cargar paciente existente (Cédula):")
+        await cargar.fill("1033445567")
+        await cargar.press("Enter")
+        await quieta(pg)
+        await pg.locator('[data-testid="stMain"]').get_by_role("button", name="Buscar").first.click()
+        await quieta(pg)
+        sugerida = pg.get_by_role("button", name=re.compile("MARIA ALEJANDRA RODRIGUEZ GOMEZ · 1033445566"))
+        ok("Consultorio: no la encuentra, y sugiere la ficha con una cifra distinta",
+           await sugerida.count() == 1)
+        if await sugerida.count():
+            await sugerida.click()
+            await quieta(pg)
+        ok("al elegirla, carga su ficha en Admisión",
+           await pg.get_by_label("Documento *").input_value() == "1033445566"
+           and await pg.get_by_label("Nombre Completo *").input_value() == "MARIA ALEJANDRA RODRIGUEZ GOMEZ")
+        await pg.locator(PANEL).get_by_role("button").first.click()
+        await quieta(pg)
+
         t = await buscar(pg, "zzqxw")
         ok("algo que no se parece a nadie lo dice claro", "ni nada que se le parezca" in t, t[-200:])
         ok("ningún error de Streamlit en pantalla",

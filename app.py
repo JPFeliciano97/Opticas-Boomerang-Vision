@@ -134,7 +134,7 @@ from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
 from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
-from nucleo.buscar import armar_indice, buscar_parecidos
+from nucleo.buscar import armar_indice, buscar_parecidos, solo_cifras
 from nucleo.frecuentes import pagos_frecuentes
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
@@ -1914,6 +1914,24 @@ def _parecidos_historial(texto, excluir=()):
             for k, ide, puntos, motivo in hallados}
 
 
+def fichas_con_documento_parecido(documento, cuantas=5):
+    """
+    Las fichas de pacientes con un documento casi igual al escrito (una
+    cifra distinta, o el escrito es un trozo del suyo), para cuando el
+    escrito no existe: casi siempre es un dedazo, y sin esto se le crea
+    otra ficha a la misma persona (en diciembre de 2026 había 14 así).
+    """
+    if len(solo_cifras(documento)) < 6:
+        return []
+    return [x for x in _parecidos_historial(documento).values()
+            if x["activo"] and x["documento"] and "documento" in str(x["motivo"])][:cuantas]
+
+
+def _usar_documento_en_venta(documento):
+    """on_click de una ficha sugerida en Nueva Venta: la pone en el buscador."""
+    st.session_state.search_opt = documento
+
+
 def _cargar_detalle_historial(doc_sel, nombre_sel):
     """
     Carga el historial completo (ficha activa + historias + ventas +
@@ -3601,6 +3619,42 @@ def formula_anterior_de(documento):
         if armada:
             return armada
     return None
+
+
+def cargar_ficha_en_admision(p):
+    """Pone la ficha de un paciente en el formulario de Admisión del
+    Consultorio, con la graduación de la vez pasada. Se llama antes de
+    dibujar los campos (desde el botón «Buscar» o como on_click)."""
+    ss = st.session_state
+    ss.doc_input = p.get("documento", ""); ss.nom_input = p.get("nombre_completo", "")
+    ss.cel_input = p.get("celular", ""); ss.dir_input = p.get("direccion", "")
+    ss.ocu_input = p.get("ocupacion", ""); ss.edad_input = p.get("edad", "")
+    # Sin esto el campo se quedaba en la fecha por defecto y al guardar le
+    # borraba al paciente su fecha real.
+    _fn_p = str(p.get("fecha_nacimiento") or "")[:10]
+    try:
+        ss.fecha_nac_input = datetime.strptime(_fn_p, "%Y-%m-%d").date() if _fn_p else None
+    except ValueError:
+        ss.fecha_nac_input = None
+    # Solo un valor de la lista: otro haría reventar el desplegable.
+    ss.tipo_doc_input = p.get("tipo_documento") if p.get("tipo_documento") in TIPOS_DOCUMENTO else None
+    ss.sexo_input = p.get("sexo") if p.get("sexo") in SEXOS else None
+    ss.est_civil_input = p.get("estado_civil") if p.get("estado_civil") in ESTADOS_CIVILES else None
+    ss.muni_input = p.get("cod_municipio_residencia") or MUNICIPIO_DE_LA_OPTICA
+    ss.doc_autofill_preview = None
+    # Y la graduación de la vez pasada, que es por donde empieza un
+    # control. Antes esto no se cargaba ni para un paciente con diez
+    # historias.
+    sembrar_formula_anterior(p.get("documento", ""))
+
+
+def _cargar_sugerido_en_admision(documento):
+    """on_click de una ficha sugerida (documento casi igual al buscado)."""
+    fichas = consulta("pacientes", (("eq", "documento", documento),))
+    st.session_state.cons_sugeridos = None
+    if fichas:
+        cargar_ficha_en_admision(fichas[0])
+        st.session_state.global_toast = "Paciente cargado."
 
 
 def sembrar_formula_anterior(documento):
@@ -5747,34 +5801,12 @@ if modulo == "👨‍⚕️ Consultorio":
         with col_doc_search: doc_autofill = st.text_input("🔍 Cargar paciente existente (Cédula):").upper()
         with col_doc_btn:
             if st.button("Buscar", width="stretch") and doc_autofill:
+                st.session_state.cons_sugeridos = None
                 res_exist = SimpleNamespace(data=leer(
                     "la ficha del paciente", consulta, "pacientes", (("eq", "documento", doc_autofill),)))
                 if res_exist.data:
-                    p = res_exist.data[0]
-                    st.session_state.doc_input = p.get("documento", ""); st.session_state.nom_input = p.get("nombre_completo", "")
-                    st.session_state.cel_input = p.get("celular", ""); st.session_state.dir_input = p.get("direccion", "")
-                    st.session_state.ocu_input = p.get("ocupacion", ""); st.session_state.edad_input = p.get("edad", "")
-                    # Sin esto el campo se quedaba en la fecha por defecto y
-                    # al guardar le borraba al paciente su fecha real.
-                    _fn_p = str(p.get("fecha_nacimiento") or "")[:10]
-                    try:
-                        st.session_state.fecha_nac_input = (
-                            datetime.strptime(_fn_p, "%Y-%m-%d").date() if _fn_p else None)
-                    except ValueError:
-                        st.session_state.fecha_nac_input = None
-                    # Solo un valor de la lista: otro haría reventar el desplegable.
-                    st.session_state.tipo_doc_input = (
-                        p.get("tipo_documento") if p.get("tipo_documento") in TIPOS_DOCUMENTO else None)
-                    st.session_state.sexo_input = p.get("sexo") if p.get("sexo") in SEXOS else None
-                    st.session_state.est_civil_input = (
-                        p.get("estado_civil") if p.get("estado_civil") in ESTADOS_CIVILES else None)
-                    st.session_state.muni_input = p.get("cod_municipio_residencia") or MUNICIPIO_DE_LA_OPTICA
+                    cargar_ficha_en_admision(res_exist.data[0])
                     st.toast("Paciente cargado.", icon="✅", duration=3)
-                    st.session_state.doc_autofill_preview = None
-                    # Y la graduación de la vez pasada, que es por donde
-                    # empieza un control. Antes esto no se cargaba ni para
-                    # un paciente con diez historias.
-                    sembrar_formula_anterior(doc_autofill)
                 else:
                     # No está como paciente activo: buscamos en historial
                     # unificado (historias_clinicas y ventas_facturacion,
@@ -5824,6 +5856,16 @@ if modulo == "👨‍⚕️ Consultorio":
                                     "graduación: se cargó en la pestaña de Refracción.")
                         else:
                             st.warning("No encontrado, ni activo ni en el histórico.")
+                            # ¿Una cifra mal tecleada? Se sugieren las fichas
+                            # con un documento casi igual (debajo, a lo ancho).
+                            st.session_state.cons_sugeridos = fichas_con_documento_parecido(doc_autofill)
+        _sug_cons = st.session_state.get("cons_sugeridos")
+        if _sug_cons:
+            st.caption("¿Será alguno de estos? Tienen un documento casi igual al buscado:")
+            for _c in _sug_cons:
+                st.button(f"👤 {_c['nombre']} · {_c['documento']} — {_c['motivo']}",
+                          key=f"cons_usar_doc_{_c['documento']}",
+                          on_click=_cargar_sugerido_en_admision, args=(_c["documento"],))
 
         with st.container(border=True):
             # Una fila de columnas por renglón, no tres columnas con varios
@@ -6664,6 +6706,16 @@ elif modulo == "🛍️ Óptica y Facturación":
             
             if len(res_paciente.data) == 0:
                 st.warning("⚠️ Paciente no registrado en la base de datos (Fórmula Externa o Nuevo).")
+                # ¿Una cifra mal tecleada? Las fichas con un documento casi
+                # igual, para elegir la buena con un clic en vez de crearle
+                # otra ficha a la misma persona.
+                _casi_doc = fichas_con_documento_parecido(search_doc)
+                if _casi_doc:
+                    st.caption("¿Será alguno de estos? Tienen un documento casi igual:")
+                    for _c in _casi_doc:
+                        st.button(f"👤 {_c['nombre']} · {_c['documento']} — {_c['motivo']}",
+                                  key=f"nv_usar_doc_{_c['documento']}",
+                                  on_click=_usar_documento_en_venta, args=(_c["documento"],))
 
                 # Buscar coincidencia en el historial (ya unificado en las
                 # tablas operativas: ventas_facturacion e historias_clinicas)
