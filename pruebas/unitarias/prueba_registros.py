@@ -79,4 +79,40 @@ print("\n== capacitación ==")
 ok("hay que anotar quiénes asistieron", "asistieron" in problema_capacitacion({"fecha": "2026-12-01", "tema": "X"}))
 ok("completa, se guarda", problema_capacitacion({"fecha": "2026-12-01", "tema": "X", "asistentes": "ROSA"}) is None)
 
+print("\n== los equipos que toda óptica debe tener (Res. 4396, 5.2.1) ==")
+from nucleo.registros import (EQUIPOS_MINIMOS_OPTICA, LIMPIEZA, PLAGAS,  # noqa: E402
+                              avisos_saneamiento, equipos_minimos_faltantes, filas_saneamiento,
+                              problema_saneamiento)
+ok("son ocho", len(EQUIPOS_MINIMOS_OPTICA) == 8)
+ok("sin ninguno, faltan todos", len(equipos_minimos_faltantes([])) == 8)
+f = equipos_minimos_faltantes([{"nombre": "Lensómetro Topcon"}, {"nombre": "LAMPARA UV"},
+                               {"nombre": "UVÍMETRO"}, {"nombre": "PINZAS"}])
+ok("se reconocen escritos de otra manera (con o sin tilde, en plural)",
+   not {"LENSÓMETRO", "LÁMPARA DE LUZ ULTRAVIOLETA", "UVEÓMETRO",
+        "DESTORNILLADORES, PINZAS Y TUERQUEROS"} & set(f) and len(f) == 4, f)
+ok("uno dado de baja no cuenta",
+   "LENSÓMETRO" in equipos_minimos_faltantes([{"nombre": "LENSÓMETRO", "activo": False}]))
+ok("con los ocho, no falta nada",
+   equipos_minimos_faltantes([{"nombre": n} for n, _ in EQUIPOS_MINIMOS_OPTICA]) == [])
+
+print("\n== limpieza y control de plagas (Res. 4396, 3 e y g) ==")
+hoy = datetime.date(2026, 12, 22)
+ok("sin nada, pide las dos cosas", [a[1][0] for a in avisos_saneamiento([], hoy)] == ["🧽", "🪳"])
+al_dia = [{"tipo": LIMPIEZA, "fecha": "2026-12-20"}, {"tipo": PLAGAS, "fecha": "2026-08-01"}]
+ok("al día, no avisa", avisos_saneamiento(al_dia, hoy) == [])
+viejo = [{"tipo": LIMPIEZA, "fecha": "2026-12-10"}, {"tipo": PLAGAS, "fecha": "2026-06-01"}]
+a = avisos_saneamiento(viejo, hoy)
+ok("una limpieza de hace más de 7 días avisa", any("10/12/2026" in x[1] for x in a), a)
+ok("un control de plagas de hace más de 6 meses avisa", any("01/06/2026" in x[1] for x in a), a)
+ok("la limpieza pide las áreas", "áreas" in problema_saneamiento({"tipo": LIMPIEZA, "fecha": "2026-12-22"}))
+ok("el control de plagas pide la empresa",
+   "empresa" in problema_saneamiento({"tipo": PLAGAS, "fecha": "2026-12-22"}))
+ok("completos, se guardan",
+   problema_saneamiento({"tipo": LIMPIEZA, "fecha": "2026-12-22", "areas": "CONSULTORIO"}) is None
+   and problema_saneamiento({"tipo": PLAGAS, "fecha": "2026-12-22", "realizado_por": "FUMIGAX"}) is None)
+filas = filas_saneamiento(viejo + [{"tipo": LIMPIEZA, "fecha": "2026-12-21", "areas": "BAÑO"}])
+ok("la tabla, lo más reciente primero y legible",
+   [x["Fecha"] for x in filas] == ["21/12/2026", "10/12/2026", "01/06/2026"]
+   and filas[0]["Qué se hizo"] == "Limpieza y desinfección", filas[0])
+
 terminar()

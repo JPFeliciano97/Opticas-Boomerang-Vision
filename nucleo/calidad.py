@@ -13,10 +13,11 @@ o factura), el laboratorio, la orden, el registro sanitario (uno por
 laboratorio, en Configuración). Lo único que se escribe es el lote.
 """
 import re
+from datetime import date
 
 from nucleo.direccion import dia
 from nucleo.formato import formatear_entrega, formatear_numero_factura_display
-from nucleo.graduaciones import format_add, format_rx_ui
+from nucleo.graduaciones import _rx_a_numeros, format_add, format_rx_ui, interpretar_adicion
 
 CUMPLE = "CUMPLE"
 NO_CUMPLE = "NO CUMPLE"
@@ -80,13 +81,19 @@ def en_el_periodo(registros, inicio, fin):
 # ---------------------------------------------------------------------
 
 # Los materiales del lente más comunes, para elegir (se puede escribir otro).
-MATERIALES = ("Policarbonato", "CR-39", "1.60", "1.67", "1.74")
+MATERIALES = ("Policarbonato", "1.56", "1.60", "1.67", "1.74")
+
+# Los fabricantes de lentes más comunes, para elegir en el formato. El
+# domicilio de cada uno (Res. 4396 de 2008, numeral 8.2 g) se anota una
+# vez en la configuración («fabricantes_lentes»: {nombre: domicilio}).
+FABRICANTES_SUGERIDOS = ("ESSILOR", "HOYA", "ZEISS", "SHAMIR", "RODENSTOCK", "KODAK", "INDO")
 
 # Como lo escriben las facturas: «LENTES POLY AR», «CR BLANCO», «1,60».
+# El CR-39 de siempre es el índice 1.56: así se llama en la óptica.
 # Un índice se busca suelto: «1.600.000» es un precio, no un 1.60.
 _PISTAS_MATERIAL = (
     ("Policarbonato", re.compile(r"\bPOLY\b|POLICARB")),
-    ("CR-39", re.compile(r"\bCR\b|\bCR-?\s?39\b")),
+    ("1.56", re.compile(r"\bCR\b|\bCR-?\s?39\b|(?<![\d.,])1[.,]56(?![\d]|[.,]\d)")),
     ("1.60", re.compile(r"(?<![\d.,])1[.,]60?(?![\d]|[.,]\d)")),
     ("1.67", re.compile(r"(?<![\d.,])1[.,]67(?![\d]|[.,]\d)")),
     ("1.74", re.compile(r"(?<![\d.,])1[.,]74(?![\d]|[.,]\d)")),
@@ -123,6 +130,48 @@ def problema_aprobar(estado_lab, lote):
     if not str(lote or "").strip():
         return "falta el lote del lente"
     return None
+
+
+def lleva_control(venta):
+    """¿La venta lleva lentes de un laboratorio? Solo esas pasan por el
+    control de calidad antes de entregarse (una montura sola o una venta
+    menor, no)."""
+    lab = str((venta or {}).get("laboratorio") or "").strip().upper()
+    return bool(lab) and lab not in ("NO ASIGNADO", "NAN", "NONE")
+
+
+def problema_entregar(venta, control):
+    """
+    Por qué el trabajo no se puede entregar todavía, o None. La Resolución
+    4396 de 2008 (anexo técnico 1, numeral 10.1, literal f) pide que un
+    dispositivo no se entregue antes de que el responsable lo libere: aquí,
+    el control de calidad aprobado («Cumple»).
+    """
+    if not lleva_control(venta) or (control or {}).get("resultado") == CUMPLE:
+        return None
+    return "Falta el control de calidad del lente: se entrega cuando esté aprobado (✅ Cumple)"
+
+
+# El control de calidad empezó a llevarse el 22/12/2026: lo entregado
+# antes no se cuenta como pendiente.
+CONTROL_ANTES_DE_ENTREGAR_DESDE = date(2026, 12, 22)
+
+
+def entregados_sin_control(ventas, entregas, ultimos, desde=CONTROL_ANTES_DE_ENTREGAR_DESDE):
+    """
+    Las facturas con lentes de laboratorio entregadas (desde `desde`) sin
+    el control de calidad aprobado: al cobrar el saldo se entrega sin
+    frenar, y el control queda por completar. `entregas`: {factura: fecha
+    de entrega}; `ultimos`: {factura: su último control}.
+    """
+    out = []
+    for v in ventas or ():
+        fac = str(v.get("numero_factura"))
+        cuando = entregas.get(fac)
+        if (v.get("estado_lab") == "Entregado" and cuando and cuando >= desde
+                and problema_entregar(v, ultimos.get(fac))):
+            out.append(fac)
+    return sorted(out)
 
 
 def formula_solicitada(venta):
@@ -170,6 +219,8 @@ def fila_formato(venta, control, registro_lab):
         "Factura": formatear_numero_factura_display(venta.get("numero_factura")),
         "Fórmula solicitada": formula,
         "Laboratorio": str(c.get("laboratorio") or venta.get("laboratorio") or "").upper(),
+        "Nombre comercial": str(c.get("nombre_comercial") or ""),
+        "Fabricante": str(c.get("fabricante") or ""),
         "Registro sanitario": str(c.get("registro_sanitario") or registro_lab or "PENDIENTE"),
         "Lote": str(c.get("lote") or ""),
         "Lensometría": lensometria_de(c, formula),
@@ -177,3 +228,137 @@ def fila_formato(venta, control, registro_lab):
         "Aprobado": aprobado,
         "Resultado": "SÍ" if aprobado else "NO" if c.get("resultado") == NO_CUMPLE else "PENDIENTE",
     }
+
+
+# ---------------------------------------------------------------------
+# ¿El lente medido es el que se pidió? Tolerancias de un lente terminado
+# ---------------------------------------------------------------------
+# Las de la norma ANSI Z80.1 para lentes oftálmicos montados (la ISO
+# 21987 trae otras del mismo orden). Con lentes que vienen de 0,25 en 0,25
+# D, en la práctica: una esfera, un cilindro o una adición que difieren
+# en 0,25 D ya no cumplen; el eje se perdona más cuanto menos cilindro.
+# Son la referencia de la industria para decidir «cumple / no cumple»
+# con números y no a ojo.
+
+RESUMEN_TOLERANCIAS = (
+    "Tolerancias (ANSI Z80.1): esfera y cilindro ±0,13 D (una diferencia de 0,25 D ya no "
+    "cumple; algo más en fórmulas altas), adición ±0,12 D y eje de ±14° (cilindro de 0,25) "
+    "a ±2° (cilindro de más de 1,50).")
+
+
+def tolerancia_esfera(esfera):
+    return 0.13 if abs(esfera) <= 6.50 else round(abs(esfera) * 0.02, 2)
+
+
+def tolerancia_cilindro(cilindro):
+    c = abs(cilindro)
+    return 0.13 if c <= 2.00 else 0.15 if c <= 4.50 else round(c * 0.04, 2)
+
+
+def tolerancia_eje(cilindro):
+    c = abs(cilindro)
+    return 14 if c <= 0.25 else 7 if c <= 0.50 else 5 if c <= 0.75 else 3 if c <= 1.50 else 2
+
+
+def tolerancia_adicion(adicion):
+    return 0.12 if adicion <= 4.00 else 0.18
+
+
+# El cilindro escrito en positivo («-1.50 +0.75 x 180»): el mismo lente
+# que «-0.75 -0.75 x 90». En las facturas no hay ninguno (siempre se
+# escribe en negativo), pero una lensometría anotada a mano sí puede.
+_CIL_POSITIVO = re.compile(r"^\s*(?:[+-]?\s*\d[\d.,]*|N(?:EUTRO)?|PLANO)\s*\+\s*\d", re.I)
+_ETIQUETA = re.compile(r"^\s*(OD|OI|ADD|ADICI[OÓ]N)\b\s*[:.=]?\s*(.*)$", re.I | re.S)
+
+
+def _ojo_a_numeros(texto):
+    """(esfera, cilindro negativo, eje) de un ojo; None si no se lee."""
+    rx = _rx_a_numeros(texto)
+    if not rx or not _CIL_POSITIVO.match(str(texto or "")) or not rx[1]:
+        return rx
+    esfera, cilindro, eje = rx
+    return round(esfera - cilindro, 2), cilindro, (eje + 90) % 180 or 180
+
+
+def _adicion_a_numero(texto):
+    valor, fiable = interpretar_adicion(str(texto or "").strip())
+    try:
+        return float(valor) if fiable and valor else None
+    except ValueError:
+        return None
+
+
+def _partes_formula(texto):
+    """'OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00' → {'OD': ..., 'OI': ..., 'ADD': ...}
+    con cada ojo como (esfera, cilindro, eje) y la adición en número; lo que
+    no se pueda leer, None. Sin las etiquetas OD y OI, el primer ojo
+    escrito es el derecho y el segundo el izquierdo."""
+    out = {"OD": None, "OI": None, "ADD": None}
+    sueltos = []
+    for trozo in re.split(r"[/;\n]", str(texto or "")):
+        if not trozo.strip():
+            continue
+        m = _ETIQUETA.match(trozo)
+        if not m:
+            sueltos.append(trozo)
+        elif m.group(1).upper() in ("OD", "OI"):
+            out[m.group(1).upper()] = _ojo_a_numeros(m.group(2))
+        else:
+            out["ADD"] = _adicion_a_numero(m.group(2))
+    for trozo in sueltos:
+        libre = next((o for o in ("OD", "OI") if out[o] is None), None)
+        if libre:
+            out[libre] = _ojo_a_numeros(trozo)
+    return out
+
+
+def _txt(v, cero="neutra"):
+    return cero if not v else f"{v:+.2f} D"
+
+
+def fuera_de_tolerancia(formula, lensometria):
+    """
+    Lo que del lente medido (`lensometria`) se sale de la tolerancia
+    frente a lo pedido (`formula`), en frases cortas; [] si todo cumple o
+    si no se puede leer (entonces decide quien revisa).
+    """
+    pedida, medida = _partes_formula(formula), _partes_formula(lensometria)
+    problemas = []
+    for ojo in ("OD", "OI"):
+        p, m = pedida[ojo], medida[ojo]
+        if not p or not m:
+            continue
+        (pe, pc, pj), (me, mc, mj) = p, m
+        tol = tolerancia_esfera(pe)
+        if abs(me - pe) > tol + 1e-9:
+            problemas.append(f"{ojo} esfera: pedida {_txt(pe)}, medida {_txt(me)} (tolerancia ±{tol:.2f} D)")
+        tol = tolerancia_cilindro(pc)
+        if abs(mc - pc) > tol + 1e-9:
+            problemas.append(f"{ojo} cilindro: pedido {_txt(pc, 'sin cilindro')}, "
+                             f"medido {_txt(mc, 'sin cilindro')} (tolerancia ±{tol:.2f} D)")
+        if pc and mc:
+            dif = abs(pj - mj) % 180
+            dif = min(dif, 180 - dif)
+            tol = tolerancia_eje(pc)
+            if dif > tol:
+                problemas.append(f"{ojo} eje: pedido {pj}°, medido {mj}° (tolerancia ±{tol}°)")
+    pa, ma = pedida["ADD"], medida["ADD"]
+    if pa and ma is not None and abs(ma - pa) > tolerancia_adicion(pa) + 1e-9:
+        problemas.append(f"adición: pedida {_txt(pa)}, medida {_txt(ma)} "
+                         f"(tolerancia ±{tolerancia_adicion(pa):.2f} D)")
+    return problemas
+
+
+def fabricantes_para_elegir(domicilios, controles=()):
+    """Los fabricantes del formato: los sugeridos, los que tienen domicilio
+    anotado y los que ya se usaron, sin repetir."""
+    usados = {str(c.get("fabricante") or "").strip().upper() for c in controles or ()}
+    return tuple(dict.fromkeys(
+        [*FABRICANTES_SUGERIDOS, *sorted(k.upper() for k in (domicilios or {})), *sorted(usados - {""})]))
+
+
+def fabricantes_sin_domicilio(filas, domicilios):
+    """Los fabricantes usados en el formato a los que les falta el domicilio."""
+    con = {k.upper() for k, v in (domicilios or {}).items() if str(v or "").strip()}
+    return sorted({f["Fabricante"].upper() for f in filas if f.get("Fabricante")} - con)
+

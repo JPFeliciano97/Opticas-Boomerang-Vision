@@ -64,7 +64,7 @@ async def main(url):
         await filtro.click()
         await pg.get_by_role("option", name="Por entregar", exact=True).click()
         await quieta(pg)
-        caja = pg.get_by_label("🔍 Buscar por N° Factura:")
+        caja = pg.get_by_label(re.compile("Buscar por N° Factura"))
         await caja.fill(ENTREGADO)
         await caja.press("Enter")
         await quieta(pg)

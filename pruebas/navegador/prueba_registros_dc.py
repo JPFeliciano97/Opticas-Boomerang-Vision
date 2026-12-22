@@ -9,6 +9,10 @@ Dirección Científica › los registros a mano (fase 35).
     cuándo vence; para cerrarla hay que decir qué se respondió.
   · Equipos: se agregan, se les registra la calibración y avisan cuando
     se acerca la siguiente.
+  · Los equipos que toda óptica debe tener (Res. 4396 de 2008): avisa
+    cuáles faltan y se anotan de un clic; se editan y se dan de baja.
+  · Limpieza y desinfección, y control de plagas: se registran y el
+    Tablero avisa cuando no hay registro.
   · Capacitación: se registra con sus asistentes.
   · Todo va en el informe del mes.
 """
@@ -37,7 +41,8 @@ def base(carpeta):
     for v in db["ventas_facturacion"]:
         if v["numero_factura"] == FAC:
             v.update(laboratorio="FALCON", estado_lab="Entregado")
-    for t in ("tecnovigilancia", "quejas", "equipos", "mantenimientos_equipo", "capacitaciones"):
+    for t in ("tecnovigilancia", "quejas", "equipos", "mantenimientos_equipo", "capacitaciones",
+              "saneamiento"):
         db[t] = []
     db["control_calidad"] = [{"id": 1, "numero_factura": FAC, "laboratorio": "FALCON",
                               "registro_sanitario": "INVIMA 2019DM-0012345", "lote": "L-77",
@@ -80,7 +85,11 @@ async def main(url, app):
         await pg.locator('[data-testid="stSidebar"]').get_by_role(
             "button", name=re.compile("Dirección Científica")).click()
         await quieta(pg)
-        ok("sin nada registrado, el Tablero dice que no hay pendientes", "Sin pendientes" in await texto(pg))
+        t = await texto(pg)
+        ok("sin nada registrado, el Tablero pide los equipos de una óptica, la limpieza y las plagas",
+           "Faltan 8 de los 8 equipos que toda óptica debe tener" in t
+           and "No hay ninguna limpieza y desinfección registrada" in t
+           and "No hay ningún control de plagas" in t, t[:1500])
 
         print("== tecnovigilancia ==")
         await pg.get_by_role("tab", name=re.compile("Tecnovigilancia")).click()
@@ -170,6 +179,65 @@ async def main(url, app):
            and mts[0].get("fecha") == hace.isoformat(), str(mts))
         ok("y avisa que la siguiente está por vencer", "Por vencer" in await texto(pg))
 
+        print("\n== los equipos que toda óptica debe tener ==")
+        ok("con el lensómetro, faltan siete", "Faltan 7 de los 8 equipos" in await texto(pg))
+        await pg.locator(".st-key-eq_minimos").get_by_role("button", name=re.compile("Anotarlos")).click()
+        await quieta(pg)
+        eqs = app.tabla("equipos")
+        ok("«Anotarlos» los agrega de una vez", len(eqs) == 8
+           and {"ESFERÓMETRO", "UVEÓMETRO", "LÁMPARA DE LUZ ULTRAVIOLETA"} <= {e["nombre"] for e in eqs}, str(eqs))
+        ok("y ya no falta ninguno", "Están los 8 equipos" in await texto(pg))
+        esf = next(e for e in eqs if e["nombre"] == "ESFERÓMETRO")["id"]
+        caja = pg.locator(f".st-key-eq_item_{esf}")
+        await caja.get_by_role("button", name=re.compile("Editar")).click()
+        await pg.wait_for_timeout(400)
+        await escribir(pg, f"eqe_marca_{esf}", "essilor")
+        if not await pg.locator(f".st-key-eqe_guardar_{esf} button").is_visible():
+            await caja.get_by_role("button", name=re.compile("Editar")).click()
+            await pg.wait_for_timeout(400)
+        await pg.locator(f".st-key-eqe_guardar_{esf} button").click()
+        await quieta(pg)
+        e_esf = next(e for e in app.tabla("equipos") if e["id"] == esf)
+        ok("se edita la marca, con su rastro", e_esf.get("marca") == "ESSILOR" and any(
+            h.get("tabla") == "equipos" and h.get("campo") == "marca" for h in app.tabla("historial_cambios")),
+           str(e_esf))
+        uve = next(e for e in eqs if e["nombre"] == "UVEÓMETRO")["id"]
+        caja = pg.locator(f".st-key-eq_item_{uve}")
+        await caja.get_by_role("button", name=re.compile("Editar")).click()
+        await pg.wait_for_timeout(400)
+        await pg.locator(f".st-key-eqe_baja_{uve} button").click()
+        await quieta(pg)
+        ok("uno dañado se da de baja: sale de la lista y vuelve a faltar",
+           next(e for e in app.tabla("equipos") if e["id"] == uve).get("activo") is False
+           and "Faltan 1 de los 8 equipos" in await texto(pg) and "uveómetro" in await texto(pg))
+
+        print("\n== limpieza y control de plagas ==")
+        await pg.get_by_role("radio", name=re.compile("Limpieza y plagas")).click()
+        await quieta(pg)
+        await escribir(pg, "san_productos", "alcohol al 70 %")
+        await pg.locator(".st-key-san_guardar button").click()
+        await quieta(pg)
+        san = app.tabla("saneamiento")
+        ok("la limpieza se registra con todas las áreas y quién la hizo", len(san) == 1
+           and san[0].get("tipo") == "LIMPIEZA Y DESINFECCIÓN" and "CONSULTORIO" in str(san[0].get("areas"))
+           and san[0].get("productos") == "ALCOHOL AL 70 %" and san[0].get("realizado_por") == "Dr. Mateo F."
+           and san[0].get("fecha") == HOY.isoformat(), str(san))
+        ok("los productos quedan puestos para la próxima",
+           await valor(pg, "san_productos") == "ALCOHOL AL 70 %")
+        await pg.locator(".st-key-pla_guardar button").click()
+        await quieta(pg)
+        ok("el control de plagas pide la empresa", "empresa" in await texto(pg) and len(app.tabla("saneamiento")) == 1)
+        await escribir(pg, "pla_empresa", "fumigax")
+        await escribir(pg, "pla_cert", "c-2026-118")
+        await pg.locator(".st-key-pla_guardar button").click()
+        await quieta(pg)
+        pla = [r for r in app.tabla("saneamiento") if r.get("tipo") == "CONTROL DE PLAGAS"]
+        ok("y se registra con su certificado", len(pla) == 1 and pla[0].get("realizado_por") == "FUMIGAX"
+           and pla[0].get("certificado") == "C-2026-118", str(pla))
+        t = await texto(pg)
+        ok("y dice cuándo fue la última vez de cada uno, y cuándo toca la fumigación",
+           f"La última: {HOY:%d/%m/%Y}" in t and f"El último: {HOY:%d/%m/%Y} · el siguiente" in t, t[-800:])
+
         await pg.get_by_role("radio", name=re.compile("Capacitación")).click()
         await quieta(pg)
         await escribir(pg, "cap_tema", "tecnovigilancia")
@@ -194,6 +262,8 @@ async def main(url, app):
         t = await pg.locator(".st-key-pendientes_dc").inner_text() if await pg.locator(".st-key-pendientes_dc").count() else ""
         ok("el Tablero avisa del evento serio sin reportar", "Tecnovigilancia" in t and "INVIMA" in t, t[:300])
         ok("y del equipo por calibrar", "LENSÓMETRO" in t)
+        ok("y del equipo dado de baja que falta", "Faltan 1 de los 8 equipos" in t)
+        ok("ya no pide la limpieza ni las plagas", "limpieza" not in t.lower() and "plagas" not in t, t)
         ok("la queja cerrada ya no está", "Garantía" not in t)
 
         await pg.get_by_role("tab", name=re.compile("Tecnovigilancia")).click()
@@ -221,7 +291,8 @@ async def main(url, app):
             await pg.get_by_role("button", name=re.compile("Descargar informe del mes")).click()
         libro = openpyxl.load_workbook(io.BytesIO(pathlib.Path(await (await espera.value).path()).read_bytes()))
         ok("el informe trae los cuatro registros",
-           all(h in libro.sheetnames for h in ("Tecnovigilancia", "Quejas", "Equipos", "Capacitaciones")),
+           all(h in libro.sheetnames for h in ("Tecnovigilancia", "Quejas", "Equipos", "Capacitaciones",
+                                               "Limpieza y plagas")),
            str(libro.sheetnames))
         fila_eq = [c.value for c in libro["Equipos"][2]]
         ok("con el estado de cada equipo", "LENSÓMETRO" in fila_eq and "por vencer" in fila_eq, str(fila_eq))

@@ -12,8 +12,12 @@ está en app.py (Dirección Científica).
   · Quejas, reclamos y garantías: se responden en 15 días hábiles
     (Ley 1755 de 2015): de lunes a viernes, sin los festivos de Colombia.
   · Equipos: cada uno con su periodicidad de calibración o mantenimiento;
-    se avisa 30 días antes de que se venza.
+    se avisa 30 días antes de que se venza. Y los que toda óptica debe
+    tener (Resolución 4396 de 2008, anexo técnico 1, numeral 5.2.1).
+  · Limpieza y desinfección, y control de plagas: cada uno con su
+    registro (la misma resolución, numeral 3, literales e y g).
 """
+import unicodedata
 from datetime import date, timedelta
 
 from nucleo.direccion import dia
@@ -153,9 +157,25 @@ def problema_cierre(respuesta):
 
 
 # ---------------------------------------------------------------- equipos
-EQUIPOS_SUGERIDOS = ("LENSÓMETRO", "AUTORREFRACTÓMETRO", "FORÓPTERO", "PROYECTOR DE OPTOTIPOS",
-                     "RETINOSCOPIO", "OFTALMOSCOPIO", "CAJA DE PRUEBAS", "QUERATÓMETRO",
-                     "LÁMPARA DE HENDIDURA", "BISELADORA", "PUPILÓMETRO")
+# Lo mínimo de una óptica según la Resolución 4396 de 2008 (anexo técnico
+# 1, numeral 5.2.1), con las palabras con que se reconoce cada uno en la
+# lista de equipos (sin tildes). A todos les toca mantenimiento y
+# verificación periódica (numeral 5.1, literal g); a los de medir, además,
+# calibración (literal h).
+EQUIPOS_MINIMOS_OPTICA = (
+    ("CALENTADOR DE ARENILLA U HORNILLA", ("ARENILLA", "HORNILLA", "CALENTADOR")),
+    ("DESTORNILLADORES, PINZAS Y TUERQUEROS", ("DESTORNILLADOR", "PINZA", "TUERQUERO")),
+    ("ESFERÓMETRO", ("ESFEROMETRO",)),
+    ("EXHIBIDORES O ESTANTERÍAS", ("EXHIBIDOR", "ESTANTERIA", "GANCHERA")),
+    ("LÁMPARA DE LUZ ULTRAVIOLETA", ("ULTRAVIOLETA", "LAMPARA UV", "LUZ UV")),
+    ("LENSÓMETRO", ("LENSOMETRO", "FRONTOFOCOMETRO")),
+    ("UVEÓMETRO", ("UVEOMETRO", "UVIMETRO")),
+    ("REGLILLAS MILIMETRADAS", ("REGLILLA", "REGLA MILIMETRADA")),
+)
+EQUIPOS_SUGERIDOS = tuple(dict.fromkeys(
+    [n for n, _ in EQUIPOS_MINIMOS_OPTICA]
+    + ["AUTORREFRACTÓMETRO", "FORÓPTERO", "PROYECTOR DE OPTOTIPOS", "RETINOSCOPIO", "OFTALMOSCOPIO",
+       "CAJA DE PRUEBAS", "QUERATÓMETRO", "LÁMPARA DE HENDIDURA", "BISELADORA", "PUPILÓMETRO"]))
 TIPOS_MANTENIMIENTO = ("CALIBRACIÓN", "MANTENIMIENTO PREVENTIVO", "MANTENIMIENTO CORRECTIVO")
 DIAS_AVISO_EQUIPO = 30
 
@@ -189,6 +209,77 @@ def estado_equipo(equipo, mantenimientos, hoy):
     if (prox - hoy).days <= DIAS_AVISO_EQUIPO:
         return "por vencer", prox
     return "al día", prox
+
+
+def _sin_tildes(texto):
+    return "".join(c for c in unicodedata.normalize("NFD", str(texto or "").upper())
+                   if unicodedata.category(c) != "Mn")
+
+
+def equipos_minimos_faltantes(equipos):
+    """Los equipos mínimos de una óptica que no están en la lista (los
+    dados de baja no cuentan)."""
+    nombres = [_sin_tildes(e.get("nombre")) for e in equipos or [] if e.get("activo", True) is not False]
+    return [nombre for nombre, claves in EQUIPOS_MINIMOS_OPTICA
+            if not any(c in n for c in claves for n in nombres)]
+
+
+# ---------------------------------------------------------------- limpieza y plagas
+LIMPIEZA = "LIMPIEZA Y DESINFECCIÓN"
+PLAGAS = "CONTROL DE PLAGAS"
+TIPOS_SANEAMIENTO = (LIMPIEZA, PLAGAS)
+# Las zonas de una óptica en la misma resolución (numeral 4.2.1).
+AREAS_OPTICA = ("RECEPCIÓN Y DISPENSACIÓN", "CONSULTORIO", "CONTROL DE CALIDAD", "ALMACENAMIENTO",
+                "BAÑO Y ZONA DE ASEO")
+DIAS_AVISO_LIMPIEZA = 7
+# La resolución deja la periodicidad al cronograma de cada óptica; lo
+# usual es una fumigación cada seis meses.
+MESES_CONTROL_PLAGAS = 6
+
+
+def ultimo_saneamiento(registros, tipo):
+    fechas = [dia(r.get("fecha")) for r in registros or [] if r.get("tipo") == tipo and dia(r.get("fecha"))]
+    return max(fechas) if fechas else None
+
+
+def problema_saneamiento(r):
+    if r.get("tipo") not in TIPOS_SANEAMIENTO:
+        return "Elige qué se hizo."
+    if not dia(r.get("fecha")):
+        return "Falta la fecha."
+    if r["tipo"] == LIMPIEZA and not str(r.get("areas") or "").strip():
+        return "Elige las áreas que se limpiaron."
+    if r["tipo"] == PLAGAS and not str(r.get("realizado_por") or "").strip():
+        return "Escribe la empresa que hizo el control de plagas."
+    return None
+
+
+def filas_saneamiento(registros):
+    """El registro para la tabla y el Excel, lo más reciente primero."""
+    return [{"Fecha": dia(r.get("fecha")).strftime("%d/%m/%Y") if dia(r.get("fecha")) else "",
+             "Qué se hizo": str(r.get("tipo") or "").capitalize(),
+             "Áreas": r.get("areas") or "", "Productos": r.get("productos") or "",
+             "Quién": r.get("realizado_por") or "", "Certificado": r.get("certificado") or "",
+             "Observaciones": r.get("observaciones") or ""}
+            for r in sorted(registros or [], key=lambda r: (str(r.get("fecha")), r.get("id") or 0),
+                            reverse=True)]
+
+
+def avisos_saneamiento(registros, hoy):
+    """[(nivel, texto)] para los pendientes del Tablero."""
+    avisos = []
+    ult = ultimo_saneamiento(registros, LIMPIEZA)
+    if not ult:
+        avisos.append(("warning", "🧽 No hay ninguna limpieza y desinfección registrada."))
+    elif (hoy - ult).days > DIAS_AVISO_LIMPIEZA:
+        avisos.append(("warning", f"🧽 La última limpieza y desinfección registrada fue el {ult:%d/%m/%Y}."))
+    ult = ultimo_saneamiento(registros, PLAGAS)
+    if not ult:
+        avisos.append(("warning", "🪳 No hay ningún control de plagas (fumigación) registrado."))
+    elif sumar_meses(ult, MESES_CONTROL_PLAGAS) < hoy:
+        avisos.append(("warning", f"🪳 El último control de plagas fue el {ult:%d/%m/%Y}: ya pasaron "
+                                  f"más de {MESES_CONTROL_PLAGAS} meses."))
+    return avisos
 
 
 # ---------------------------------------------------------------- capacitación

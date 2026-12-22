@@ -109,13 +109,20 @@ from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIO_DE_LA_OPTICA, MUNICI
                          VERSION_DOCUMENTO, armar_rips, aviso_tipo_documento, codigo_invalido,
                          codigo_municipio, consultas_del_periodo, faltan_codigos,
                          nombre_municipio, opciones as opciones_rips, problemas_consulta)
-from nucleo.registros import (AYUDA_CLASIFICACION, CLASIFICACIONES, DIAS_AVISO_EQUIPO,
-                              DIAS_HABILES_RESPUESTA, DISPOSITIVOS, EQUIPOS_SUGERIDOS,
-                              TIPOS_MANTENIMIENTO, TIPOS_QUEJA, aviso_reporte, es_serio,
-                              estado_equipo, estado_queja, problema_capacitacion,
-                              problema_cierre, problema_evento, problema_queja, vence_queja)
-from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS, control_abierto,
-                            en_el_periodo, fila_formato, formula_solicitada,
+from nucleo.registros import (AREAS_OPTICA, AYUDA_CLASIFICACION, CLASIFICACIONES,
+                              DIAS_AVISO_EQUIPO, DIAS_HABILES_RESPUESTA, DISPOSITIVOS,
+                              EQUIPOS_MINIMOS_OPTICA, EQUIPOS_SUGERIDOS, LIMPIEZA,
+                              MESES_CONTROL_PLAGAS, PLAGAS, TIPOS_MANTENIMIENTO, TIPOS_QUEJA,
+                              aviso_reporte, avisos_saneamiento, equipos_minimos_faltantes,
+                              es_serio, estado_equipo, estado_queja, filas_saneamiento,
+                              problema_capacitacion,
+                              problema_cierre, problema_evento, problema_queja,
+                              problema_saneamiento, sumar_meses, ultimo_saneamiento, vence_queja)
+from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
+                            RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo,
+                            fabricantes_para_elegir, fabricantes_sin_domicilio, fila_formato,
+                            entregados_sin_control, formula_solicitada, fuera_de_tolerancia,
+                            problema_entregar,
                             indicadores as indicadores_calidad, lensometria_a_guardar,
                             lensometria_de, material_de_descripcion, problema_aprobar,
                             problema_control, ultimo_por_factura)
@@ -1132,20 +1139,38 @@ def _ventas_activas_cacheadas():
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def _trabajos_cacheados(filtro_estado, numero_factura):
+def _trabajos_cacheados(filtro_estado, numero_factura, documentos=()):
     """Los trabajos del Control de Trabajos, con 10 minutos de caché. Mismo
     motivo que arriba: se releía la tabla de ventas entera en cada
-    interacción de la pantalla (cambiar un filtro, pasar de página)."""
+    interacción de la pantalla (cambiar un filtro, pasar de página).
+
+    `numero_factura` es lo que se escribió en el buscador: un número de
+    factura, o (desde diciembre de 2026) el nombre del paciente, su
+    cédula o su celular. `documentos`: los trabajos de esos pacientes
+    (los parecidos, cuando lo escrito no halló nada)."""
     def _filtros(q):
         q = q.neq("estado", "ANULADA")
         # Las ventas menores (cordones, líquidos, etc.) no tienen
         # seguimiento de laboratorio -- no pertenecen a esta vista.
         q = q.not_.like("numero_factura", "MEN-%")
+        # Buscando, se busca en TODOS los estados: con el filtro de
+        # arranque («Por entregar») una factura ya entregada no saldría,
+        # y parecería que no existe.
+        if documentos:
+            return q.in_("paciente_documento", list(documentos))
         if numero_factura:
-            # Buscando un número, se busca en TODOS los estados: con el
-            # filtro de arranque («Por entregar») una factura ya
-            # entregada no saldría, y parecería que no existe.
-            return q.eq("numero_factura", numero_factura)
+            texto = numero_factura.strip()
+            if not re.fullmatch(r"[A-Z]{0,4}-?\d+", texto):
+                # Un nombre: cada palabra en cualquier orden, sin tildes.
+                conds = filtro_nombre_por_palabras("titular_nombre", texto)
+                return q.or_(",".join(conds)) if conds else q.eq("numero_factura", texto)
+            # Un número: la factura, o la cédula o el celular del paciente.
+            cifras = "".join(ch for ch in texto if ch.isdigit())
+            conds = [f"numero_factura.eq.{texto}"]
+            if len(cifras) >= 6 and cifras == texto:
+                conds += [f"paciente_documento.eq.{cifras}", f"titular_doc.eq.{cifras}",
+                          f"titular_tel.eq.{cifras}"]
+            return q.or_(",".join(conds))
         if filtro_estado == TRAB_POR_ENTREGAR:
             # Sin estado (no debería haber) cuenta como por entregar: es
             # mejor verlo de más que perderlo.
@@ -4598,8 +4623,14 @@ def dibujar_control_calidad(pdf, venta, control, paciente, establecimiento, reci
           ("Orden del lab.", venta.get("numero_orden_lab"), 32, 65.5)))
     fila((("Registro sanitario", control.get("registro_sanitario") or "SIN ANOTAR", 32, 65.5),
           ("Lote", control.get("lote"), 32, 65.5)))
-    fila((("Material", control.get("material") or material_de_descripcion(venta.get("descripcion")) or "",
-           32, 163),))
+    fila((("Nombre comercial", control.get("nombre_comercial"), 32, 65.5),
+          ("Material", control.get("material") or material_de_descripcion(venta.get("descripcion")) or "",
+           32, 65.5)))
+    if control.get("fabricante"):
+        _dom_fab = {k.upper(): v for k, v in configuracion_json("fabricantes_lentes").items()}
+        fila((("Fabricante", f"{control['fabricante']}"
+                             + (f" · {_dom_fab[control['fabricante'].upper()]}"
+                                if _dom_fab.get(control["fabricante"].upper()) else ""), 32, 163),))
     fila((("Recibido", recibido.strftime("%d/%m/%Y %H:%M") if recibido else "", 32, 65.5),
           ("Entrega acordada", formatear_entrega(venta.get("fecha_entrega")), 32, 65.5)))
 
@@ -4830,31 +4861,38 @@ def pdf_listado_calidad(filas, periodo, establecimiento_json="{}", logo_path="lo
 FORMATO_CC_POR_HOJA = 15
 # Los anchos (px) de las columnas del formato en pantalla.
 ANCHOS_FORMATO_CC = (("Fecha ingreso", 100), ("Fecha de salida", 110), ("Factura", 75),
-                     ("Fórmula solicitada", 285), ("Laboratorio", 115), ("Registro sanitario", 180),
+                     ("Fórmula solicitada", 285), ("Laboratorio", 115), ("Nombre comercial", 170),
+                     ("Fabricante", 120), ("Registro sanitario", 180),
                      ("Lote", 110), ("Lensometría", 285), ("Material", 125), ("Aprobado", 90))
 # Las columnas del formato de la óptica (Dirección Científica › Control de
 # calidad), con su ancho en mm: 259 en una hoja carta apaisada.
-_COLUMNAS_FORMATO_CC = (("FECHA\nINGRESO", 20), ("FECHA DE\nSALIDA", 20), ("FACTURA", 16),
-                        ("FÓRMULA\nSOLICITADA", 42), ("LABORATORIO", 27),
-                        ("REGISTRO\nSANITARIO", 30), ("LOTE", 22), ("LENSOMETRÍA", 42),
-                        ("MATERIAL", 22), ("APROBADO", 18))
+# El nombre comercial y el fabricante, en una sola columna de dos renglones.
+_COLUMNAS_FORMATO_CC = (("FECHA\nINGRESO", 18), ("FECHA DE\nSALIDA", 18), ("FACTURA", 14),
+                        ("FÓRMULA\nSOLICITADA", 39), ("LABORATORIO", 20),
+                        ("LENTE Y\nFABRICANTE", 30), ("REGISTRO\nSANITARIO", 25), ("LOTE", 20),
+                        ("LENSOMETRÍA", 39), ("MATERIAL", 20), ("APROBADO", 16))
 
 
 def filas_formato_pdf(filas):
     """Las filas de fila_formato() como van al PDF (una tupla por trabajo)."""
     return tuple((f["Fecha ingreso"], f["Fecha de salida"], f["Factura"], f["Fórmula solicitada"],
-                  f["Laboratorio"], f["Registro sanitario"], f["Lote"], f["Lensometría"],
+                  f["Laboratorio"], (f.get("Nombre comercial") or "", f.get("Fabricante") or ""),
+                  f["Registro sanitario"], f["Lote"], f["Lensometría"],
                   f["Material"], f["Resultado"]) for f in filas)
 
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=20)
-def pdf_formato_calidad(filas, periodo, establecimiento_json="{}", logo_path="logo.png"):
+def pdf_formato_calidad(filas, periodo, establecimiento_json="{}", logo_path="logo.png",
+                        fabricantes_json="{}"):
     """
     El formato de control de calidad del mes: un trabajo por renglón, con
     las columnas de la óptica, 15 por hoja apaisada. La fórmula y la
-    lensometría van en dos renglones: OD arriba; OI y la adición abajo.
+    lensometría van en dos renglones: OD arriba; OI y la adición abajo; el
+    lente, su nombre comercial arriba y el fabricante abajo. Al pie de
+    cada hoja, el domicilio de los fabricantes de esa hoja.
     """
     est = json.loads(establecimiento_json or "{}")
+    domicilios = {k.upper(): v for k, v in json.loads(fabricantes_json or "{}").items()}
     pdf = FPDFLegible(orientation="L", unit="mm", format="Letter")
     pdf.set_compression(True)
     pdf.set_auto_page_break(False)
@@ -4900,9 +4938,9 @@ def pdf_formato_calidad(filas, periodo, establecimiento_json="{}", logo_path="lo
             x += ancho
         y = 35
         for f in filas[i * FORMATO_CC_POR_HOJA:(i + 1) * FORMATO_CC_POR_HOJA]:
-            (ingreso, salida, factura, formula, lab, rs, lote, lenso, material, aprobado) = f
-            valores = ([ingreso], [salida], [factura], en_dos(formula), [lab], [rs], [lote],
-                       en_dos(lenso), [material], [aprobado])
+            (ingreso, salida, factura, formula, lab, lente, rs, lote, lenso, material, aprobado) = f
+            valores = ([ingreso], [salida], [factura], en_dos(formula), [lab], list(lente), [rs],
+                       [lote], en_dos(lenso), [material], [aprobado])
             x = 10
             for lineas, (nombre, ancho) in zip(valores, _COLUMNAS_FORMATO_CC):
                 es_apr = nombre == "APROBADO"
@@ -4910,11 +4948,20 @@ def pdf_formato_calidad(filas, periodo, establecimiento_json="{}", logo_path="lo
                       color=(180, 0, 0) if es_apr and aprobado == "NO" else None)
                 x += ancho
             y += alto
+        fabs = sorted({str(f[5][1]).upper() for f in filas[i * FORMATO_CC_POR_HOJA:(i + 1) * FORMATO_CC_POR_HOJA]
+                       if f[5][1]})
+        if fabs:
+            pdf.set_xy(10, 195); pdf.set_font("helvetica", "", 6.5)
+            celda_ajustada(pdf, 175, 4, legible_pdf("Fabricantes: " + " · ".join(
+                f"{n}, {domicilios.get(n) or 'domicilio sin anotar'}" for n in fabs)), min_tam=4.5)
         if i == hojas - 1:
-            aprobados = sum(1 for f in filas if f[9] == "SÍ")
+            aprobados = sum(1 for f in filas if f[-1] == "SÍ")
             pdf.set_xy(10, y + 2); pdf.set_font("helvetica", "", 8.5)
             pdf.cell(170, 5, f"Total: {len(filas)} trabajo(s) · {aprobados} aprobado(s) · "
                              f"{len(filas) - aprobados} sin aprobar")
+        pdf.set_xy(10, 201); pdf.set_font("helvetica", "", 6.5)
+        pdf.multi_cell(170, 3.2, legible_pdf(
+            "Criterio de aprobación: lensometría frente a la fórmula solicitada. " + RESUMEN_TOLERANCIAS))
         pdf.line(190, 200, 269, 200)
         pdf.set_xy(190, 201); pdf.set_font("helvetica", "", 7.5)
         celda_ajustada(pdf, 79, 4, legible_pdf(
@@ -7842,6 +7889,20 @@ elif modulo == "🛍️ Óptica y Facturación":
                     st.session_state.monto_rec_input = format_currency_co(saldo_actual_int)
                     st.session_state.last_fac_search = fac_pen['numero_factura']
 
+                # Al cobrar el saldo el paciente se lleva las gafas: aquí no se
+                # frena la entrega por el control de calidad (no hay por qué ir
+                # a buscar el lote en ese momento). Se avisa, y el trabajo queda
+                # pendiente en Dirección Científica para completar el control.
+                _est_pen = fac_pen.get("estado_lab") or "Pendiente de enviar"
+                _prob_ent_rec = None
+                if _est_pen != "Entregado" and tabla_existe("control_calidad"):
+                    try:
+                        _cc_rec = ultimo_por_factura(consulta(
+                            "control_calidad", (("eq", "numero_factura", str(fac_pen["numero_factura"])),)))
+                    except Exception as _e_ccr:
+                        reportar_fallo("leer el control de calidad", _e_ccr)
+                        _cc_rec = {}
+                    _prob_ent_rec = problema_entregar(fac_pen, _cc_rec.get(str(fac_pen["numero_factura"])))
                 col_rec1, col_rec2, col_rec3 = st.columns(3)
                 with col_rec1:
                     monto_rec = parse_money_co(st.text_input("Monto a Abonar/Liquidar ($)", key="monto_rec_input", on_change=on_monto_rec_change))
@@ -7850,6 +7911,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                 with col_rec3:
                     estados_posibles = ["Pendiente de enviar", "En Laboratorio", "Recibido en Óptica", "Entregado"]
                     nuevo_est_recaudo = st.selectbox("Nuevo Estado de la Factura", estados_posibles, index=3)
+                if _prob_ent_rec:
+                    st.caption("🔍 Este lente aún no tiene el control de calidad aprobado. Se puede "
+                               "entregar igual: queda pendiente en 🩺 Dirección Científica › Calidad "
+                               "(el lote y «Aprobado»).")
 
                 recargo_pct_rec = 0.0
                 recargo_valor_rec = 0
@@ -7877,6 +7942,11 @@ elif modulo == "🛍️ Óptica y Facturación":
                             "estado_lab": nuevo_est_recaudo,
                             **sello_auditoria(),
                         }).eq("numero_factura", fac_pen["numero_factura"]).execute()
+                        # El cambio de estado, con su hora: sin esto, una entrega
+                        # hecha al cobrar no salía en la trazabilidad.
+                        if nuevo_est_recaudo != fac_pen.get("estado_lab"):
+                            anotar_cambios("ventas_facturacion", fac_pen["numero_factura"], fac_pen,
+                                           {"estado_lab": nuevo_est_recaudo})
                         
                         supabase.table("pagos_saldos").insert({
                             "numero_factura": fac_pen['numero_factura'], 
@@ -10688,7 +10758,8 @@ elif modulo == "🔬 Control de Trabajos":
         # Sin ayudas (ⓘ): en un desplegable la ayuda lo baja y la fila queda
         # desalineada. Lo que hay que saber va en el texto de ejemplo.
         search_fac_lab = col_b1.text_input(
-            "🔍 Buscar por N° Factura:", placeholder="Busca en todos los estados").upper()
+            "🔍 Buscar por N° Factura, nombre o cédula:",
+            placeholder="Busca en todos los estados").upper().strip()
         # Arranca en «Por entregar»: lo que hay que mover hoy. Antes
         # arrancaba en «Todos los Activos», que no filtraba nada -- 6.322
         # trabajos en 422 páginas, de los que solo 22 estaban por entregar
@@ -10716,6 +10787,22 @@ elif modulo == "🔬 Control de Trabajos":
             key="orden_trab_sel")
         
         trabajos_todos = list(leer("los trabajos", _trabajos_cacheados, filtro_estado, search_fac_lab))
+        # Lo escrito no halló nada: los trabajos de los pacientes con un
+        # nombre o un número parecido (mal escrito, a medias, una cifra
+        # distinta), del más al menos parecido.
+        _trab_parecidos = []
+        if search_fac_lab and not trabajos_todos:
+            _trab_parecidos = [x for x in _parecidos_historial(search_fac_lab).values()
+                               if x["documento"]][:10]
+            if _trab_parecidos:
+                trabajos_todos = list(leer(
+                    "los trabajos", _trabajos_cacheados, filtro_estado, "",
+                    tuple(x["documento"] for x in _trab_parecidos)))
+            if trabajos_todos:
+                st.info(f"No hay trabajos con “{search_fac_lab}”. Estos son de pacientes con un "
+                        f"nombre o un número parecido: "
+                        + ", ".join(f"{x['nombre']} ({x['motivo']})" for x in _trab_parecidos[:3])
+                        + ("…" if len(_trab_parecidos) > 3 else "") + ".")
         # Lo parado se cuenta antes de filtrar por entrega: el aviso de
         # arriba no debe cambiar según qué filtro se tenga puesto.
         _parados = [(t, trabajo_parado(t, dias_abierto(t))) for t in trabajos_todos]
@@ -11125,6 +11212,11 @@ elif modulo == "🔬 Control de Trabajos":
                         _txt_av = texto_avanzar(_t_av)
                         if _txt_av:
                             _prob_av = _lab_malo_t or problema_para_avanzar(_t_av)
+                            # No se entrega sin el control de calidad aprobado
+                            # (Res. 4396 de 2008, 10.1 f): se aprueba justo debajo.
+                            if (not _prob_av and _hay_cc
+                                    and siguiente_estado(estado_de(t)) == "Entregado"):
+                                _prob_av = problema_entregar(_t_av, _cc_t)
                             if st.button(_txt_av, key=f"avanzar_{fac_id}",
                                          width="stretch", disabled=bool(_prob_av),
                                          help=_prob_av):
@@ -11140,11 +11232,9 @@ elif modulo == "🔬 Control de Trabajos":
                                     limpiar_cache_datos()
                                     st.rerun()
                             if _prob_av:
-                                # El laboratorio se elige justo debajo.
-                                st.caption(("↓ " if "laboratorio" in _prob_av.lower() else "") + _prob_av)
-                        # El control de calidad que falta lo dice su propio
-                        # recuadro, justo debajo (no se frena la entrega: es
-                        # cosa de quien atiende).
+                                # El laboratorio y el control de calidad, justo debajo.
+                                st.caption(("↓ " if any(p in _prob_av.lower() for p in (
+                                    "laboratorio", "control de calidad")) else "") + _prob_av)
 
                     # ---- Guardar lo que se cambió ----
                     _venta_cambio = (nuevo_est != est_act or nuevo_lab_sel != lab_act
@@ -11160,6 +11250,11 @@ elif modulo == "🔬 Control de Trabajos":
                                         and not _lote_cc):
                                     raise ValueError("un trabajo con el control de calidad aprobado "
                                                      "tiene que tener su lote")
+                                _prob_ent_g = _hay_cc and nuevo_est == "Entregado" and est_act != "Entregado" \
+                                    and problema_entregar(dict(t, laboratorio=None if nuevo_lab_sel == "NO ASIGNADO"
+                                                               else nuevo_lab_sel), _cc_t)
+                                if _prob_ent_g:
+                                    raise ValueError(_prob_ent_g[0].lower() + _prob_ent_g[1:])
                                 if _venta_cambio:
                                     _upd_trab = {
                                         "estado_lab": nuevo_est,
@@ -11238,7 +11333,8 @@ elif modulo == "🔬 Control de Trabajos":
                                 # Qué se revisa, en la ayuda (ⓘ): a la vista
                                 # solo el registro sanitario.
                                 _revisa_cc = ("Se revisa: " + "; ".join(p.lower() for p in PUNTOS_VERIFICADOS)
-                                              + ". La fórmula, la DP y la altura son las de la factura.")
+                                              + ". La fórmula, la DP y la altura son las de la factura. "
+                                              + RESUMEN_TOLERANCIAS)
                                 if _rs_cc:
                                     q1.markdown(f"**🔍 Control de calidad** · Registro sanitario de "
                                                 f"{_lab_cc}: **{_rs_cc}**", help=_revisa_cc)
@@ -15294,6 +15390,22 @@ elif modulo == "⚕️ Dirección Científica":
     _mant_dc = _registros_dc("mantenimientos_equipo")
     _cap_dc = _registros_dc("capacitaciones")
     _quien_dc = st.session_state.user_info.get("nombre")
+    # Limpieza y desinfección, y control de plagas (fase 39). Los productos
+    # de la limpieza vienen puestos con los de la última vez.
+    _hay_san_dc = _hay_reg_dc and tabla_existe("saneamiento")
+    _san_dc = _registros_dc("saneamiento") if _hay_san_dc else []
+    _prod_san_dc = next((r.get("productos") for r in sorted(
+        _san_dc, key=lambda r: (str(r.get("fecha")), r.get("id") or 0), reverse=True)
+        if r.get("tipo") == LIMPIEZA and r.get("productos")), "")
+    _limpiar_san = st.session_state.pop("limpiar_san", False)
+    for _k_dc, _v_dc in {"san_fecha": _hoy_dc, "san_areas": list(AREAS_OPTICA),
+                         "san_productos": _prod_san_dc, "san_obs": ""}.items():
+        if _limpiar_san or _k_dc not in st.session_state:
+            st.session_state[_k_dc] = _v_dc
+    _limpiar_pla = st.session_state.pop("limpiar_pla", False)
+    for _k_dc, _v_dc in {"pla_fecha": _hoy_dc, "pla_empresa": "", "pla_cert": "", "pla_obs": ""}.items():
+        if _limpiar_pla or _k_dc not in st.session_state:
+            st.session_state[_k_dc] = _v_dc
 
     def _cargar_factura(prefijo):
         """on_change del campo de factura: llena lo que la factura sabe."""
@@ -15359,6 +15471,11 @@ elif modulo == "⚕️ Dirección Científica":
         except Exception as _e_ccd:
             reportar_fallo("leer los controles de calidad", _e_ccd)
     _cc_ultimo_dc = ultimo_por_factura(_controles_dc)
+    # Los entregados sin el control aprobado (al cobrar el saldo no se
+    # frena la entrega): el control queda por completar.
+    _sin_cc_dc = entregados_sin_control(
+        _ventas_dc, {f: p["Entregado"].astimezone(TZ_CO).date() for f, p in _pasos_dc.items()
+                     if p.get("Entregado")}, _cc_ultimo_dc) if _hay_cc_dc else []
     # Las revisiones hechas en el mes. Un control sin resultado es solo el
     # lote o el material anotados antes de revisar: no es una revisión.
     _controles_mes = [c for c in en_el_periodo(_controles_dc, _ini_dc, _fin_dc) if c.get("resultado")]
@@ -15406,6 +15523,23 @@ elif modulo == "⚕️ Dirección Científica":
             _pend_dc.append(("warning",
                              f"🔧 Sin calibración ni mantenimiento anotados: {', '.join(_sin_registro_e)}. "
                              "Se anotan en 🏥 Establecimiento › Equipos."))
+        _faltan_eq_dc = equipos_minimos_faltantes(_equipos_dc) if _hay_reg_dc else []
+        if _faltan_eq_dc:
+            _pend_dc.append(("warning",
+                             f"🔧 Faltan {len(_faltan_eq_dc)} de los {len(EQUIPOS_MINIMOS_OPTICA)} equipos "
+                             f"que toda óptica debe tener (Resolución 4396 de 2008): "
+                             f"{', '.join(f.lower() for f in _faltan_eq_dc)}. "
+                             "Se anotan en 🏥 Establecimiento › Equipos."))
+        if _sin_cc_dc:
+            _pend_dc.append(("warning",
+                             f"🔬 {len(_sin_cc_dc)}{pl(len(_sin_cc_dc), ' trabajo(s)')} "
+                             f"{'entregado' if len(_sin_cc_dc) == 1 else 'entregados'} sin el control de "
+                             "calidad aprobado: "
+                             + ", ".join(f"#{formatear_numero_factura_display(f)}" for f in _sin_cc_dc[:8])
+                             + ("…" if len(_sin_cc_dc) > 8 else "")
+                             + ". Se completa en 🔬 Calidad, en el mes de su venta: el lote y «Aprobado»."))
+        for _niv_s, _txt_s in avisos_saneamiento(_san_dc, _hoy_dc) if _hay_san_dc else ():
+            _pend_dc.append((_niv_s, _txt_s + " Se registra en 🏥 Establecimiento › Limpieza y plagas."))
         # El RIPS de un mes se carga en el MUV en los 5 primeros días del
         # siguiente. Se avisa de TODOS los meses con consultas y sin RIPS
         # generado: antes solo se miraba el mes anterior, y los que se
@@ -15442,7 +15576,7 @@ elif modulo == "⚕️ Dirección Científica":
                     (st.error if _tipo_p == "error" else st.warning)(_txt_p)
         elif _hay_reg_dc:
             st.caption("📌 Sin pendientes: ni reportes al INVIMA, ni quejas por responder, ni "
-                       "equipos por calibrar.")
+                       "equipos por calibrar o por anotar, ni limpieza o control de plagas atrasados.")
         _primeras = sum(1 for h in _del_mes if _tipo_dc.get(h.get("id_consulta")) == "Primera vez")
         with st.container(key="cifras_dc"):
             k1, k2, k3, k4 = st.columns(4)
@@ -15787,11 +15921,15 @@ elif modulo == "⚕️ Dirección Científica":
         st.caption(
             "El formato del mes, un trabajo por renglón. Lo demás sale solo de la factura y del "
             "laboratorio; la **lensometría** es la fórmula solicitada (si el lente midió distinto, "
-            "se corrige ahí mismo). Se escriben el **lote** y el **material** y se marca "
-            "**Aprobado**: también se hace en Control de Trabajos al recibir el trabajo.",
+            "se corrige ahí mismo). Se escriben el **nombre comercial** del lente, su "
+            "**fabricante**, el **lote** y el **material** y se marca **Aprobado**: el lote, el "
+            "material y la aprobación también se hacen en Control de Trabajos al recibir el trabajo.",
             help="Ingreso: la fecha de la venta. Salida: la de entrega. Fórmula y laboratorio: "
                  "los de la factura. Registro sanitario: el del laboratorio (⚙️ Configuración › "
-                 "Laboratorios). El material viene sugerido cuando la factura lo dice.")
+                 "Laboratorios). El material viene sugerido cuando la factura lo dice. El nombre "
+                 "comercial y el fabricante (con su domicilio, anotado una vez abajo) los pide la "
+                 "Resolución 4396 de 2008, numeral 8.2. "
+                 + RESUMEN_TOLERANCIAS + " Un lente que se sale no se puede aprobar.")
         for _err_cc in st.session_state.pop("dc_cc_errores", []):
             st.error(f"⚠️ {_err_cc}")
         if not _hay_cc_dc:
@@ -15806,9 +15944,39 @@ elif modulo == "⚕️ Dirección Científica":
                          for v in _vent_cc]
             _mat_cc = list(MATERIALES) + sorted(
                 {f["Material"] for f in _filas_cc if f["Material"]} - set(MATERIALES))
+            # El nombre comercial y el fabricante (fase 40); el domicilio de
+            # cada fabricante, una vez, en la configuración.
+            _hay_nc_cc = columna_existe("control_calidad", "nombre_comercial")
+            _dom_fab_cc = configuracion_json("fabricantes_lentes") if _hay_nc_cc else {}
+            _fab_cc = list(fabricantes_para_elegir(_dom_fab_cc, _cc_ultimo_dc.values()))
+            # Los que, según la lensometría anotada, el lente no es el que
+            # se pidió: tienen que volver al laboratorio.
+            _fuera_cc = [(f["Factura"], f["Aprobado"],
+                          fuera_de_tolerancia(f["Fórmula solicitada"], f["Lensometría"]))
+                         for f in _filas_cc]
+            _fuera_cc = [x for x in _fuera_cc if x[2]]
+            _facs_mes_cc = {str(v["numero_factura"]) for v in _vent_cc}
+            _sin_cc_mes = [f for f in _sin_cc_dc if f in _facs_mes_cc]
+            if _sin_cc_mes:
+                st.warning(f"📦 **Se {'entregó' if len(_sin_cc_mes) == 1 else 'entregaron'} sin el "
+                           "control aprobado:** "
+                           + ", ".join(f"#{formatear_numero_factura_display(f)}" for f in _sin_cc_mes)
+                           + ". Se completa aquí: el lote y «Aprobado».")
+            if _fuera_cc:
+                st.warning(
+                    f"⚠️ **{len(_fuera_cc)}{pl(len(_fuera_cc), ' lente(s)')} no "
+                    f"{'cumple' if len(_fuera_cc) == 1 else 'cumplen'} la fórmula** según la "
+                    "lensometría anotada. Se devuelve al laboratorio en 📦 Control de Trabajos "
+                    "(❌ No cumple), o se corrige la lensometría si se anotó mal.\n\n"
+                    + "\n".join(f"- **#{fa}**{' (marcado aprobado)' if apr else ''}: {'; '.join(p)}"
+                                 for fa, apr, p in _fuera_cc))
             # Sin material, en blanco (y no «None» en gris).
             _df_cc = pd.DataFrame(_filas_cc).drop(columns=["Resultado"])
             _df_cc["Material"] = _df_cc["Material"].map(lambda m: m or CELDA_SIN_ELEGIR)
+            if _hay_nc_cc:
+                _df_cc["Fabricante"] = _df_cc["Fabricante"].map(lambda m: m or CELDA_SIN_ELEGIR)
+            else:
+                _df_cc = _df_cc.drop(columns=["Nombre comercial", "Fabricante"])
             # Anchos fijos: la fórmula se lee entera (las pruebas saben
             # además dónde está cada columna).
             _ed_cc = st.data_editor(
@@ -15819,12 +15987,16 @@ elif modulo == "⚕️ Dirección Científica":
                 column_config={
                     nombre: (st.column_config.SelectboxColumn(width=ancho, options=_mat_cc)
                              if nombre == "Material" else
+                             st.column_config.SelectboxColumn(width=ancho, options=_fab_cc)
+                             if nombre == "Fabricante" else
+                             st.column_config.TextColumn(width=ancho, max_chars=60)
+                             if nombre == "Nombre comercial" else
                              st.column_config.CheckboxColumn(width=ancho) if nombre == "Aprobado" else
                              st.column_config.TextColumn(width=ancho, max_chars=40) if nombre == "Lote" else
                              st.column_config.TextColumn(width=ancho, max_chars=120)
                              if nombre == "Lensometría" else
                              st.column_config.TextColumn(width=ancho))
-                    for nombre, ancho in ANCHOS_FORMATO_CC})
+                    for nombre, ancho in ANCHOS_FORMATO_CC if nombre in _df_cc.columns})
 
             def _celda_cc(v):
                 """La tabla devuelve lo vacío como None o NaN."""
@@ -15839,15 +16011,19 @@ elif modulo == "⚕️ Dirección Científica":
                 _form_cc = _antes_cc["Fórmula solicitada"]
                 _nuevo_cc = (_celda_cc(_desp_cc["Lote"]).upper(), celda_elegida(_desp_cc["Material"]),
                              bool(_desp_cc["Aprobado"]),
-                             lensometria_a_guardar(_celda_cc(_desp_cc["Lensometría"]), _form_cc))
+                             lensometria_a_guardar(_celda_cc(_desp_cc["Lensometría"]), _form_cc),
+                             " ".join(_celda_cc(_desp_cc.get("Nombre comercial")).split()).upper(),
+                             celda_elegida(_desp_cc.get("Fabricante")) or "")
                 if _nuevo_cc != (_antes_cc["Lote"].upper(), _antes_cc["Material"], _antes_cc["Aprobado"],
-                                 lensometria_a_guardar(_antes_cc["Lensometría"], _form_cc)):
+                                 lensometria_a_guardar(_antes_cc["Lensometría"], _form_cc),
+                                 _antes_cc["Nombre comercial"].upper() if _hay_nc_cc else "",
+                                 _antes_cc["Fabricante"] if _hay_nc_cc else ""):
                     _cambios_cc.append((_v_cc, *_nuevo_cc))
             if _cambios_cc and st.button(
                     f"💾 Guardar ({len(_cambios_cc)}{pl(len(_cambios_cc), ' trabajo(s)')})",
                     type="primary", key="dc_cc_guardar"):
                 _errores_cc, _hechos_cc = [], 0
-                for _v_cc, _lote_n, _mat_n, _apr_n, _lenso_n in _cambios_cc:
+                for _v_cc, _lote_n, _mat_n, _apr_n, _lenso_n, _nc_n, _fab_n in _cambios_cc:
                     _fac_cc = str(_v_cc["numero_factura"])
                     _fac_d_cc = formatear_numero_factura_display(_fac_cc)
                     _abierto_cc = control_abierto(_cc_ultimo_dc.get(_fac_cc))
@@ -15860,9 +16036,19 @@ elif modulo == "⚕️ Dirección Científica":
                     if _apr_n and not _lote_n:
                         _errores_cc.append(f"#{_fac_d_cc}: un trabajo aprobado tiene que tener su lote.")
                         continue
+                    _fuera_n = _apr_n and _lenso_n and fuera_de_tolerancia(
+                        formula_solicitada(_v_cc), _lenso_n)
+                    if _fuera_n:
+                        _errores_cc.append(
+                            f"#{_fac_d_cc}: no se puede aprobar, el lente no cumple la fórmula "
+                            f"({'; '.join(_fuera_n)}). Se devuelve al laboratorio en 📦 Control "
+                            "de Trabajos (❌ No cumple), o se corrige la lensometría si se anotó mal.")
+                        continue
                     _lab_cc_d = str(_v_cc.get("laboratorio") or "").strip().upper()
                     _datos_cc = {"lote": _lote_n or None, "material": _mat_n or None,
                                  "lensometria": _lenso_n, "resultado": CUMPLE if _apr_n else None}
+                    if _hay_nc_cc:
+                        _datos_cc.update(nombre_comercial=_nc_n or None, fabricante=_fab_n or None)
                     if _apr_n and not _ya_apr_cc:
                         # Se aprueba ahora: quién, cuándo y el registro
                         # sanitario que tiene hoy el laboratorio.
@@ -15897,9 +16083,16 @@ elif modulo == "⚕️ Dirección Científica":
                        f"{_aprob_cc}{pl(_aprob_cc, ' aprobado(s)')} · "
                        f"{len(_filas_cc) - _aprob_cc} sin aprobar")
             _pdf_fcc = pdf_formato_calidad(filas_formato_pdf(_filas_cc), nombre_mes(_mes_dc),
-                                           json.dumps(datos_direccion_cientifica(), sort_keys=True))
+                                           json.dumps(datos_direccion_cientifica(), sort_keys=True),
+                                           fabricantes_json=json.dumps(_dom_fab_cc, sort_keys=True))
             _df_fcc = pd.DataFrame(_filas_cc).drop(columns=["Aprobado"]).rename(
                 columns={"Resultado": "Aprobado"})
+            if _hay_nc_cc:
+                _dom_may_cc = {k.upper(): v for k, v in _dom_fab_cc.items()}
+                _df_fcc.insert(list(_df_fcc.columns).index("Fabricante") + 1, "Domicilio del fabricante",
+                               _df_fcc["Fabricante"].map(lambda f: _dom_may_cc.get(str(f).upper(), "")))
+            else:
+                _df_fcc = _df_fcc.drop(columns=["Nombre comercial", "Fabricante"])
             fc1, fc2, fc3 = st.columns(3)
             fc1.download_button(
                 "📥 Descargar formato (PDF)", data=_pdf_fcc,
@@ -15912,6 +16105,53 @@ elif modulo == "⚕️ Dirección Científica":
                 width="stretch", key="dc_desc_formato_cc_xlsx")
             with fc3:
                 panel_impresion(_pdf_fcc, "🖨️ Imprimir formato")
+
+            # El domicilio de cada fabricante, una sola vez (Res. 4396, 8.2 g).
+            if _hay_nc_cc:
+                _sin_dom_cc = fabricantes_sin_domicilio(_filas_cc, _dom_fab_cc)
+                with st.expander("🏭 Fabricantes y su domicilio"
+                                 + (f" · falta el de {', '.join(_sin_dom_cc)}" if _sin_dom_cc else ""),
+                                 expanded=bool(_sin_dom_cc)):
+                    st.caption("La norma pide el nombre y el domicilio del fabricante de cada lente. "
+                               "Se anota aquí una vez y sale en el formato. Un fabricante nuevo se "
+                               "agrega en la última fila y queda para elegir arriba.")
+                    _df_dom = pd.DataFrame(
+                        [{"Fabricante": f, "Domicilio": _dom_fab_cc.get(f) or next(
+                            (v for k, v in _dom_fab_cc.items() if k.upper() == f), "")}
+                         for f in _fab_cc], columns=["Fabricante", "Domicilio"])
+                    _ed_dom = st.data_editor(
+                        _df_dom, key="dc_fabricantes", hide_index=True, num_rows="dynamic",
+                        width="stretch",
+                        column_config={"Fabricante": st.column_config.TextColumn(max_chars=40),
+                                       "Domicilio": st.column_config.TextColumn(
+                                           max_chars=150, help="Dirección y ciudad (o país)")})
+                    _nuevo_dom = {}
+                    for _r_dom in _ed_dom.to_dict("records"):
+                        _n_dom = " ".join(str(_r_dom.get("Fabricante") or "").split()).upper()
+                        _d_dom = " ".join(str(_r_dom.get("Domicilio") or "").split())
+                        if _n_dom and _n_dom != "NAN" and _d_dom and _d_dom.upper() != "NAN":
+                            _nuevo_dom[_n_dom] = _d_dom
+                    _viejo_dom = {k.upper(): v for k, v in _dom_fab_cc.items() if str(v or "").strip()}
+                    _nuevos_fab = [n for n in (" ".join(str(r.get("Fabricante") or "").split()).upper()
+                                               for r in _ed_dom.to_dict("records"))
+                                   if n and n != "NAN" and n not in _fab_cc]
+                    if (_nuevo_dom != _viejo_dom or _nuevos_fab) and st.button(
+                            "💾 Guardar fabricantes", type="primary", key="dc_fabricantes_guardar"):
+                        # Un fabricante nuevo sin domicilio todavía queda para elegir.
+                        _guardar_dom = {**{n: "" for n in _nuevos_fab}, **_nuevo_dom}
+                        try:
+                            supabase.table("configuracion").upsert({
+                                "clave": "fabricantes_lentes",
+                                "valor": json.dumps(_guardar_dom, ensure_ascii=False)}).execute()
+                            anotar_cambios("configuracion", "fabricantes_lentes",
+                                           {"valor": json.dumps(_dom_fab_cc, ensure_ascii=False)},
+                                           {"valor": json.dumps(_guardar_dom, ensure_ascii=False)})
+                        except Exception as _e_dom:
+                            reportar_fallo("guardar los fabricantes", _e_dom)
+                        else:
+                            st.session_state.global_toast = "Fabricantes guardados."
+                            limpiar_cache_datos()
+                            st.rerun()
 
         # Las revisiones hechas en el mes (aprobadas y devueltas), que
         # antes estaban aparte en Reportes: todo el control de calidad,
@@ -16262,6 +16502,8 @@ elif modulo == "⚕️ Dirección Científica":
                             "Fecha": dia(c.get("fecha")).strftime("%d/%m/%Y"), "Tema": c.get("tema"),
                             "Quién la dio": c.get("capacitador"), "Asistentes": c.get("asistentes"),
                             "Horas": c.get("horas")} for c in _cap_dc if _en_mes_reg(c, "fecha")]),
+                        *((("Limpieza y plagas", filas_saneamiento(
+                            [r for r in _san_dc if _en_mes_reg(r, "fecha")])),) if _hay_san_dc else ()),
                     ):
                         pd.DataFrame(_filas_h or [{"": "Nada registrado"}]).to_excel(
                             w, index=False, sheet_name=_hoja)
@@ -16457,10 +16699,11 @@ elif modulo == "⚕️ Dirección Científica":
 
     # ---------------- Establecimiento ----------------
     with tab_dc_est:
-        # Tres cosas del establecimiento en una pestaña: sus datos, sus
-        # equipos y la capacitación del personal.
+        # Lo del establecimiento en una pestaña: sus datos, sus equipos, la
+        # limpieza y el control de plagas, y la capacitación del personal.
         _secc_est = st.segmented_control(
-            "Sección", ["🏥 Datos", "🔧 Equipos", "🎓 Capacitación"], default="🏥 Datos",
+            "Sección", ["🏥 Datos", "🔧 Equipos", "🧽 Limpieza y plagas", "🎓 Capacitación"],
+            default="🏥 Datos",
             key="dc_secc_est", label_visibility="collapsed") or "🏥 Datos"
         if _secc_est == "🏥 Datos":
             st.markdown("#### Datos del establecimiento")
@@ -16564,6 +16807,31 @@ elif modulo == "⚕️ Dirección Científica":
             if not _hay_reg_dc:
                 st.info("Falta correr la migración de la fase 35 para llevar este registro.")
             else:
+                # Lo que toda óptica debe tener (Res. 4396 de 2008, 5.2.1).
+                _faltan_eq = equipos_minimos_faltantes(_equipos_dc)
+                if _faltan_eq:
+                    em1, em2 = st.columns([3, 1], vertical_alignment="center")
+                    em1.warning(
+                        f"**Faltan {len(_faltan_eq)} de los {len(EQUIPOS_MINIMOS_OPTICA)} equipos que toda "
+                        "óptica debe tener** (Resolución 4396 de 2008, numeral 5.2.1): "
+                        + ", ".join(f.lower() for f in _faltan_eq) + ".")
+                    if em2.button("➕ Anotarlos", key="eq_minimos", width="stretch",
+                                  help="Quedan en la lista con revisión cada 12 meses; la marca, "
+                                       "el modelo y la serie se completan con ✏️ Editar."):
+                        try:
+                            supabase.table("equipos").insert(
+                                [{"nombre": f, "periodicidad_meses": 12} for f in _faltan_eq]).execute()
+                        except Exception as _e_em:
+                            reportar_fallo("anotar los equipos mínimos", _e_em)
+                        else:
+                            st.session_state.global_toast = (
+                                f"{len(_faltan_eq)}{pl(len(_faltan_eq), ' equipo(s)')} anotado(s): "
+                                "complétales la marca, el modelo y la serie con ✏️ Editar.")
+                            limpiar_cache_datos()
+                            st.rerun()
+                else:
+                    st.caption(f"✅ Están los {len(EQUIPOS_MINIMOS_OPTICA)} equipos que toda óptica debe "
+                               "tener (Resolución 4396 de 2008, numeral 5.2.1).")
                 with st.expander("➕ Agregar un equipo", expanded=not _equipos_dc):
                     eq1, eq2, eq3 = st.columns(3)
                     eq1.selectbox("Equipo", EQUIPOS_SUGERIDOS, index=None, accept_new_options=True,
@@ -16618,7 +16886,49 @@ elif modulo == "⚕️ Dirección Científica":
                             st.caption(f"✅ Al día: {_txt_e}")
                         _hist_e = sorted([m for m in _mant_dc if str(m.get("equipo_id")) == str(_id_eq)],
                                          key=lambda m: str(m.get("fecha")), reverse=True)
-                        me1, me2 = st.columns(2)
+                        me1, me2, me3 = st.columns([2, 1, 1])
+                        with me3.popover("✏️ Editar", width="stretch"):
+                            _ed_eq = {
+                                "marca": st.text_input("Marca", value=_eqp.get("marca") or "",
+                                                       key=f"eqe_marca_{_id_eq}"),
+                                "modelo": st.text_input("Modelo", value=_eqp.get("modelo") or "",
+                                                        key=f"eqe_modelo_{_id_eq}"),
+                                "serie": st.text_input("Serie", value=_eqp.get("serie") or "",
+                                                       key=f"eqe_serie_{_id_eq}"),
+                                "registro_sanitario": st.text_input(
+                                    "Registro sanitario (si tiene)", value=_eqp.get("registro_sanitario") or "",
+                                    key=f"eqe_registro_{_id_eq}")}
+                            _ed_eq = {k: " ".join(str(v).split()).upper() or None for k, v in _ed_eq.items()}
+                            _ed_eq["periodicidad_meses"] = int(st.number_input(
+                                "Cada cuántos meses se calibra o se revisa", min_value=1, max_value=60, step=1,
+                                value=int(_eqp.get("periodicidad_meses") or 12), key=f"eqe_meses_{_id_eq}"))
+                            if st.button("💾 Guardar", type="primary", key=f"eqe_guardar_{_id_eq}",
+                                         width="stretch"):
+                                try:
+                                    supabase.table("equipos").update({**_ed_eq, **sello_auditoria()}).eq(
+                                        "id", _id_eq).execute()
+                                    anotar_cambios("equipos", _id_eq, _eqp, _ed_eq)
+                                except Exception as _e_ee:
+                                    reportar_fallo(f"guardar {_eqp.get('nombre')}", _e_ee)
+                                else:
+                                    st.session_state.global_toast = f"{_eqp.get('nombre')} guardado."
+                                    limpiar_cache_datos()
+                                    st.rerun()
+                            # Un equipo dañado o que ya no se usa sale de la
+                            # lista (Res. 4396, 5.1 k); su hoja de vida queda.
+                            st.caption("Si está dañado o ya no se usa, se da de baja: sale de la lista "
+                                       "y su hoja de vida se conserva.")
+                            if st.button("🚫 Fuera de uso", key=f"eqe_baja_{_id_eq}", width="stretch"):
+                                try:
+                                    supabase.table("equipos").update({"activo": False, **sello_auditoria()}).eq(
+                                        "id", _id_eq).execute()
+                                    anotar_cambios("equipos", _id_eq, _eqp, {"activo": False})
+                                except Exception as _e_eb:
+                                    reportar_fallo(f"dar de baja {_eqp.get('nombre')}", _e_eb)
+                                else:
+                                    st.session_state.global_toast = f"{_eqp.get('nombre')}: fuera de uso."
+                                    limpiar_cache_datos()
+                                    st.rerun()
                         with me1.popover("🔧 Registrar calibración o mantenimiento", width="stretch"):
                             _fm = st.date_input("Fecha", value=_hoy_dc, max_value=_hoy_dc,
                                                 format="DD/MM/YYYY", key=f"eqm_fecha_{_id_eq}")
@@ -16647,6 +16957,76 @@ elif modulo == "⚕️ Dirección Científica":
                                     "Quién": m.get("realizado_por"), "Certificado": m.get("certificado"),
                                     "Observaciones": m.get("observaciones")} for m in _hist_e]),
                                     width="stretch", hide_index=True)
+
+        # ---- Limpieza y plagas ----
+        elif _secc_est == "🧽 Limpieza y plagas":
+            st.caption("El registro del programa de limpieza y desinfección y del de control de "
+                       "plagas (Resolución 4396 de 2008, numeral 3, literales e y g). Los "
+                       "procedimientos escritos van en el manual de la óptica.")
+            if not _hay_san_dc:
+                st.info("Falta correr la migración de la fase 39 para llevar este registro.")
+            else:
+                def _guardar_san(fila, limpiar, aviso):
+                    _prob_s = problema_saneamiento(fila)
+                    if _prob_s:
+                        st.error(f"⚠️ {_prob_s}")
+                        return
+                    try:
+                        supabase.table("saneamiento").insert(fila).execute()
+                    except Exception as _e_san:
+                        reportar_fallo("guardar el registro", _e_san)
+                    else:
+                        st.session_state[limpiar] = True
+                        st.session_state.global_toast = aviso
+                        limpiar_cache_datos()
+                        st.rerun()
+
+                ls1, ls2 = st.columns(2)
+                with ls1.container(border=True, key="san_limpieza"):
+                    _ult_l = ultimo_saneamiento(_san_dc, LIMPIEZA)
+                    st.markdown("**🧽 Limpieza y desinfección**")
+                    st.caption(f"La última: {_ult_l:%d/%m/%Y}." if _ult_l else "Ninguna registrada todavía.")
+                    st.date_input("Fecha", max_value=_hoy_dc, format="DD/MM/YYYY", key="san_fecha")
+                    st.multiselect("Áreas", AREAS_OPTICA, key="san_areas", accept_new_options=True)
+                    st.text_input("Productos", key="san_productos",
+                                  placeholder="P. ej. alcohol al 70 %, hipoclorito, jabón")
+                    st.text_input("Observaciones", key="san_obs")
+                    if st.button("💾 Registrar limpieza", type="primary", key="san_guardar", width="stretch"):
+                        ss = st.session_state
+                        _guardar_san({
+                            "tipo": LIMPIEZA, "fecha": ss.san_fecha.isoformat() if ss.get("san_fecha") else None,
+                            "areas": ", ".join(ss.get("san_areas") or []),
+                            "productos": " ".join(str(ss.get("san_productos") or "").split()).upper() or None,
+                            "observaciones": str(ss.get("san_obs") or "").strip().upper() or None,
+                            "realizado_por": _quien_dc, "registrado_por": _quien_dc},
+                            "limpiar_san", "Limpieza registrada.")
+                with ls2.container(border=True, key="san_plagas"):
+                    _ult_p = ultimo_saneamiento(_san_dc, PLAGAS)
+                    st.markdown("**🪳 Control de plagas**")
+                    st.caption(f"El último: {_ult_p:%d/%m/%Y} · el siguiente, hacia el "
+                               f"{sumar_meses(_ult_p, MESES_CONTROL_PLAGAS):%d/%m/%Y}." if _ult_p
+                               else "Ninguno registrado todavía.")
+                    st.date_input("Fecha", max_value=_hoy_dc, format="DD/MM/YYYY", key="pla_fecha")
+                    st.text_input("Empresa que lo hizo", key="pla_empresa")
+                    st.text_input("N° de certificado", key="pla_cert")
+                    st.text_input("Observaciones", key="pla_obs")
+                    if st.button("💾 Registrar control de plagas", type="primary", key="pla_guardar",
+                                 width="stretch"):
+                        ss = st.session_state
+                        _guardar_san({
+                            "tipo": PLAGAS, "fecha": ss.pla_fecha.isoformat() if ss.get("pla_fecha") else None,
+                            "realizado_por": " ".join(str(ss.get("pla_empresa") or "").split()).upper() or None,
+                            "certificado": str(ss.get("pla_cert") or "").strip().upper() or None,
+                            "observaciones": str(ss.get("pla_obs") or "").strip().upper() or None,
+                            "registrado_por": _quien_dc},
+                            "limpiar_pla", "Control de plagas registrado.")
+                if _san_dc:
+                    _df_san = pd.DataFrame(filas_saneamiento(_san_dc))
+                    st.dataframe(_df_san.head(60), width="stretch", hide_index=True)
+                    st.download_button(
+                        "📊 Descargar el registro (.xlsx)",
+                        data=functools.partial(convert_df_to_excel, _df_san, "Limpieza y plagas"),
+                        file_name="limpieza_y_plagas.xlsx", key="san_descargar")
 
         # ---- Capacitación ----
         else:

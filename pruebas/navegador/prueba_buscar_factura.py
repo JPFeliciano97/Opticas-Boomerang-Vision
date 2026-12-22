@@ -6,7 +6,9 @@ con la factura ya cargada.
     saldo»; pagada, sin él.
   · Por nombre salen todas las de esa persona.
   · Una anulada sale marcada y sin acciones.
-  · Cobrar → abre «Recaudar Saldo» con esa factura y su saldo.
+  · Cobrar → abre «Recaudar Saldo» con esa factura y su saldo. Si el
+    lente no tiene el control de calidad aprobado, lo avisa pero no frena
+    la entrega: queda pendiente en Dirección Científica.
   · Editar → abre «Editar Reciente» con el formulario de esa factura.
   · Reimprimir → abre «Reimprimir» con esa factura.
   · Anular → abre «Anular» con el número puesto.
@@ -23,8 +25,8 @@ from zoneinfo import ZoneInfo
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (DATOS, app_corriendo, entrar, exige_navegador, ok,  # noqa: E402
-                   quieta, terminar)
+from comun import (DATOS, app_corriendo, datos_actuales, entrar, exige_navegador,  # noqa: E402
+                   ok, quieta, terminar)
 
 BOGOTA = ZoneInfo("America/Bogota")
 HOY = datetime.datetime.now(BOGOTA).date()
@@ -42,6 +44,7 @@ def fabricar_base():
             molde, numero_factura=num, titular_nombre="RAMIRO QUINTERO",
             titular_doc="1099887766", paciente_documento="1099887766",
             total=500000, abono=abono, saldo=500000 - abono, estado=estado,
+            laboratorio="FALCON", estado_lab="Recibido en Óptica",
             fecha_venta=(HOY - datetime.timedelta(days=3 + i)).strftime("%Y-%m-%dT10:00:00-05:00")))
     ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-buscar-")) / "db.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
@@ -109,6 +112,23 @@ async def main(url):
         ok("con la factura y su saldo",
            await pg.get_by_label("Escribe el N° de Factura o Cédula a buscar:", exact=True).input_value() == CON_SALDO
            and "$300.000" in await pg.inner_text("body"))
+        cuerpo = await pg.inner_text("body")
+        ok("sin el control de calidad, lo avisa sin frenar la entrega",
+           "aún no tiene el control de calidad aprobado" in cuerpo, cuerpo[-1500:])
+        caja = pg.get_by_label("Monto a Abonar/Liquidar ($)", exact=True)
+        await caja.fill("100000")
+        await caja.press("Tab")
+        await quieta(pg)
+        await pg.get_by_role("button", name=re.compile("Registrar Pago y Actualizar Estado")).click()
+        await quieta(pg)
+        _v = next(v for v in datos_actuales()["ventas_facturacion"] if v["numero_factura"] == CON_SALDO)
+        ok("se cobra y se entrega, como siempre",
+           _v.get("estado_lab") == "Entregado" and int(float(_v.get("saldo"))) == 200000
+           and [x for x in datos_actuales().get("pagos_saldos", []) if x.get("numero_factura") == CON_SALDO],
+           str((_v.get("estado_lab"), _v.get("saldo"))))
+        ok("y la entrega queda en el historial, con su hora", any(
+            h.get("registro") == CON_SALDO and h.get("campo") == "estado_lab" and h.get("despues") == "Entregado"
+            and h.get("cuando") for h in datos_actuales().get("historial_cambios", [])))
 
         await buscar(pg, CON_SALDO)
         await accion(pg, "editar", CON_SALDO)
@@ -146,6 +166,18 @@ async def main(url):
         await quieta(pg)
         ok("tocar otra vez el atajo abierto vuelve al buscador",
            await panel_visible(pg) == [] and await buscador.is_visible())
+
+        print("\n== el control que faltó queda pendiente ==")
+        await pg.get_by_role("button", name=re.compile("Dirección Científica")).first.click()
+        await quieta(pg)
+        # Lo escrito en la venta nueva pide confirmar al salir.
+        salir = pg.get_by_role("button", name=re.compile("Salir sin guardar"))
+        if await salir.count():
+            await salir.first.click()
+            await quieta(pg)
+        t = await pg.inner_text("body")
+        ok("el Tablero de Dirección Científica lo pide",
+           "entregado sin el control de calidad aprobado: #5430" in t, t[:1200])
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)

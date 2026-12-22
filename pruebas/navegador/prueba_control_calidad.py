@@ -10,6 +10,8 @@ es el lote.
   · El formato en PDF trae la fórmula, el lente, el laboratorio, la orden,
     el registro sanitario, el lote, el paciente y el resultado.
   · «No cumple» pide qué no cumple y devuelve el trabajo al laboratorio.
+  · Sin el control aprobado no se entrega (Res. 4396 de 2008, 10.1 f):
+    ni con el botón, ni con el estado a mano; aprobado, sí.
   · Dirección Científica cuenta entregadas con control y devueltas, y da
     los formatos del mes en un PDF.
 """
@@ -101,6 +103,22 @@ async def main(url, app):
            await pg.locator(f".st-key-cc_{BUENO}").count() == 1
            and await pg.locator(f".st-key-cc_cumple_{BUENO} button").count() == 1)
         ok("con el registro sanitario del laboratorio ya puesto", f"Registro sanitario de FALCON: {REGISTRO}" in t)
+        entregar = pg.locator(f".st-key-avanzar_{BUENO} button").first
+        ok("sin el control aprobado, «Entregar» está apagado y dice por qué",
+           await entregar.is_disabled() and "Falta el control de calidad del lente" in t, t[:600])
+        # Ni con el estado a mano (⋯ Más datos).
+        await pg.get_by_role("button", name=re.compile("Más datos")).first.click()
+        await pg.wait_for_timeout(400)
+        await pg.locator(f".st-key-est_{BUENO}").get_by_role("combobox").first.click()
+        await pg.get_by_role("option", name="Entregado", exact=True).click()
+        await quieta(pg)
+        await pg.locator(f".st-key-btn_est_{BUENO} button").click()
+        await quieta(pg)
+        venta = next(v for v in app.tabla("ventas_facturacion") if v["numero_factura"] == BUENO)
+        ok("ni a mano: sigue «Recibido en Óptica»", venta.get("estado_lab") == "Recibido en Óptica"
+           and "Falta el control de calidad" in await pg.inner_text("body"), venta.get("estado_lab"))
+        await buscar(pg, "")
+        await buscar(pg, BUENO)
         await pg.locator(f".st-key-cc_cumple_{BUENO} button").click()
         await quieta(pg)
         ok("sin lote no se guarda", "Escribe el lote" in await texto(pg) and not app.tabla("control_calidad"))
@@ -119,6 +137,7 @@ async def main(url, app):
         t = await texto(pg)
         ok("la tarjeta lo dice, y ya no pide revisarlo", "Control de calidad: cumple · lote L-2026-0457" in t
            and await pg.locator(f".st-key-cc_cumple_{BUENO}").count() == 0)
+        ok("y ya se puede entregar", not await pg.locator(f".st-key-avanzar_{BUENO} button").first.is_disabled())
 
         async with pg.expect_download(timeout=60000) as espera:
             await pg.locator(f".st-key-cc_pdf_{BUENO} button").click()
