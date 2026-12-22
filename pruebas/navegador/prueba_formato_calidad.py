@@ -245,6 +245,9 @@ async def main(url, app):
            not [c for c in app.tabla("control_calidad") if c.get("lensometria") and c["numero_factura"] != "F2703"])
 
         print("\n== para imprimir y archivar ==")
+        # El clic de descarga vuelve a cargar la app: se espera a que
+        # acabe antes del siguiente, o ese clic se pierde (pasó en el CI).
+        await quieta(pg)
         async with pg.expect_download(timeout=60000) as espera:
             await pg.locator(".st-key-dc_desc_formato_cc button").click()
         papel = texto_de_pdf(pathlib.Path(await (await espera.value).path()).read_bytes())
@@ -257,6 +260,9 @@ async def main(url, app):
                              ("el total", "Total: 4 trabajo(s) · 2 aprobado(s) · 2 sin aprobar"),
                              ("la firma del director", "T.P. 1022396649")):
             ok(f"el PDF trae {que}", buscado in papel, papel[:400] if que == "el título" else "")
+        # El clic de descarga vuelve a cargar la app: se espera a que
+        # acabe antes del siguiente, o ese clic se pierde (pasó en el CI).
+        await quieta(pg)
         async with pg.expect_download(timeout=60000) as espera:
             await pg.locator(".st-key-dc_desc_formato_cc_xlsx button").click()
         libro = openpyxl.load_workbook(io.BytesIO(pathlib.Path(await (await espera.value).path()).read_bytes()))
