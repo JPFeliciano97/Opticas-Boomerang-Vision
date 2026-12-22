@@ -7013,7 +7013,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                                "desde Control de Trabajos.")
                 else:
                     # Un progresivo o un tallado tarda mas que un terminado, y
-                    # el sabado cuenta como habil porque la optica abre.
+                    # el sabado cuenta como habil porque la optica abre; los
+                    # festivos no, porque el laboratorio no trabaja.
                     _dias_prop = (DIAS_ENTREGA_TALLADO if tipo_gafas in FORMATOS_TALLADOS
                                   else DIAS_ENTREGA_NORMAL)
                     _fecha_prop = sumar_dias_habiles(
@@ -7031,7 +7032,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                     fecha_entrega = f"{_dia_ent:%Y-%m-%d} {_h:%H:%M}"
                     st.caption(f"Se proponen **{_dias_prop} días hábiles** "
                                f"({'tallado o progresivo' if _dias_prop == DIAS_ENTREGA_TALLADO else 'trabajo terminado'}), "
-                               f"contando el sábado. Cámbiala si hace falta.")
+                               f"contando el sábado y sin festivos. Cámbiala si hace falta.")
 
                 # La altura focal iba al lado de «Entrega» y en el teléfono
                 # quedaba metida entre el modo de entrega y su fecha. Va

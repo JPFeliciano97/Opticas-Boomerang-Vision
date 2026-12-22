@@ -14,10 +14,10 @@ está en app.py (Dirección Científica).
   · Equipos: cada uno con su periodicidad de calibración o mantenimiento;
     se avisa 30 días antes de que se venza.
 """
-import functools
 from datetime import date, timedelta
 
 from nucleo.direccion import dia
+from nucleo.formato import festivos_colombia, pascua  # noqa: F401
 
 # ---------------------------------------------------------------- tecnovigilancia
 CLASIFICACIONES = (
@@ -102,41 +102,6 @@ def problema_evento(evento):
 # ---------------------------------------------------------------- quejas
 TIPOS_QUEJA = ("QUEJA", "RECLAMO", "GARANTÍA", "PETICIÓN", "SUGERENCIA", "FELICITACIÓN")
 DIAS_HABILES_RESPUESTA = 15
-
-
-def pascua(anio):
-    """El domingo de Pascua (algoritmo de Meeus para el calendario gregoriano)."""
-    a, b, c = anio % 19, anio // 100, anio % 100
-    d, e = b // 4, b % 4
-    g = (8 * b + 13) // 25
-    h = (19 * a + b - d - g + 15) % 30
-    i, k = c // 4, c % 4
-    l_ = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 19 * l_) // 433
-    mes = (h + l_ - 7 * m + 90) // 25
-    return date(anio, mes, (h + l_ - 7 * m + 33 * mes + 19) % 32)
-
-
-def _lunes_siguiente(d):
-    """El mismo día si es lunes; si no, el lunes que sigue (Ley 51 de 1983)."""
-    return d + timedelta(days=(7 - d.weekday()) % 7)
-
-
-@functools.lru_cache(maxsize=None)
-def festivos_colombia(anio):
-    """
-    Los festivos de un año: los de fecha fija; los que la Ley 51 de 1983
-    (Ley Emiliani) pasa al lunes siguiente; y los que dependen de la
-    Pascua (Jueves y Viernes Santo, y Ascensión, Corpus Christi y Sagrado
-    Corazón, pasados al lunes).
-    """
-    fijos = {date(anio, m, d) for m, d in ((1, 1), (5, 1), (7, 20), (8, 7), (12, 8), (12, 25))}
-    trasladables = {_lunes_siguiente(date(anio, m, d))
-                    for m, d in ((1, 6), (3, 19), (6, 29), (8, 15), (10, 12), (11, 1), (11, 11))}
-    p = pascua(anio)
-    santos = {p - timedelta(days=3), p - timedelta(days=2)}
-    movibles = {_lunes_siguiente(p + timedelta(days=n)) for n in (39, 60, 68)}
-    return frozenset(fijos | trasladables | santos | movibles)
 
 
 def es_dia_habil(d):
