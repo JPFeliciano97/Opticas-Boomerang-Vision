@@ -114,9 +114,10 @@ from nucleo.registros import (AYUDA_CLASIFICACION, CLASIFICACIONES, DIAS_AVISO_E
                               estado_equipo, estado_queja, problema_capacitacion,
                               problema_cierre, problema_evento, problema_queja, vence_queja)
 from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS, control_abierto,
-                            en_el_periodo, fila_formato, indicadores as indicadores_calidad,
-                            material_de_descripcion, problema_aprobar, problema_control,
-                            ultimo_por_factura)
+                            en_el_periodo, fila_formato, formula_solicitada,
+                            indicadores as indicadores_calidad, lensometria_a_guardar,
+                            lensometria_de, material_de_descripcion, problema_aprobar,
+                            problema_control, ultimo_por_factura)
 from nucleo.direccion import (CAMPOS_AUDITADOS, CAMPOS_FASE_33, ESTADOS_CIVILES,
                               GRUPOS_DE_EDAD, SEXOS, TIPOS_DOCUMENTO,
                               TODOS_LOS_DIAGNOSTICOS, completitud, dia,
@@ -4297,6 +4298,10 @@ def dibujar_control_calidad(pdf, venta, control, paciente, establecimiento, reci
         pdf.cell(30, 6, _add_cc, border=1, align="C")
         pdf.cell(30, 6, str(dnp or ""), border=1, align="C")
         pdf.cell(30, 6, str(venta.get("altura_focal") or ""), border=1, align="C", ln=1)
+    pdf.set_x(10); pdf.set_font("helvetica", "B", 8); pdf.set_fill_color(242, 242, 242)
+    pdf.cell(32, 6, "Lensometría", border="L,T,B", fill=True)
+    pdf.set_font("helvetica", "", 9)
+    celda_ajustada(pdf, 163, 6, legible(lensometria_de(control, formula_solicitada(venta))), border=1, ln=1)
     pdf.set_x(10); pdf.set_font("helvetica", "B", 8); pdf.set_fill_color(242, 242, 242)
     pdf.cell(32, 6, "Lente y montura", border="L,T,B", fill=True)
     pdf.set_font("helvetica", "", 9)
@@ -15164,10 +15169,11 @@ elif modulo == "⚕️ Dirección Científica":
             "El formato de control de calidad del mes, un trabajo por renglón. Casi todo sale "
             "solo: el ingreso es la fecha de la venta, la salida la de entrega, la fórmula y el "
             "laboratorio los de la factura, y el registro sanitario el del laboratorio "
-            "(⚙️ Configuración › Laboratorios). Se escriben el **lote** y el **material** (viene "
-            "sugerido cuando la factura lo dice) y se marca **Aprobado**: la lensometría queda "
-            "igual a la fórmula solicitada. Lo mismo se puede hacer en Control de Trabajos al "
-            "recibir el trabajo.")
+            "(⚙️ Configuración › Laboratorios). La **lensometría** es la misma fórmula "
+            "solicitada; si el lente midió distinto, se corrige ahí mismo. Se escriben el "
+            "**lote** y el **material** (viene sugerido cuando la factura lo dice) y se marca "
+            "**Aprobado**. El lote, el material y la aprobación también se pueden hacer en "
+            "Control de Trabajos al recibir el trabajo.")
         for _err_cc in st.session_state.pop("dc_cc_errores", []):
             st.error(f"⚠️ {_err_cc}")
         if not _hay_cc_dc:
@@ -15191,12 +15197,14 @@ elif modulo == "⚕️ Dirección Científica":
                 _df_cc, key=f"dc_cc_editor_{_mes_dc}", hide_index=True, use_container_width=False,
                 num_rows="fixed",
                 disabled=["Fecha ingreso", "Fecha de salida", "Factura", "Fórmula solicitada",
-                          "Laboratorio", "Registro sanitario", "Lensometría"],
+                          "Laboratorio", "Registro sanitario"],
                 column_config={
                     nombre: (st.column_config.SelectboxColumn(width=ancho, options=_mat_cc)
                              if nombre == "Material" else
                              st.column_config.CheckboxColumn(width=ancho) if nombre == "Aprobado" else
                              st.column_config.TextColumn(width=ancho, max_chars=40) if nombre == "Lote" else
+                             st.column_config.TextColumn(width=ancho, max_chars=120)
+                             if nombre == "Lensometría" else
                              st.column_config.TextColumn(width=ancho))
                     for nombre, ancho in ANCHOS_FORMATO_CC})
 
@@ -15209,15 +15217,19 @@ elif modulo == "⚕️ Dirección Científica":
 
             _cambios_cc = []
             for _v_cc, _antes_cc, _desp_cc in zip(_vent_cc, _filas_cc, _ed_cc.to_dict("records")):
+                # La lensometría se guarda solo si difiere de la fórmula.
+                _form_cc = _antes_cc["Fórmula solicitada"]
                 _nuevo_cc = (_celda_cc(_desp_cc["Lote"]).upper(), _celda_cc(_desp_cc["Material"]),
-                             bool(_desp_cc["Aprobado"]))
-                if _nuevo_cc != (_antes_cc["Lote"].upper(), _antes_cc["Material"], _antes_cc["Aprobado"]):
+                             bool(_desp_cc["Aprobado"]),
+                             lensometria_a_guardar(_celda_cc(_desp_cc["Lensometría"]), _form_cc))
+                if _nuevo_cc != (_antes_cc["Lote"].upper(), _antes_cc["Material"], _antes_cc["Aprobado"],
+                                 lensometria_a_guardar(_antes_cc["Lensometría"], _form_cc)):
                     _cambios_cc.append((_v_cc, *_nuevo_cc))
             if _cambios_cc and st.button(
                     f"💾 Guardar ({len(_cambios_cc)}{pl(len(_cambios_cc), ' trabajo(s)')})",
                     type="primary", key="dc_cc_guardar"):
                 _errores_cc, _hechos_cc = [], 0
-                for _v_cc, _lote_n, _mat_n, _apr_n in _cambios_cc:
+                for _v_cc, _lote_n, _mat_n, _apr_n, _lenso_n in _cambios_cc:
                     _fac_cc = str(_v_cc["numero_factura"])
                     _fac_d_cc = formatear_numero_factura_display(_fac_cc)
                     _abierto_cc = control_abierto(_cc_ultimo_dc.get(_fac_cc))
@@ -15232,7 +15244,7 @@ elif modulo == "⚕️ Dirección Científica":
                         continue
                     _lab_cc_d = str(_v_cc.get("laboratorio") or "").strip().upper()
                     _datos_cc = {"lote": _lote_n or None, "material": _mat_n or None,
-                                 "resultado": CUMPLE if _apr_n else None}
+                                 "lensometria": _lenso_n, "resultado": CUMPLE if _apr_n else None}
                     if _apr_n and not _ya_apr_cc:
                         # Se aprueba ahora: quién, cuándo y el registro
                         # sanitario que tiene hoy el laboratorio.
