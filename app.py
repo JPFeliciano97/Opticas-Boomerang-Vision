@@ -16958,14 +16958,14 @@ if st.session_state.get("user_info"):
 # Streamlit nunca se entera de eso -- por eso también se activa el
 # aviso NATIVO del navegador (beforeunload), como respaldo para ese caso.
 #
-# Tiene que ir por st.components.v1.html y NO por st.markdown: este último
-# inyecta el HTML con innerHTML, y los <script> insertados así no se
-# ejecutan nunca. components.html lo monta en un iframe con su propio
-# documento, donde el script sí corre; desde ahí se alcanza la pestaña
-# real con window.parent.
+# Va por st.html con unsafe_allow_javascript, y NO por st.markdown: este
+# último inyecta el HTML con innerHTML, y los <script> insertados así no
+# se ejecutan nunca. Antes iba por st.components.v1.html (un iframe en
+# cada vuelta, que Streamlit va a quitar); st.html corre el script en la
+# página misma, y se vuelve a correr cuando cambia el true/false.
 if st.session_state.get("user_info"):
     _hay_cambios_js = "true" if hay_cambios_sin_guardar() else "false"
-    components.html(f"""
+    st.html(f"""
         <script>
         (function() {{
             var win = window.parent || window;
@@ -16980,4 +16980,4 @@ if st.session_state.get("user_info"):
             }}
         }})();
         </script>
-    """, height=0)
+    """, unsafe_allow_javascript=True)
