@@ -1060,17 +1060,18 @@ def _versiones_de_tablas():
     return {}
 
 
-def consulta(tabla, filtros=(), columnas="*", orden=None, todas=False):
+def consulta(tabla, filtros=(), columnas="*", orden=None, todas=False, limite=None):
     """Lectura con caché (ver _consulta_en_cache). La versión de la tabla
     entra en la clave: una escritura en ella la vuelve a leer. (Se llama
     «version» y no «_version»: Streamlit deja fuera de la clave de caché
     los parámetros que empiezan por guion bajo.)"""
     return _consulta_en_cache(tabla, filtros, columnas, orden, todas,
-                              _versiones_de_tablas().get(tabla, 0))
+                              _versiones_de_tablas().get(tabla, 0), limite)
 
 
 @st.cache_data(ttl=900, show_spinner=False, max_entries=400)
-def _consulta_en_cache(tabla, filtros=(), columnas="*", orden=None, todas=False, version=0):
+def _consulta_en_cache(tabla, filtros=(), columnas="*", orden=None, todas=False, version=0,
+                       limite=None):
     """
     Lectura con caché de 15 minutos, para lo que cada pantalla vuelve a pedir en
     CADA clic aunque nada haya cambiado (Streamlit corre el módulo entero,
@@ -1104,6 +1105,8 @@ def _consulta_en_cache(tabla, filtros=(), columnas="*", orden=None, todas=False,
     q = _aplicar(supabase.table(tabla).select(columnas))
     if orden:
         q = q.order(orden[0], desc=orden[1])
+    if limite:
+        q = q.limit(limite)
     return q.execute().data or []
 
 
@@ -1694,8 +1697,7 @@ def _buscar_candidatos_historial(query_texto):
         if q_upper:
             filtros_pac += filtro_nombre_por_palabras("nombre_completo", q_upper)
         if filtros_pac:
-            pac_matches = supabase.table("pacientes").select("*") \
-                .or_(",".join(filtros_pac)).limit(20).execute().data
+            pac_matches = consulta("pacientes", (("or", "", ",".join(filtros_pac)),), limite=20)
 
         filtros_hc = []
         if q_digits:
@@ -1704,8 +1706,8 @@ def _buscar_candidatos_historial(query_texto):
         if q_upper:
             filtros_hc += filtro_nombre_por_palabras("nombre_legado", q_upper)
         if filtros_hc:
-            hc_matches = supabase.table("historias_clinicas").select("*") \
-                .or_(",".join(filtros_hc)).limit(50).execute().data
+            hc_matches = consulta("historias_clinicas", (("or", "", ",".join(filtros_hc)),),
+                                  limite=50)
 
         filtros_vf = []
         if q_digits:
@@ -1716,8 +1718,8 @@ def _buscar_candidatos_historial(query_texto):
         if q_upper:
             filtros_vf += filtro_nombre_por_palabras("titular_nombre", q_upper)
         if filtros_vf:
-            vf_matches = supabase.table("ventas_facturacion").select("*") \
-                .or_(",".join(filtros_vf)).limit(50).execute().data
+            vf_matches = consulta("ventas_facturacion", (("or", "", ",".join(filtros_vf)),),
+                                  limite=50)
 
         # registro_legado: el contenido del registro antiguo. Se compara
         # contra las columnas normalizadas (nombre_norm, celular_norm),
@@ -1741,11 +1743,11 @@ def _buscar_candidatos_historial(query_texto):
         if q_upper:
             filtros_rl += filtro_nombre_por_palabras("nombre_norm", q_upper)
         if filtros_rl:
-            rl_matches = supabase.table("registro_legado") \
-                .select("id,cedula,nombre,nombre_norm,celular,hoja,fecha,"
-                        "numero_origen,numero_factura,formula,descripcion,"
-                        "tipo_lente,laboratorio,total,estado") \
-                .or_(",".join(filtros_rl)).limit(300).execute().data
+            rl_matches = consulta(
+                "registro_legado", (("or", "", ",".join(filtros_rl)),),
+                columnas="id,cedula,nombre,nombre_norm,celular,hoja,fecha,"
+                         "numero_origen,numero_factura,formula,descripcion,"
+                         "tipo_lente,laboratorio,total,estado", limite=300)
     except Exception as e:
         error_busqueda = str(e)
 
@@ -1858,14 +1860,18 @@ def _cargar_detalle_historial(doc_sel, nombre_sel):
     documento si existe, o por nombre exacto cuando la identidad no
     tiene documento vinculado.
     """
+    # Por la caché de cada tabla: el panel del historial es un fragmento y
+    # volvía a leer todo esto en cada clic dentro de él.
     if doc_sel:
-        pac_hist = supabase.table("pacientes").select("*").eq("documento", doc_sel).execute().data
-        hist_data = supabase.table("historias_clinicas").select("*").eq("paciente_documento", doc_sel).order("fecha", desc=True).execute().data
-        ventas_data = supabase.table("ventas_facturacion").select("*").eq("paciente_documento", doc_sel).execute().data
+        pac_hist = consulta("pacientes", (("eq", "documento", doc_sel),))
+        hist_data = consulta("historias_clinicas", (("eq", "paciente_documento", doc_sel),),
+                             orden=("fecha", True))
+        ventas_data = consulta("ventas_facturacion", (("eq", "paciente_documento", doc_sel),))
     else:
         pac_hist = []
-        hist_data = supabase.table("historias_clinicas").select("*").eq("nombre_legado", nombre_sel).order("fecha", desc=True).execute().data
-        ventas_data = supabase.table("ventas_facturacion").select("*").eq("titular_nombre", nombre_sel).execute().data
+        hist_data = consulta("historias_clinicas", (("eq", "nombre_legado", nombre_sel),),
+                             orden=("fecha", True))
+        ventas_data = consulta("ventas_facturacion", (("eq", "titular_nombre", nombre_sel),))
     # Orden por número de factura real, no por fecha_venta como texto
     # (mismo criterio que Control de Trabajos, ver valor_numerico_factura).
     if ventas_data:
@@ -1917,8 +1923,8 @@ def _cargar_detalle_historial(doc_sel, nombre_sel):
             cond_leg.append(f"factura_norm.eq.{_sanitizar_para_filtro_postgrest(fnorm)}")
 
         if cond_leg:
-            legado_data = supabase.table("registro_legado").select("*") \
-                .or_(",".join(cond_leg)).limit(500).execute().data or []
+            legado_data = consulta("registro_legado", (("or", "", ",".join(cond_leg)),),
+                                   limite=500)
             # Las que llegaron SOLO por el número de factura hay que
             # comprobarlas: la numeración del cuaderno de pedidos se
             # repite con la de las facturas de otros años, y sin esta
@@ -1970,8 +1976,8 @@ def _cargar_detalle_historial(doc_sel, nombre_sel):
                                or nombres_son_la_misma_persona(r.get("nombre"), nombre_sel))]
                 _pedir = list(dict.fromkeys(_pedir))[:60]
                 if _pedir:
-                    _extra = supabase.table("ventas_facturacion").select("*") \
-                        .in_("factura_norm", _pedir).limit(300).execute().data or []
+                    _extra = consulta("ventas_facturacion", (("in", "factura_norm", tuple(_pedir)),),
+                                      limite=300)
                     _sumadas = []
                     for v in _extra:
                         if v.get("numero_factura") in _ya:
