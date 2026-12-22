@@ -132,9 +132,13 @@ async def main(url):
            metodo == "EFECTIVO", repr(metodo))
         await pg.get_by_text(re.compile("Entiendo que esta acción es")).click()
         await quieta(pg)
+        # El día de la anulación, tomado justo antes y justo después: si la
+        # prueba cruza la medianoche, «hoy» ya no es el día en que arrancó.
+        _dia_antes = datetime.datetime.now(BOGOTA).date()
         await pg.get_by_role("button", name=re.compile("CONFIRMAR ANULACIÓN")).click()
         await quieta(pg)
         await quieta(pg)
+        _dia_despues = datetime.datetime.now(BOGOTA).date()
 
         db = datos_actuales()
         venta = next(v for v in db["ventas_facturacion"] if v["numero_factura"] == ANULAR)
@@ -146,9 +150,10 @@ async def main(url):
         ok("en efectivo", d.get("metodo_pago") == "EFECTIVO", repr(d.get("metodo_pago")))
         ok("como gasto diario, que el cuadre de hoy resta",
            d.get("tipo_gasto") == "DIARIO", repr(d.get("tipo_gasto")))
-        ok("fechada hoy",
+        ok("fechada hoy (el día en que se anuló)",
            d.get("fecha_gasto") and datetime.datetime.fromisoformat(
-               d["fecha_gasto"]).astimezone(BOGOTA).date() == HOY, repr(d.get("fecha_gasto")))
+               d["fecha_gasto"]).astimezone(BOGOTA).date() in (_dia_antes, _dia_despues),
+           repr(d.get("fecha_gasto")))
         ok("y con el número de factura en el concepto, para encontrarla",
            "DEVOLUCIÓN FAC #" in str(d.get("descripcion")) and "2702" in str(d.get("descripcion")),
            repr(d.get("descripcion")))
