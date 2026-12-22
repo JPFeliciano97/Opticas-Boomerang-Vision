@@ -12,7 +12,11 @@ Casi todo sale solo de lo que ya está guardado: la fórmula (Consultorio
 o factura), el laboratorio, la orden, el registro sanitario (uno por
 laboratorio, en Configuración). Lo único que se escribe es el lote.
 """
+import re
+
 from nucleo.direccion import dia
+from nucleo.formato import formatear_entrega, formatear_numero_factura_display
+from nucleo.graduaciones import format_add, format_rx_ui
 
 CUMPLE = "CUMPLE"
 NO_CUMPLE = "NO CUMPLE"
@@ -68,3 +72,93 @@ def indicadores(registros, entregados):
 def en_el_periodo(registros, inicio, fin):
     """Los controles hechos entre `inicio` (incluido) y `fin` (excluido)."""
     return [r for r in registros or [] if dia(r.get("fecha")) and inicio <= dia(r.get("fecha")) < fin]
+
+
+# ---------------------------------------------------------------------
+# El formato de control de calidad (Dirección Científica): una fila por
+# trabajo, con las columnas que pide la óptica.
+# ---------------------------------------------------------------------
+
+# Los materiales del lente más comunes, para elegir (se puede escribir otro).
+MATERIALES = ("Policarbonato", "CR-39", "1.60", "1.67", "1.74")
+
+# Como lo escriben las facturas: «LENTES POLY AR», «CR BLANCO», «1,60».
+# Un índice se busca suelto: «1.600.000» es un precio, no un 1.60.
+_PISTAS_MATERIAL = (
+    ("Policarbonato", re.compile(r"\bPOLY\b|POLICARB")),
+    ("CR-39", re.compile(r"\bCR\b|\bCR-?\s?39\b")),
+    ("1.60", re.compile(r"(?<![\d.,])1[.,]60?(?![\d]|[.,]\d)")),
+    ("1.67", re.compile(r"(?<![\d.,])1[.,]67(?![\d]|[.,]\d)")),
+    ("1.74", re.compile(r"(?<![\d.,])1[.,]74(?![\d]|[.,]\d)")),
+)
+
+# El lente está en la óptica: ya se puede revisar y aprobar.
+ESTADOS_CON_LENTE = ("Recibido en Óptica", "Entregado")
+
+
+def material_de_descripcion(descripcion):
+    """
+    El material que dice la factura, o None si no dice ninguno o dice
+    más de uno (entonces no se adivina).
+    """
+    texto = str(descripcion or "").upper()
+    hallados = [m for m, patron in _PISTAS_MATERIAL if patron.search(texto)]
+    return hallados[0] if len(hallados) == 1 else None
+
+
+def control_abierto(control):
+    """
+    El control que se completa o se corrige en vez de abrir uno nuevo: el
+    último del trabajo, salvo que sea un rechazo (el lente volvió al
+    laboratorio y el que llegue es otro). Un control sin resultado es el
+    lote o el material anotados antes de revisar.
+    """
+    return control if control and control.get("resultado") != NO_CUMPLE else None
+
+
+def problema_aprobar(estado_lab, lote):
+    """Por qué un trabajo no se puede aprobar todavía, o None."""
+    if estado_lab not in ESTADOS_CON_LENTE:
+        return "el lente todavía no ha llegado del laboratorio"
+    if not str(lote or "").strip():
+        return "falta el lote del lente"
+    return None
+
+
+def formula_solicitada(venta):
+    """'OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00', la de la factura."""
+    partes = [f"OD {format_rx_ui(venta.get('rx_final_od') or '')}",
+              f"OI {format_rx_ui(venta.get('rx_final_oi') or '')}"]
+    add = format_add(venta.get("adicion"))
+    if add:
+        partes.append(f"ADD {add}")
+    return " / ".join(partes)
+
+
+def fila_formato(venta, control, registro_lab):
+    """
+    La fila de un trabajo en el formato. Fecha de ingreso: la de la venta;
+    de salida: la de entrega de la factura. La lensometría es la misma
+    fórmula pedida, y se anota cuando el trabajo se aprueba. Sin material
+    guardado, el que dice la descripción de la factura.
+    """
+    c = control or {}
+    aprobado = c.get("resultado") == CUMPLE
+    formula = formula_solicitada(venta)
+    ingreso = dia(venta.get("fecha_venta"))
+    salida = formatear_entrega(venta.get("fecha_entrega"))
+    if re.match(r"\d{2}/\d{2}/\d{4}", salida):
+        salida = salida[:10]
+    return {
+        "Fecha ingreso": ingreso.strftime("%d/%m/%Y") if ingreso else "",
+        "Fecha de salida": salida,
+        "Factura": formatear_numero_factura_display(venta.get("numero_factura")),
+        "Fórmula solicitada": formula,
+        "Laboratorio": str(c.get("laboratorio") or venta.get("laboratorio") or "").upper(),
+        "Registro sanitario": str(c.get("registro_sanitario") or registro_lab or "PENDIENTE"),
+        "Lote": str(c.get("lote") or ""),
+        "Lensometría": formula if aprobado else "",
+        "Material": str(c.get("material") or material_de_descripcion(venta.get("descripcion")) or ""),
+        "Aprobado": aprobado,
+        "Resultado": "SÍ" if aprobado else "NO" if c.get("resultado") == NO_CUMPLE else "PENDIENTE",
+    }

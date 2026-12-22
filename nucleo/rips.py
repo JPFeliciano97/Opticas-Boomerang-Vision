@@ -50,10 +50,12 @@ TABLAS = json.loads((pathlib.Path(__file__).parent / "datos" / "rips_tablas.json
 # (12), intramural (01), consulta externa (01), optometría (337),
 # diagnóstico (15), enfermedad general (38), no aplica pago moderador
 # (05), consulta de primera vez (890207) y de control (890307) por
-# optometría, «NO» en la tabla de sí/no y zona urbana (02).
+# optometría, «NO» en la tabla de sí/no y zona urbana (02). Todas las
+# consultas las atiende el director científico: su cédula va en cada una.
 CODIGOS = (
     ("nit", "NIT de la óptica, sin dígito de verificación", None, "1022396649"),
     ("cod_prestador", "Código de habilitación del REPS (12 dígitos)", None, ""),
+    ("doc_profesional", "Cédula del optómetra que atiende las consultas", None, "1022396649"),
     ("tipo_usuario", "Tipo de usuario", "tipo_usuario", "12"),
     ("modalidad", "Modalidad", "modalidad", "01"),
     ("grupo_servicios", "Grupo de servicios", "grupo_servicios", "01"),
@@ -116,9 +118,26 @@ def codigo_invalido(clave, valor):
         return "el NIT son de 4 a 12 dígitos, sin el de verificación"
     if clave == "cod_prestador" and not (v.isdigit() and len(v) == 12):
         return "el código de habilitación son 12 dígitos"
+    if clave == "doc_profesional" and not (v.isdigit() and 4 <= len(v) <= 12):
+        return "la cédula son de 4 a 12 dígitos"
     if tabla and v not in opciones(tabla):
         return f"«{v}» no está en la tabla de SISPRO"
     return None
+
+
+def con_sugeridos(cfg):
+    """
+    Los ajustes guardados, con el valor sugerido de los que se agregaron a
+    la app después de guardarlos (la cédula del optómetra, por ejemplo):
+    sin esto, el RIPS diría que falta un código que nadie ha podido poner.
+    Sin nada guardado no se completa nada: los códigos se revisan y se
+    guardan una vez.
+    """
+    cfg = dict(cfg or {})
+    if cfg:
+        for clave, sugerido in SUGERIDOS.items():
+            cfg.setdefault(clave, sugerido)
+    return cfg
 
 
 def faltan_codigos(cfg):
@@ -155,8 +174,9 @@ def fecha_hora_rips(valor):
 def problemas_consulta(item):
     """
     Lo que impide (o se marcaría) en una consulta: el paciente sin fecha de
-    nacimiento, sin sexo, sin municipio; la historia sin diagnóstico o sin
-    quién atendió. `item` es lo que arma `consultas_del_periodo`.
+    nacimiento, sin sexo, sin municipio; la historia sin diagnóstico.
+    Quién atendió no hace falta: en el RIPS va siempre el optómetra de los
+    ajustes. `item` es lo que arma `consultas_del_periodo`.
     """
     h, p = item["historia"], item["paciente"] or {}
     out = []
@@ -168,8 +188,6 @@ def problemas_consulta(item):
         out.append("sin municipio de residencia")
     if not item["diagnosticos"]:
         out.append("sin diagnóstico")
-    if not str(h.get("profesional_usuario") or "").strip().isdigit():
-        out.append("sin quién atendió")
     if not fecha_hora_rips(h.get("fecha")):
         out.append("sin fecha de atención")
     return out
@@ -256,7 +274,7 @@ def armar_rips(cfg, items):
                 "nomCodDiagnosticoRelacionado3CIE11": None,
                 "tipoDiagnosticoPrincipal": TIPO_DX.get(it["tipo"], TIPO_DX["Primera vez"]),
                 "tipoDocumentoIdentificacion": "CC",
-                "numDocumentoIdentificacion": str(h.get("profesional_usuario")).strip(),
+                "numDocumentoIdentificacion": str(cfg["doc_profesional"]).strip(),
                 "vrServicio": it["valor"],
                 "conceptoRecaudo": str(cfg["concepto_recaudo"]).strip(),
                 "valorPagoModerador": 0,

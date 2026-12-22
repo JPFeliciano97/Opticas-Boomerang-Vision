@@ -95,6 +95,8 @@ async def main(url, app):
         await quieta(pg)
         ok("el NIT ya viene puesto (el de la factura, sin dígito de verificación)",
            await pg.locator(".st-key-rips_cod_nit input").input_value() == "1022396649")
+        ok("la cédula del optómetra que atiende viene puesta: la del Dr. Mateo",
+           await pg.locator(".st-key-rips_cod_doc_profesional input").input_value() == "1022396649")
         ok("el código de habilitación sale del REPS anotado",
            await pg.locator(".st-key-rips_cod_cod_prestador input").input_value() == REPS)
         ok("y lo demás viene sugerido de las tablas de SISPRO",
@@ -163,9 +165,10 @@ async def main(url, app):
            and c["codServicio"] == 337 and c["finalidadTecnologiaSalud"] == "15"
            and c["causaMotivoAtencion"] == "38" and c["tipoDiagnosticoPrincipal"] == "02"
            and u["codZonaTerritorialResidencia"] == "02" and u["incapacidad"] == "NO")
-        ok("primera vez, diagnóstico sin punto, quién atendió y lo que pagó (0)",
+        # En la historia dice otra cédula: en el RIPS va siempre el Dr. Mateo.
+        ok("primera vez, diagnóstico sin punto, el Dr. Mateo y lo que pagó (0)",
            c["codConsulta"] == "890207" and c["codDiagnosticoPrincipal"] == "H521"
-           and c["codDiagnosticoRelacionado1"] == "H522" and c["numDocumentoIdentificacion"] == "1000000000"
+           and c["codDiagnosticoRelacionado1"] == "H522" and c["numDocumentoIdentificacion"] == "1022396649"
            and c["vrServicio"] == 0, json.dumps(c)[:300])
         ok("la fecha con la hora de Colombia", c["fechaInicioAtencion"] == f"{HOY.isoformat()} 09:00")
         await quieta(pg)

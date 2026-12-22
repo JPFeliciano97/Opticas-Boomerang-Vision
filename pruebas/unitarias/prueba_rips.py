@@ -16,7 +16,7 @@ from comun import ok, terminar  # noqa: E402
 
 from nucleo.rips import (CODIGOS, MUNICIPIOS, SUGERIDOS, armar_rips,  # noqa: E402
                          aviso_tipo_documento, cie10_rips, codigo_municipio,
-                         consultas_del_periodo, faltan_codigos, fecha_hora_rips, opciones)
+                         con_sugeridos, consultas_del_periodo, faltan_codigos, fecha_hora_rips, opciones)
 
 D = datetime.date
 # Los sugeridos (de las tablas de SISPRO) y un código de habilitación de
@@ -32,6 +32,15 @@ ok("sin ajustes, dice cuáles faltan", len(faltan_codigos({})) == len(CODIGOS) a
 ok("y si uno no está en su tabla de SISPRO, también", len(faltan_codigos(dict(CFG, finalidad="99"))) == 1
    and "no está en la tabla" in faltan_codigos(dict(CFG, finalidad="99"))[0])
 ok("el código de habilitación son 12 dígitos", "12 dígitos" in " ".join(faltan_codigos(dict(CFG, cod_prestador="2575404692"))))
+ok("la cédula del optómetra viene puesta: la del director científico",
+   CFG["doc_profesional"] == "1022396649")
+_guardado_antes = {k: v for k, v in CFG.items() if k != "doc_profesional"}
+ok("guardados antes de existir la cédula del optómetra, no falta nada: toma la sugerida",
+   faltan_codigos(con_sugeridos(_guardado_antes)) == []
+   and con_sugeridos(_guardado_antes)["doc_profesional"] == "1022396649")
+ok("lo guardado no se toca", con_sugeridos(dict(CFG, finalidad="10"))["finalidad"] == "10")
+ok("sin nada guardado, no se completa nada (se revisan y se guardan)", con_sugeridos({}) == {})
+ok("y si se cambia, que sean solo dígitos", "dígitos" in " ".join(faltan_codigos(dict(CFG, doc_profesional="MATEO"))))
 
 print("\n== las tablas de SISPRO ==")
 ok("lo sugerido es lo de una consulta de optometría de un particular",
@@ -77,8 +86,8 @@ ok("el objeto raíz no se nombra y lleva sus cuatro datos",
    list(rips)[:4] == ["numDocumentoIdObligado", "numFactura", "tipoNota", "numNota"])
 ok("sin factura: numFactura, tipoNota y numNota en null",
    rips["numFactura"] is None and rips["tipoNota"] is None and rips["numNota"] is None)
-ok("la que no tiene ficha completa y la que no dice quién atendió se quedan fuera",
-   sorted(i["historia"]["id_consulta"] for i, _ in dejadas) == [4, 5], str([(i["historia"]["id_consulta"], p) for i, p in dejadas]))
+ok("la que no tiene ficha completa se queda fuera; la que no dice quién atendió, no",
+   sorted(i["historia"]["id_consulta"] for i, _ in dejadas) == [4], str([(i["historia"]["id_consulta"], p) for i, p in dejadas]))
 ok("y se dice por qué", "sin fecha de nacimiento" in dejadas[0][1] and "sin sexo" in dejadas[0][1])
 us = rips["usuarios"]
 ok("un usuario por paciente, numerados desde 1", [u["consecutivo"] for u in us] == [1, 2]
@@ -103,8 +112,11 @@ ok("particular, zona urbana y sin incapacidad", u1["tipoUsuario"] == "12" and u1
    and u1["incapacidad"] == "NO")
 ok("gratis con las gafas: valor 0; la que se cobró, lo que pagó",
    c[0]["vrServicio"] == 0 and us[1]["servicios"]["consultas"][0]["vrServicio"] == 50000)
-ok("quien atendió, por su cédula", c[0]["tipoDocumentoIdentificacion"] == "CC"
-   and c[0]["numDocumentoIdentificacion"] == "1022396649")
+ok("en todas va el optómetra de los ajustes, por su cédula", c[0]["tipoDocumentoIdentificacion"] == "CC"
+   and {x["numDocumentoIdentificacion"] for u in us for x in u["servicios"]["consultas"]} == {"1022396649"})
+_otro = armar_rips(dict(CFG, doc_profesional="52000111"), items)[0]
+ok("aunque en la historia diga otra persona, o nadie",
+   {x["numDocumentoIdentificacion"] for u in _otro["usuarios"] for x in u["servicios"]["consultas"]} == {"52000111"})
 ok("sin pago moderador", c[0]["valorPagoModerador"] == 0 and c[0]["numFEVPagoModerador"] is None)
 texto = json.dumps(rips, ensure_ascii=False)
 ok("se escribe como JSON con null de verdad", '"numFactura": null' in texto and '"codigoVIDA": null' in texto)
