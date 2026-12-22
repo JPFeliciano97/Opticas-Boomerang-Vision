@@ -13159,16 +13159,35 @@ elif modulo == "📅 CRM y Fidelización":
         d_col1, _ = st.columns([3, 1])
         busqueda_dir = d_col1.text_input("🔍 Filtrar por nombre o cédula:").upper()
 
-        # Construir lista filtrada
-        tabla_dir = []
-        for p in todos_pacientes:
+        # Construir lista filtrada. Cada palabra escrita tiene que estar en
+        # el nombre, el documento o el celular, en el orden que sea y sin
+        # importar tildes: antes había que escribir el texto seguido, y
+        # «MARIA GOMEZ» no hallaba a MARIA ALEJANDRA GOMEZ.
+        _palabras_dir = normalizar_texto_busqueda(busqueda_dir).split()
+
+        def _fila_dir(p):
             fnac_raw = p.get("fecha_nacimiento", "N/A")
             fnac_fmt = "N/A"
             if fnac_raw and fnac_raw != "N/A":
                 try: fnac_fmt = datetime.strptime(str(fnac_raw)[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
-                except: pass
-            if not busqueda_dir or busqueda_dir in str(p.get("nombre_completo", "")).upper() or busqueda_dir in str(p.get("documento", "")):
-                tabla_dir.append({"Documento": str(p.get("documento", "")), "Nombre": str(p.get("nombre_completo", "")).upper(), "Celular": p.get("celular", "N/A"), "F. Nacimiento": fnac_fmt, "Habeas Data": "Sí" if p.get("habeas_data") else "No"})
+                except ValueError: pass
+            return {"Documento": str(p.get("documento", "")), "Nombre": str(p.get("nombre_completo", "")).upper(),
+                    "Celular": p.get("celular", "N/A"), "F. Nacimiento": fnac_fmt,
+                    "Habeas Data": "Sí" if p.get("habeas_data") else "No"}
+
+        tabla_dir = [_fila_dir(p) for p in todos_pacientes
+                     if all(w in normalizar_texto_busqueda(p.get("nombre_completo"))
+                            or w in str(p.get("documento") or "") or w in str(p.get("celular") or "")
+                            for w in _palabras_dir)]
+        # Sin nada exacto, los parecidos (nombre mal escrito, documento o
+        # celular con una cifra distinta...), del más al menos parecido.
+        _parecidos_dir = False
+        if _palabras_dir and not tabla_dir:
+            _por_doc_dir = {str(p.get("documento") or ""): p for p in todos_pacientes}
+            tabla_dir = [_fila_dir(_por_doc_dir[x["documento"]])
+                         for x in _parecidos_historial(busqueda_dir).values()
+                         if x["activo"] and x["documento"] in _por_doc_dir]
+            _parecidos_dir = bool(tabla_dir)
 
         # ---------------------------------------------------------------
         # Editar la ficha desde aquí
@@ -13348,6 +13367,9 @@ elif modulo == "📅 CRM y Fidelización":
         pagina_actual = tabla_dir[inicio:fin]
 
         if tabla_dir:
+            if _parecidos_dir:
+                st.info(f"No hay coincidencia exacta para “{busqueda_dir}”. Estos se parecen, "
+                        f"del más al menos parecido:")
             st.caption(f"**{total}** pacientes registrados  •  Página **{pag}** de **{total_pags}**")
             df_dir = pd.DataFrame(pagina_actual)
             st.dataframe(
@@ -13377,7 +13399,7 @@ elif modulo == "📅 CRM y Fidelización":
             df_full = pd.DataFrame(tabla_dir)
             st.download_button("📊 Descargar Directorio completo (.xlsx)", functools.partial(convert_df_to_excel, df_full, "Pacientes"), "Directorio.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         else:
-            st.info("No hay registros que coincidan.")
+            st.info("No hay registros que coincidan, ni nada que se les parezca.")
     # Se esconde cuando no queda nada por decidir (hoy 0 de 76): una
     # pestaña que solo dice «no hay nada» es un clic que no sirve. Si
     # mañana aparece algún caso, vuelve a salir sola.

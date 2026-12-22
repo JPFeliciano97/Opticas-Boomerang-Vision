@@ -160,6 +160,40 @@ async def main(url):
         ok("al elegirla, carga su ficha en Admisión",
            await pg.get_by_label("Documento *").input_value() == "1033445566"
            and await pg.get_by_label("Nombre Completo *").input_value() == "MARIA ALEJANDRA RODRIGUEZ GOMEZ")
+        print("\n== CRM › Directorio ==")
+        await lateral.get_by_role("button", name=re.compile("CRM")).click()
+        await quieta(pg)
+        # La ficha cargada en Admisión cuenta como algo sin guardar: la app
+        # pregunta antes de salir del Consultorio.
+        salir = pg.get_by_role("button", name=re.compile("Salir sin guardar"))
+        if await salir.count():
+            await salir.click()
+            await quieta(pg)
+        await pg.get_by_role("tab", name=re.compile("Directorio")).click()
+        await quieta(pg)
+        filtro = pg.get_by_label("🔍 Filtrar por nombre o cédula:")
+
+        async def filas_directorio():
+            return await pg.evaluate("""() => Array.from(document.querySelectorAll('[data-testid="stDataFrame"]'))
+                .filter(g => g.getBoundingClientRect().height > 10)
+                .flatMap(g => Array.from(g.querySelectorAll('[role="row"]')).map(f =>
+                    Array.from(f.querySelectorAll('[role="gridcell"]')).map(x => x.innerText).join(' ¦ ')))
+                .filter(x => x)""")
+
+        await filtro.fill("maria gomez")
+        await filtro.press("Enter")
+        await quieta(pg)
+        filas = await filas_directorio()
+        ok("«maria gomez» (palabras sueltas, otro orden) halla a MARIA ALEJANDRA RODRIGUEZ GOMEZ",
+           any("MARIA ALEJANDRA RODRIGUEZ GOMEZ" in f for f in filas), str(filas[:3]))
+        await filtro.fill("rodriges alejandra")
+        await filtro.press("Enter")
+        await quieta(pg)
+        filas = await filas_directorio()
+        ok("con el apellido mal escrito, dice que no hay exacto y trae el parecido",
+           "Estos se parecen" in await pg.inner_text('[data-testid="stMain"]')
+           and any("MARIA ALEJANDRA RODRIGUEZ GOMEZ" in f for f in filas), str(filas[:3]))
+
         await pg.locator(PANEL).get_by_role("button").first.click()
         await quieta(pg)
 
