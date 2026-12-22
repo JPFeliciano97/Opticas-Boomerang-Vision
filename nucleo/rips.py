@@ -129,6 +129,17 @@ def codigo_invalido(clave, valor):
     return None
 
 
+def meses_sin_rips(meses_con_consultas, reportados, hoy):
+    """
+    Los meses ya cerrados (antes del mes de `hoy`) con consultas y sin RIPS
+    generado, del más viejo al más nuevo. Un mes se carga en el MUV en los
+    5 primeros días del siguiente: si el RIPS de un mes no se generó, se
+    sigue debiendo aunque haya pasado otro mes.
+    """
+    actual = hoy.strftime("%Y-%m")
+    return sorted({m for m in meses_con_consultas if m and m < actual} - set(reportados or ()))
+
+
 def con_sugeridos(cfg):
     """
     Los ajustes guardados, con el valor sugerido de los que se agregaron a

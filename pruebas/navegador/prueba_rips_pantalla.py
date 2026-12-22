@@ -48,6 +48,10 @@ def base(carpeta):
     pasado = HOY.replace(day=1) - timedelta(days=3)
     db["historias_clinicas"].append(dict(h(9300, "88200002", "09:00", "H52.4"),
                                          fecha=f"{pasado.isoformat()}T09:00:00-05:00"))
+    # Y otra de hace dos meses: su RIPS se sigue debiendo aunque ya pasó otro mes.
+    antepasado = pasado.replace(day=1) - timedelta(days=3)
+    db["historias_clinicas"].append(dict(h(9299, "88200002", "09:00", "H52.4"),
+                                         fecha=f"{antepasado.isoformat()}T09:00:00-05:00"))
     db["historias_clinicas"][0].update(av_sc_od=None)
     db["rips_reportados"] = []
     # El REPS anotado en Establecimiento: el RIPS toma de ahí el código de
@@ -57,6 +61,10 @@ def base(carpeta):
     ruta = pathlib.Path(carpeta) / "rips.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
     return ruta
+
+
+MESES_ES = ("Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto",
+            "Septiembre", "Octubre", "Noviembre", "Diciembre")
 
 
 async def texto(pg):
@@ -195,6 +203,11 @@ async def main(url, app):
         ok("el Tablero avisa que la inscripción en el REPS vence pronto", "La inscripción en el REPS vence el" in t)
         pasado = (HOY.replace(day=1) - timedelta(days=3)).strftime("%Y-%m")
         ok("y que falta el RIPS del mes pasado", "Falta generar el RIPS de" in t, t[t.find("pendiente"):][:400])
+        antepasado = (HOY.replace(day=1) - timedelta(days=3)).replace(day=1) - timedelta(days=3)
+        ok("y el de hace dos meses también: los dos, con sus nombres",
+           "Falta generar el RIPS de 2 meses" in t
+           and MESES_ES[antepasado.month - 1] in t and MESES_ES[(HOY.replace(day=1) - timedelta(days=3)).month - 1] in t,
+           t[t.find("Falta generar"):][:300])
         ok("sin errores de javascript", not errores, str(errores[:2]))
         await nav.close()
 

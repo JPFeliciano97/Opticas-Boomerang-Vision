@@ -105,7 +105,7 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            problema_devolucion)
 from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
 from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIO_DE_LA_OPTICA, MUNICIPIOS,
-                         SUGERIDOS as SUGERIDOS_RIPS, con_sugeridos,
+                         SUGERIDOS as SUGERIDOS_RIPS, con_sugeridos, meses_sin_rips,
                          VERSION_DOCUMENTO, armar_rips, aviso_tipo_documento, codigo_invalido,
                          codigo_municipio, consultas_del_periodo, faltan_codigos,
                          nombre_municipio, opciones as opciones_rips, problemas_consulta)
@@ -14996,19 +14996,30 @@ elif modulo == "⚕️ Dirección Científica":
                 _pend_dc.append(("error" if _est_e == "vencido" else "warning",
                                  f"🔧 {_eqp.get('nombre')}: la calibración o el mantenimiento "
                                  f"{'venció' if _est_e == 'vencido' else 'vence'} el {_prox_e:%d/%m/%Y}."))
-        # El RIPS del mes anterior se carga en el MUV en los 5 primeros
-        # días del mes: si hubo consultas y no se ha generado, se avisa.
+        # El RIPS de un mes se carga en el MUV en los 5 primeros días del
+        # siguiente. Se avisa de TODOS los meses con consultas y sin RIPS
+        # generado: antes solo se miraba el mes anterior, y los que se
+        # quedaron atrás dejaban de aparecer aunque se siguieran debiendo.
         if _hay_rips_dc and tabla_existe("rips_reportados"):
-            _ant_dc = (_hoy_dc.replace(day=1) - timedelta(days=1))
-            _per_ant = _ant_dc.strftime("%Y-%m")
-            _hubo_ant = any(dia(h.get("fecha")) and dia(h["fecha"]).strftime("%Y-%m") == _per_ant
-                            for h in _consultas_dc)
-            if _hubo_ant and not any(r.get("periodo") == _per_ant
-                                     for r in _registros_dc("rips_reportados")):
-                _pend_dc.append(("error" if _hoy_dc.day > 5 else "warning",
-                                 f"📨 Falta generar el RIPS de {nombre_mes(_per_ant)} y cargarlo en el "
-                                 f"MUV (a más tardar el 5 de {nombre_mes(_hoy_dc.strftime('%Y-%m')).split()[0].lower()}). "
-                                 f"Se genera en 📤 Reportes, eligiendo ese mes arriba."))
+            _sin_rips = meses_sin_rips(
+                {dia(h["fecha"]).strftime("%Y-%m") for h in _consultas_dc if dia(h.get("fecha"))},
+                {r.get("periodo") for r in _registros_dc("rips_reportados")}, _hoy_dc)
+            if _sin_rips:
+                _per_ant = (_hoy_dc.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+                _limite_ant = nombre_mes(_hoy_dc.strftime('%Y-%m')).split()[0].lower()
+                _vencidos = [m for m in _sin_rips if m != _per_ant or _hoy_dc.day > 5]
+                if len(_sin_rips) == 1:
+                    _txt_rips = (f"📨 Falta generar el RIPS de {nombre_mes(_sin_rips[0])} y cargarlo en el MUV"
+                                 + (f" (a más tardar el 5 de {_limite_ant})" if _sin_rips[0] == _per_ant else
+                                    " (ya venció)") + ".")
+                else:
+                    _txt_rips = (f"📨 Falta generar el RIPS de {len(_sin_rips)} meses: "
+                                 + ", ".join(nombre_mes(m) for m in _sin_rips)
+                                 + (f". El de {nombre_mes(_per_ant)} vence el 5 de {_limite_ant}; los "
+                                    f"anteriores ya vencieron" if _per_ant in _sin_rips and _hoy_dc.day <= 5
+                                    else ". Ya vencieron") + ".")
+                _pend_dc.append(("error" if _vencidos else "warning",
+                                 _txt_rips + " Se generan en 📤 Reportes, eligiendo cada mes arriba."))
         for _clave_v, _que_v in (("certificado_vence", "El certificado de dispensación"),
                                  ("reps_vence", "La inscripción en el REPS")):
             _vence_v = datos_direccion_cientifica().get(_clave_v)
