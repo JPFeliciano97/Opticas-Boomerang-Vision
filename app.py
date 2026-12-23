@@ -3734,6 +3734,11 @@ def cargar_ficha_en_admision(p):
     ss.est_civil_input = p.get("estado_civil") if p.get("estado_civil") in ESTADOS_CIVILES else None
     ss.muni_input = p.get("cod_municipio_residencia") or MUNICIPIO_DE_LA_OPTICA
     ss.doc_autofill_preview = None
+    # Si ya autorizó el Habeas Data, queda puesto (y se dice desde cuándo):
+    # pedírselo en cada consulta era un clic de más. Si no, apagado: nunca
+    # se hereda del paciente anterior.
+    ss.habeas_check = bool(p.get("habeas_data"))
+    ss.habeas_ya_dado = (str(p.get("habeas_data_fecha") or "")[:10] or "antes") if p.get("habeas_data") else None
     # Y la graduación de la vez pasada, que es por donde empieza un
     # control. Antes esto no se cargaba ni para un paciente con diez
     # historias.
@@ -5168,6 +5173,7 @@ if "trigger_clear_doc" in st.session_state and st.session_state.trigger_clear_do
     # Por seguridad: el habeas data NUNCA debe quedar "encendido" para el
     # siguiente paciente sin su confirmación verbal real.
     st.session_state.habeas_check = False
+    st.session_state.habeas_ya_dado = None
     # El aviso de "esto es la graduación anterior" se va con los campos:
     # si se queda, el siguiente paciente ve el aviso sobre unos campos en
     # cero, que es exactamente lo contrario de lo que dice.
@@ -5886,6 +5892,8 @@ if modulo == "👨‍⚕️ Consultorio":
                         st.session_state.doc_input = pend.get("paciente_documento") or ""
                         st.session_state.nom_input = pend.get("nombre_legado") or ""
                         st.session_state.cel_input = pend.get("celular_legado") or ""
+                        st.session_state.habeas_check = False
+                        st.session_state.habeas_ya_dado = None
                         # Por el mismo camino que al teclear el documento:
                         # si la pendiente trae documento, su graduación
                         # anterior se deja puesta.
@@ -5965,6 +5973,10 @@ if modulo == "👨‍⚕️ Consultorio":
             elif _buscar_cons and doc_autofill:
                 st.session_state.cons_sugeridos = None
                 st.session_state.cons_sugeridos_titulo = None
+                # Otro paciente: el Habeas Data arranca apagado (si tiene
+                # ficha y ya lo había dado, cargar_ficha_en_admision lo pone).
+                st.session_state.habeas_check = False
+                st.session_state.habeas_ya_dado = None
                 res_exist = SimpleNamespace(data=leer(
                     "la ficha del paciente", consulta, "pacientes", (("eq", "documento", doc_autofill),)))
                 if res_exist.data:
@@ -6276,7 +6288,13 @@ if modulo == "👨‍⚕️ Consultorio":
         
         st.markdown("<br>", unsafe_allow_html=True)
         habeas_data_autorizado = st.toggle("✅ El paciente autoriza el tratamiento de sus datos personales (Habeas Data)", key="habeas_check")
-        st.caption("Activa el interruptor una vez el paciente confirme verbalmente.")
+        _ya_dado = st.session_state.get("habeas_ya_dado")
+        if _ya_dado and habeas_data_autorizado:
+            st.caption("Ya lo había autorizado"
+                       + (f" el {fecha_corta(_ya_dado)}" if _ya_dado != "antes" else "")
+                       + ": queda puesto.")
+        else:
+            st.caption("Activa el interruptor una vez el paciente confirme verbalmente.")
         
         # Una fórmula con graduación y sin DP llega incompleta al
         # laboratorio: una de cada cinco historias desde agosto se guardó

@@ -66,6 +66,13 @@ async def main():
         ok("el último control se pone solo, por su última consulta aquí",
            _ctrl == _esperado and "Por su última consulta aquí, el 27/11/2026" in await pg.inner_text("body"),
            f"{_ctrl!r} (esperado {_esperado!r})")
+        # Ya autorizó el Habeas Data: el interruptor queda puesto.
+        _hab = pg.locator(".st-key-habeas_check input")
+        # (Está en la pestaña de Cierre, escondida: se lee con text_content.)
+        _txt_main = await pg.locator('[data-testid="stMain"]').text_content()
+        ok("ya autorizó el Habeas Data: queda puesto, con la fecha",
+           await _hab.is_checked() and "Ya lo había autorizado el 27/11/2026" in _txt_main,
+           f"puesto={await _hab.is_checked()}")
         await pg.get_by_role("tab", name=re.compile("Refracción")).first.click()
         await quieta(pg)
         leido = {e: await valor(pg, e) for e in
@@ -88,6 +95,8 @@ async def main():
         await pg.get_by_role("tab", name=re.compile("Admisión")).first.click()
         await quieta(pg)
         await cargar(pg, "1000000020")
+        ok("otro documento (sin ficha): el Habeas Data vuelve a apagarse",
+           not await pg.locator(".st-key-habeas_check input").is_checked())
         cuerpo = await pg.inner_text("body")
         ok("avisa que lo encontro en el registro antiguo",
            "registro antiguo" in cuerpo, "")
