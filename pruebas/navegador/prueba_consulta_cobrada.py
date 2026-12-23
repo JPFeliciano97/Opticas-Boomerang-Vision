@@ -106,6 +106,21 @@ async def main(url):
                await pg.get_by_label("Valor unitario ($)").locator("visible=true").first.input_value() == "40000",
                await pg.get_by_label("Valor unitario ($)").locator("visible=true").first.input_value())
 
+        print("\n== Analítica ==")
+        await pg.get_by_role("button", name=re.compile("Analítica")).first.click()
+        await quieta(pg)
+        # Quedó elegida otra consulta sin guardar: la app pregunta antes de salir.
+        salir = pg.get_by_role("button", name=re.compile("Salir sin guardar"))
+        if await salir.count():
+            await salir.first.click()
+            await quieta(pg)
+        await pg.get_by_role("tab", name=re.compile("Ventas")).first.click()
+        await quieta(pg)
+        ok("cuenta las consultas cobradas del mes",
+           "Consultas cobradas en el mes: 1 cobro por $50.000" in
+           (await pg.inner_text("body")).replace("**", ""),
+           [l for l in (await pg.inner_text("body")).splitlines() if "Consultas cobradas" in l][:1])
+
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
         ok("sin errores de javascript", not errores, str(errores[:2]))

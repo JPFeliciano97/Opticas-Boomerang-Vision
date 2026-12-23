@@ -15843,6 +15843,16 @@ elif modulo == "📈 Analítica y Estadísticas":
                       help=f"{len(df_menor)}{pl(len(df_menor), ' venta(s) menor(es)')} en el mes.")
             t3.metric("🧮 N° de facturas", f"{len(df_filtered)}")
 
+            # Las consultas cobradas: se cobran como venta menor «CONSULTA …».
+            if len(df_menor) and "descripcion" in df_menor.columns:
+                _df_cons = df_menor[df_menor["descripcion"].fillna("").str.upper()
+                                    .str.contains(r"\bCONSULTA", regex=True)]
+                if len(_df_cons):
+                    st.caption(f"🩺 Consultas cobradas en el mes: **{len(_df_cons)}** "
+                               f"{pl(len(_df_cons), 'cobro(s)')} por "
+                               f"**${format_currency_co(int(_df_cons['total'].sum()))}** "
+                               f"(dentro de las ventas menores).")
+
             # Quién registró las ventas del mes (se guarda desde la fase 43).
             if "vendido_por" in df_filtered.columns and df_filtered["vendido_por"].notna().any():
                 _con_quien = df_filtered[df_filtered["vendido_por"].notna()]
