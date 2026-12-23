@@ -12,6 +12,7 @@ Casi todo sale solo de lo que ya está guardado: la fórmula (Consultorio
 o factura), el laboratorio, la orden, el registro sanitario (uno por
 laboratorio, en Configuración). Lo único que se escribe es el lote.
 """
+import json
 import re
 from datetime import date
 
@@ -267,9 +268,10 @@ def fechas_formato(venta, control=None, recibido=None, entregado=None):
     return (ingreso.strftime("%d/%m/%Y") if ingreso else ""), (salida or "")
 
 
-def fila_formato(venta, control, registro_lab, recibido=None, entregado=None):
+def fila_formato(venta, control, registro_lab, recibido=None, entregado=None, fabricante_lab=""):
     """
     La fila de un trabajo en el formato. Las fechas, las de fechas_formato().
+    Sin fabricante en el control, el del laboratorio (van uno a uno).
     La lensometría es, por defecto, la misma fórmula solicitada; si se
     corrigió, la corregida. Sin material guardado, el que dice la
     descripción de la factura.
@@ -285,7 +287,7 @@ def fila_formato(venta, control, registro_lab, recibido=None, entregado=None):
         "Fórmula solicitada": formula,
         "Laboratorio": str(c.get("laboratorio") or venta.get("laboratorio") or "").upper(),
         "Nombre comercial": str(c.get("nombre_comercial") or ""),
-        "Fabricante": str(c.get("fabricante") or ""),
+        "Fabricante": str(c.get("fabricante") or fabricante_lab or "").upper(),
         "Registro sanitario": str(c.get("registro_sanitario") or registro_lab or "PENDIENTE"),
         "Lote": str(c.get("lote") or ""),
         "Lensometría": lensometria_de(c, formula),
@@ -420,6 +422,40 @@ def fabricantes_para_elegir(domicilios, controles=()):
     usados = {str(c.get("fabricante") or "").strip().upper() for c in controles or ()}
     return tuple(dict.fromkeys(
         [*FABRICANTES_SUGERIDOS, *sorted(k.upper() for k in (domicilios or {})), *sorted(usados - {""})]))
+
+
+def lista_de_nombres(valor):
+    """
+    Los nombres comerciales guardados de un laboratorio, como lista de
+    textos en mayúscula y sin repetir. La columna es una lista JSON; se
+    acepta también texto (una lista JSON escrita, o separada por comas o
+    renglones) para no fallar con lo que venga de un respaldo.
+    """
+    if isinstance(valor, str):
+        texto = valor.strip()
+        try:
+            valor = json.loads(texto) if texto.startswith("[") else re.split(r"[,\n;]", texto)
+        except ValueError:
+            valor = re.split(r"[,\n;]", texto)
+    if not isinstance(valor, (list, tuple)):
+        return []
+    return list(dict.fromkeys(n for n in (" ".join(str(x or "").split()).upper() for x in valor) if n))
+
+
+def nombres_comerciales_para(laboratorio, configurados, controles=()):
+    """
+    Los nombres comerciales para elegir en el control de un trabajo de ese
+    laboratorio: primero los anotados en Configuración, en su orden; luego
+    los que ya se usaron con ese laboratorio, el más usado primero.
+    """
+    lab = str(laboratorio or "").strip().upper()
+    usados = {}
+    for c in controles or ():
+        nc = " ".join(str(c.get("nombre_comercial") or "").split()).upper()
+        if nc and str(c.get("laboratorio") or "").strip().upper() == lab:
+            usados[nc] = usados.get(nc, 0) + 1
+    por_uso = [n for n, _ in sorted(usados.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return tuple(dict.fromkeys([*lista_de_nombres(configurados), *por_uso]))
 
 
 def fabricantes_sin_domicilio(filas, domicilios):

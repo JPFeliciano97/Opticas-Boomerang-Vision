@@ -3,7 +3,10 @@ El formato de control de calidad se llena solo; lo único que se escribe
 es el lote.
 
   · El registro sanitario se anota una vez por laboratorio, en
-    Configuración › Laboratorios.
+    Configuración › Laboratorios, junto con su fabricante (con su
+    domicilio) y los nombres comerciales más usados de sus lentes.
+  · En la ventana del control, el fabricante del laboratorio ya viene
+    puesto y sus nombres comerciales salen para escoger.
   · En Control de Trabajos, cada tarjeta dice en una fila el laboratorio,
     el N° de orden y cómo va el control de calidad; el control se llena
     en su propia ventana: nombre comercial, fabricante, material, lote y
@@ -47,7 +50,7 @@ REGISTRO = "INVIMA 2019DM-0012345"
 def base(carpeta):
     db = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
     for l in db["laboratorios"]:
-        l["registro_sanitario"] = None
+        l.update(registro_sanitario=None, fabricante=None, nombres_comerciales=[])
     for v in db["ventas_facturacion"]:
         if v["numero_factura"] in (BUENO, MALO):
             v.update(laboratorio="FALCON", numero_orden_lab="ORD-" + v["numero_factura"],
@@ -107,17 +110,40 @@ async def main(url, app):
         ok("dice qué laboratorio no tiene registro sanitario", "Sin registro sanitario" in await texto(pg))
         falcon = next(l for l in app.tabla("laboratorios") if l["nombre"] == "FALCON")["id"]
         tarjeta = pg.locator(f".st-key-tarjeta_lab_{falcon}")
-        await tarjeta.get_by_role("button", name=re.compile("Registro sanitario")).click()
+        await tarjeta.get_by_role("button", name=re.compile("Lentes y registro")).click()
         await pg.wait_for_timeout(400)
         caja = pg.locator(f".st-key-rs_lab_{falcon} input")
         await caja.fill(REGISTRO.lower())
         await caja.press("Tab")
         await quieta(pg)
+        # Su fabricante (uno a uno), el domicilio y los nombres comerciales.
+        await pg.locator(f".st-key-fab_lab_{falcon}").get_by_role("combobox").first.click()
+        await pg.get_by_role("option", name="ESSILOR", exact=True).click()
+        await quieta(pg)
+        dom = pg.locator(f".st-key-dom_lab_{falcon}_ESSILOR input")
+        await dom.fill("Calle Falsa 123, Bogotá")
+        await dom.press("Tab")
+        await quieta(pg)
+        for nombre in ("varilux comfort max", "crizal sapphire"):
+            caja_nc = pg.locator(f".st-key-nc_lab_{falcon} input")
+            await caja_nc.fill(nombre)
+            await caja_nc.press("Enter")
+            await quieta(pg)
         await pg.locator(f".st-key-btn_rs_{falcon} button").click()
         await quieta(pg)
         lab = next(l for l in app.tabla("laboratorios") if l["nombre"] == "FALCON")
         ok("queda guardado en el laboratorio", lab.get("registro_sanitario") == REGISTRO,
            str(lab.get("registro_sanitario")))
+        ok("con su fabricante y sus nombres comerciales", lab.get("fabricante") == "ESSILOR"
+           and lab.get("nombres_comerciales") == ["VARILUX COMFORT MAX", "CRIZAL SAPPHIRE"], str(lab))
+        conf = next((c for c in app.tabla("configuracion") if c.get("clave") == "fabricantes_lentes"), {})
+        ok("y el domicilio del fabricante, una vez para todos sus laboratorios",
+           json.loads(conf.get("valor") or "{}").get("ESSILOR") == "Calle Falsa 123, Bogotá", str(conf))
+        ok("la tarjeta lo dice", "Fabricante: ESSILOR" in await tarjeta.inner_text()
+           and "VARILUX COMFORT MAX" in await tarjeta.inner_text(), await tarjeta.inner_text())
+        ok("con rastro en el historial", any(
+            h.get("registro") == "FALCON" and h.get("campo") == "nombres_comerciales"
+            and h.get("despues") == "VARILUX COMFORT MAX, CRIZAL SAPPHIRE" for h in app.tabla("historial_cambios")))
 
         print("\n== los lentes que esperan su control ==")
         esperan = esperados(app)
@@ -179,12 +205,15 @@ async def main(url, app):
            f"Fac N° {BUENO}" in tv and "FALCON" in tv and f"ORD-{BUENO}" in tv and REGISTRO in tv, tv[:500])
         ok("y lo que se pidió", "OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00" in tv and "altura 18 MM" in tv, tv[:700])
 
-        # Lo del sobre, sin decidir todavía.
-        await ventana.locator(f".st-key-ccd_nc_{BUENO} input").fill("varilux comfort max")
-        await ventana.locator(f".st-key-ccd_nc_{BUENO} input").press("Tab")
-        await quieta(pg)
-        await ventana.locator(f".st-key-ccd_fab_{BUENO}").get_by_role("combobox").first.click()
-        await pg.get_by_role("option", name="ESSILOR", exact=True).click()
+        # Lo del sobre, sin decidir todavía: el fabricante del laboratorio
+        # ya viene puesto y sus nombres comerciales salen para escoger.
+        ok("el fabricante del laboratorio ya viene puesto",
+           await ventana.locator(f".st-key-ccd_fab_{BUENO} input").input_value() == "ESSILOR")
+        await ventana.locator(f".st-key-ccd_nc_{BUENO}").get_by_role("combobox").first.click()
+        opciones = await pg.get_by_role("option").all_inner_texts()
+        ok("sus nombres comerciales salen para escoger", opciones[:2] == ["VARILUX COMFORT MAX", "CRIZAL SAPPHIRE"],
+           str(opciones))
+        await pg.get_by_role("option", name="VARILUX COMFORT MAX", exact=True).click()
         await quieta(pg)
         await pg.get_by_role("dialog").locator(f".st-key-ccd_guardar_{BUENO} button").first.click()
         await quieta(pg)

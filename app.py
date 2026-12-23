@@ -122,7 +122,7 @@ from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
                             RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo,
                             fabricantes_para_elegir, fabricantes_sin_domicilio, fila_formato,
                             entregados_sin_control, esperan_control, formula_solicitada,
-                            sin_registro_sanitario,
+                            sin_registro_sanitario, lista_de_nombres, nombres_comerciales_para,
                             fuera_de_tolerancia,
                             lleva_control, problema_entregar, ESTADOS_CON_LENTE,
                             indicadores as indicadores_calidad, lensometria_a_guardar,
@@ -3003,8 +3003,20 @@ def _catalogo_laboratorios():
                         "id": f.get("id"),
                         # Fase 34: uno por laboratorio, para el formato de
                         # control de calidad.
-                        "registro_sanitario": str(f.get("registro_sanitario") or "").strip()})
+                        "registro_sanitario": str(f.get("registro_sanitario") or "").strip(),
+                        # Fase 41: su fabricante (uno a uno) y los nombres
+                        # comerciales de sus lentes.
+                        "fabricante": str(f.get("fabricante") or "").strip().upper(),
+                        "nombres_comerciales": lista_de_nombres(f.get("nombres_comerciales"))})
     return sorted(out, key=lambda x: x["nombre"])
+
+
+def lentes_del_laboratorio(laboratorio):
+    """(fabricante, [nombres comerciales]) anotados para ese laboratorio
+    en Configuración › Laboratorios; ('', []) si no hay."""
+    lab = str(laboratorio or "").strip().upper()
+    l = next((l for l in _catalogo_laboratorios() if l["nombre"] == lab), {})
+    return l.get("fabricante") or "", list(l.get("nombres_comerciales") or [])
 
 
 def opciones_laboratorios(incluir_ocultos=False):
@@ -4641,11 +4653,13 @@ def dibujar_control_calidad(pdf, venta, control, paciente, establecimiento, reci
     fila((("Nombre comercial", control.get("nombre_comercial"), 32, 65.5),
           ("Material", control.get("material") or material_de_descripcion(venta.get("descripcion")) or "",
            32, 65.5)))
-    if control.get("fabricante"):
+    # Sin fabricante en el control, el del laboratorio (van uno a uno).
+    _fab_pdf = str(control.get("fabricante") or lentes_del_laboratorio(
+        control.get("laboratorio") or venta.get("laboratorio"))[0] or "").upper()
+    if _fab_pdf:
         _dom_fab = {k.upper(): v for k, v in configuracion_json("fabricantes_lentes").items()}
-        fila((("Fabricante", f"{control['fabricante']}"
-                             + (f" · {_dom_fab[control['fabricante'].upper()]}"
-                                if _dom_fab.get(control["fabricante"].upper()) else ""), 32, 163),))
+        fila((("Fabricante", _fab_pdf + (f" · {_dom_fab[_fab_pdf]}" if _dom_fab.get(_fab_pdf) else ""),
+               32, 163),))
     fila((("Recibido", recibido.strftime("%d/%m/%Y %H:%M") if recibido else "", 32, 65.5),
           ("Entrega acordada", formatear_entrega(venta.get("fecha_entrega")), 32, 65.5)))
 
@@ -11085,6 +11099,14 @@ elif modulo == "🔬 Control de Trabajos":
         # su control) se perdía.
         _hay_nc_t = _hay_cc and columna_existe("control_calidad", "nombre_comercial")
 
+        def _controles_cc_t():
+            """Los nombres comerciales ya usados, para sugerirlos (pocos: se
+            traen solo al abrir la ventana)."""
+            try:
+                return consulta("control_calidad", columnas="laboratorio,nombre_comercial", todas=True)
+            except Exception:
+                return []
+
         @st.dialog("🔍 Control de calidad del lente", width="large")
         def _dialogo_cc(trab, control):
             fac = str(trab["numero_factura"])
@@ -11114,26 +11136,43 @@ elif modulo == "🔬 Control de Trabajos":
                        + (f" · altura {trab['altura_focal']}" if trab.get("altura_focal") else ""))
 
             # Lo que ya estaba anotado (o lo sugerido) al abrir la ventana.
+            # El fabricante y los nombres comerciales del laboratorio
+            # (Configuración › Laboratorios): el fabricante va puesto y los
+            # nombres comerciales, para escoger; los ya usados con ese
+            # laboratorio también salen, el más usado primero.
+            _fab_lab, _nc_lab = lentes_del_laboratorio(lab)
             _ss = st.session_state
-            _ss.setdefault(f"ccd_nc_{fac}", str(previo.get("nombre_comercial") or ""))
-            _ss.setdefault(f"ccd_fab_{fac}", previo.get("fabricante") or None)
+            if _ss.get(f"ccd_nc_{fac}") == "":   # de cuando era un campo de texto
+                _ss[f"ccd_nc_{fac}"] = None
+            _ss.setdefault(f"ccd_nc_{fac}", str(previo.get("nombre_comercial") or "").upper() or None)
+            _ss.setdefault(f"ccd_fab_{fac}", previo.get("fabricante") or _fab_lab or None)
+            _ncs = list(nombres_comerciales_para(lab, _nc_lab, _controles_cc_t()))
+            if _ss[f"ccd_nc_{fac}"] and _ss[f"ccd_nc_{fac}"] not in _ncs:
+                _ncs.insert(0, _ss[f"ccd_nc_{fac}"])
             _ss.setdefault(f"ccd_mat_{fac}", previo.get("material") or material_de_descripcion(trab.get("descripcion")))
             _ss.setdefault(f"ccd_lote_{fac}", str(previo.get("lote") or ""))
             _ss.setdefault(f"ccd_lenso_{fac}", lensometria_de(previo, formula))
             _mats = list(MATERIALES) + [m for m in (_ss[f"ccd_mat_{fac}"],) if m and m not in MATERIALES]
-            _fabs = list(fabricantes_para_elegir(configuracion_json("fabricantes_lentes"), [previo]))
+            _fabs = list(fabricantes_para_elegir(configuracion_json("fabricantes_lentes"),
+                                                 [previo, {"fabricante": _fab_lab}]))
             if _ss[f"ccd_fab_{fac}"] and _ss[f"ccd_fab_{fac}"] not in _fabs:
                 _fabs.append(_ss[f"ccd_fab_{fac}"])
 
             st.markdown("**El lente que llegó**")
             if _hay_nc_t:
                 d1, d2 = st.columns(2)
-                nombre_c = " ".join(d1.text_input(
-                    "Nombre comercial", key=f"ccd_nc_{fac}", max_chars=60,
-                    placeholder="El del sobre: Varilux, Crizal, Hoyalux…").split()).upper()
+                nombre_c = " ".join(str(d1.selectbox(
+                    "Nombre comercial", _ncs, key=f"ccd_nc_{fac}", accept_new_options=True,
+                    placeholder=("Elige o escribe el del sobre" if _ncs else
+                                 "Escribe el del sobre: Varilux, Crizal, Hoyalux…"))
+                    or "").split()).upper()[:60]
                 fabricante = str(d2.selectbox(
                     "Fabricante", _fabs, key=f"ccd_fab_{fac}", accept_new_options=True,
                     placeholder="Elige o escribe") or "").strip().upper()
+                if lab and not _fab_lab and not _nc_lab:
+                    st.caption(f"El fabricante de {lab} y sus nombres comerciales se anotan una vez en "
+                               "⚙️ Configuración › Laboratorios › 📋 Lentes y registro, y desde ahí "
+                               "salen solos.")
             else:
                 nombre_c = fabricante = ""
             d3, d4 = st.columns(2)
@@ -16068,7 +16107,8 @@ elif modulo == "⚕️ Dirección Científica":
                  "los de la factura. Registro sanitario: el del laboratorio (⚙️ Configuración › "
                  "Laboratorios). El material viene sugerido cuando la factura lo dice. El nombre "
                  "comercial y el fabricante (con su domicilio, anotado una vez abajo) los pide la "
-                 "Resolución 4396 de 2008, numeral 8.2. "
+                 "Resolución 4396 de 2008, numeral 8.2; el fabricante viene solo del laboratorio "
+                 "(⚙️ Configuración › Laboratorios › 📋 Lentes y registro). "
                  + RESUMEN_TOLERANCIAS + " Un lente que se sale no se puede aprobar.")
         for _err_cc in st.session_state.pop("dc_cc_errores", []):
             st.error(f"⚠️ {_err_cc}")
@@ -16084,7 +16124,8 @@ elif modulo == "⚕️ Dirección Científica":
             _filas_cc = [fila_formato(v, _cc_ultimo_dc.get(str(v["numero_factura"])),
                                       registro_sanitario_de(v.get("laboratorio")),
                                       ultima_llegada(_cambios_por_fac.get(str(v["numero_factura"]))),
-                                      (_pasos_dc.get(str(v["numero_factura"])) or {}).get("Entregado"))
+                                      (_pasos_dc.get(str(v["numero_factura"])) or {}).get("Entregado"),
+                                      lentes_del_laboratorio(v.get("laboratorio"))[0])
                          for v in _vent_cc]
             _mat_cc = list(MATERIALES) + sorted(
                 {f["Material"] for f in _filas_cc if f["Material"]} - set(MATERIALES))
@@ -16092,7 +16133,9 @@ elif modulo == "⚕️ Dirección Científica":
             # cada fabricante, una vez, en la configuración.
             _hay_nc_cc = columna_existe("control_calidad", "nombre_comercial")
             _dom_fab_cc = configuracion_json("fabricantes_lentes") if _hay_nc_cc else {}
-            _fab_cc = list(fabricantes_para_elegir(_dom_fab_cc, _cc_ultimo_dc.values()))
+            _fab_cc = list(fabricantes_para_elegir(
+                _dom_fab_cc, [*_cc_ultimo_dc.values(),
+                              *({"fabricante": l["fabricante"]} for l in _catalogo_laboratorios())]))
             # Los que, según la lensometría anotada, el lente no es el que
             # se pidió: tienen que volver al laboratorio.
             _fuera_cc = [(f["Factura"], f["Aprobado"],
@@ -17435,6 +17478,18 @@ elif modulo == "⚙️ Configuración":
                        "desplegables pero su historial de facturas y trabajos "
                        "sigue intacto. Es para los que ya no se usan.")
             _hay_rs = columna_existe("laboratorios", "registro_sanitario")
+            # Fase 41: el fabricante y los nombres comerciales de cada uno.
+            _hay_fab_lab = _hay_rs and columna_existe("laboratorios", "fabricante")
+            if _hay_fab_lab:
+                _dom_fab_conf = {k.upper(): v for k, v in configuracion_json("fabricantes_lentes").items()}
+                try:
+                    _ctrl_conf = (consulta("control_calidad", columnas="laboratorio,nombre_comercial,fabricante",
+                                           todas=True)
+                                  if columna_existe("control_calidad", "nombre_comercial") else [])
+                except Exception:
+                    _ctrl_conf = []
+                _fabs_conf = list(fabricantes_para_elegir(
+                    _dom_fab_conf, [*_ctrl_conf, *({"fabricante": x["fabricante"]} for x in _cat)]))
             for _l in _cat:
                 _nom, _act, _lid = _l["nombre"], _l["activo"], _l["id"]
                 # La clave de los widgets no puede depender de que la fila
@@ -17450,29 +17505,91 @@ elif modulo == "⚙️ Configuración":
                     # formato de control de calidad de cada trabajo.
                     if _hay_rs:
                         _rs_l = _l.get("registro_sanitario") or ""
-                        lc1.caption(f"Registro sanitario: **{_rs_l}**" if _rs_l
-                                    else "⚠️ Sin registro sanitario")
-                        with lc_rs.popover("📋 Registro sanitario", width="stretch"):
+                        _fab_l = _l.get("fabricante") or ""
+                        _nc_l = list(_l.get("nombres_comerciales") or [])
+                        _resumen_l = [f"Registro sanitario: **{_rs_l}**" if _rs_l
+                                      else "⚠️ Sin registro sanitario"]
+                        if _hay_fab_lab:
+                            _resumen_l.append(f"Fabricante: **{_fab_l}**" if _fab_l else "sin fabricante")
+                            if _nc_l:
+                                _resumen_l.append(", ".join(_nc_l[:3]) + (f" y {len(_nc_l) - 3} más"
+                                                                          if len(_nc_l) > 3 else ""))
+                        lc1.caption(" · ".join(_resumen_l))
+                        with lc_rs.popover("📋 Lentes y registro" if _hay_fab_lab
+                                           else "📋 Registro sanitario", width="stretch"):
                             _rs_n = " ".join(st.text_input(
                                 "Registro sanitario (INVIMA):", value=_rs_l,
                                 key=f"rs_lab_{_k}").split()).upper()
                             st.caption("El de los lentes de este laboratorio. Sale en el "
                                        "formato de control de calidad de cada trabajo suyo.")
-                            if st.button("Guardar registro", key=f"btn_rs_{_k}",
-                                         disabled=_rs_n == _rs_l):
+                            _cambio_l, _antes_l = {}, {}
+                            if _rs_n != _rs_l:
+                                _cambio_l["registro_sanitario"] = _rs_n or None
+                                _antes_l["registro_sanitario"] = _rs_l or None
+                            _dom_l = _dom_n = ""
+                            _fab_n = _fab_l
+                            if _hay_fab_lab:
+                                # Un laboratorio, un fabricante: se elige una vez
+                                # y el control de calidad lo pone solo.
+                                _opc_fab_l = list(dict.fromkeys([*([_fab_l] if _fab_l else []), *_fabs_conf]))
+                                _fab_n = " ".join(str(st.selectbox(
+                                    "Fabricante de sus lentes", _opc_fab_l,
+                                    index=_opc_fab_l.index(_fab_l) if _fab_l else None,
+                                    key=f"fab_lab_{_k}", accept_new_options=True,
+                                    placeholder="Elige o escribe") or "").split()).upper()
+                                if _fab_n:
+                                    # El domicilio es del fabricante: vale para
+                                    # todos los laboratorios que lo usan.
+                                    _dom_l = str(_dom_fab_conf.get(_fab_n) or "")
+                                    _dom_n = " ".join(st.text_input(
+                                        f"Domicilio de {_fab_n}", value=_dom_l, max_chars=150,
+                                        key=f"dom_lab_{_k}_{_fab_n}",
+                                        placeholder="Dirección y ciudad (o país)").split())
+                                    st.caption("El domicilio es del fabricante (lo pide la Resolución "
+                                               "4396, numeral 8.2): vale para todos sus laboratorios.")
+                                # Los nombres comerciales: los anotados y, para
+                                # escoger, los que ya se usaron con este laboratorio.
+                                _sug_nc = list(nombres_comerciales_para(_nom, _nc_l, _ctrl_conf))
+                                _nc_n = lista_de_nombres(st.multiselect(
+                                    "Nombres comerciales más usados", _sug_nc, default=_nc_l,
+                                    key=f"nc_lab_{_k}", accept_new_options=True,
+                                    placeholder="Elige o escribe y pulsa Enter"))
+                                st.caption("Salen para escoger en la ventana del control de calidad "
+                                           "de cada trabajo de este laboratorio.")
+                                if _fab_n != _fab_l:
+                                    _cambio_l["fabricante"] = _fab_n or None
+                                    _antes_l["fabricante"] = _fab_l or None
+                                if _nc_n != _nc_l:
+                                    _cambio_l["nombres_comerciales"] = _nc_n
+                                    _antes_l["nombres_comerciales"] = _nc_l
+                            _cambia_dom = bool(_fab_n) and _dom_n != _dom_l
+                            if st.button("Guardar", key=f"btn_rs_{_k}", type="primary",
+                                         disabled=not _cambio_l and not _cambia_dom):
                                 try:
-                                    supabase.table("laboratorios").update(
-                                        {"registro_sanitario": _rs_n or None, **sello_auditoria()}
-                                    ).eq(*(("id", _lid) if _lid is not None
-                                           else ("nombre", _nom))).execute()
-                                    anotar_cambios("laboratorios", _nom,
-                                                   {"registro_sanitario": _rs_l or None},
-                                                   {"registro_sanitario": _rs_n or None})
+                                    if _cambio_l:
+                                        supabase.table("laboratorios").update(
+                                            {**_cambio_l, **sello_auditoria()}
+                                        ).eq(*(("id", _lid) if _lid is not None
+                                               else ("nombre", _nom))).execute()
+                                        # Las listas, legibles en el historial.
+                                        _leer_h = lambda d: {c: ", ".join(v) if isinstance(v, list) else v
+                                                             for c, v in d.items()}
+                                        anotar_cambios("laboratorios", _nom, _leer_h(_antes_l),
+                                                       _leer_h(_cambio_l))
+                                    if _cambia_dom:
+                                        _dom_todos = configuracion_json("fabricantes_lentes")
+                                        _dom_nuevo = {**{k.upper(): v for k, v in _dom_todos.items()},
+                                                      _fab_n: _dom_n}
+                                        supabase.table("configuracion").upsert({
+                                            "clave": "fabricantes_lentes",
+                                            "valor": json.dumps(_dom_nuevo, ensure_ascii=False)}).execute()
+                                        anotar_cambios("configuracion", "fabricantes_lentes",
+                                                       {"valor": json.dumps(_dom_todos, ensure_ascii=False)},
+                                                       {"valor": json.dumps(_dom_nuevo, ensure_ascii=False)})
                                 except Exception as _e_rs:
-                                    reportar_fallo(f"guardar el registro sanitario de {_nom}", _e_rs)
+                                    reportar_fallo(f"guardar los datos de los lentes de {_nom}", _e_rs)
                                 else:
-                                    st.session_state.global_toast = (
-                                        f"Registro sanitario de {_nom}: {_rs_n or 'borrado'}.")
+                                    st.session_state.global_toast = f"{_nom}: guardado."
                                     limpiar_cache_datos()
                                     st.rerun()
 

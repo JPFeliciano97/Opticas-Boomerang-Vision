@@ -152,6 +152,28 @@ ok("esperan el que llegó sin revisar y el que volvió tras devolverlo (no el ap
    esperan_control(trabajos, ultimos) == ["7", "9"])
 ok("sin trabajos, nada", esperan_control(None, {}) == [])
 
+print("\n== el fabricante y los nombres comerciales de cada laboratorio ==")
+from nucleo.calidad import lista_de_nombres, nombres_comerciales_para  # noqa: E402
+ok("la lista guardada: en mayúscula, sin espacios de más ni repetidos ni vacíos",
+   lista_de_nombres(["varilux  comfort", "Crizal", "VARILUX COMFORT", "", None]) == ["VARILUX COMFORT", "CRIZAL"])
+ok("también si viene como texto (JSON o separado por comas)",
+   lista_de_nombres('["hoyalux"]') == ["HOYALUX"] and lista_de_nombres("a, b\nc") == ["A", "B", "C"]
+   and lista_de_nombres(None) == [] and lista_de_nombres(7) == [])
+_usados = [{"laboratorio": "FALCON", "nombre_comercial": "eyezen"},
+           {"laboratorio": "falcon", "nombre_comercial": "Varilux"},
+           {"laboratorio": "FALCON", "nombre_comercial": "VARILUX"},
+           {"laboratorio": "QARZO", "nombre_comercial": "HOYALUX"},
+           {"laboratorio": "FALCON", "nombre_comercial": "crizal"},
+           {"laboratorio": "FALCON", "nombre_comercial": None}]
+ok("para escoger: los anotados primero y luego los usados con ESE laboratorio, el más usado primero",
+   nombres_comerciales_para("Falcon", ["CRIZAL", "transitions"], _usados)
+   == ("CRIZAL", "TRANSITIONS", "VARILUX", "EYEZEN"))
+ok("sin nada anotado ni usado, ninguno", nombres_comerciales_para("CERLENTS", [], _usados) == ())
+_v_fab = {"numero_factura": "1", "laboratorio": "FALCON", "rx_final_od": "-1.00", "rx_final_oi": "-1.00"}
+ok("en el formato, sin fabricante en el control, el del laboratorio",
+   fila_formato(_v_fab, None, "", fabricante_lab="ESSILOR")["Fabricante"] == "ESSILOR"
+   and fila_formato(_v_fab, {"fabricante": "HOYA"}, "", fabricante_lab="ESSILOR")["Fabricante"] == "HOYA")
+
 print("\n== los trabajos que saldrían con el registro sanitario PENDIENTE ==")
 from nucleo.calidad import sin_registro_sanitario  # noqa: E402
 _registros = {"FALCON": "INVIMA 1"}
