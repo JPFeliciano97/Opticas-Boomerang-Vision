@@ -80,6 +80,8 @@ async def main(url):
         await pg.get_by_label("Formato de Impresión:").click()
         await pg.get_by_role("option", name=re.compile("Bifocal")).click()
         await quieta(pg)
+        ok("con «Montura de Vitrina» sin elegir, avisa que no se descontaría",
+           "No elegiste la montura de la vitrina" in await pg.inner_text("body"))
         mp = pg.get_by_role("radio", name=re.compile("Montura del Paciente"))
         if (await mp.first.get_attribute("aria-checked")) != "true":
             await mp.first.click()
@@ -87,6 +89,8 @@ async def main(url):
         await escribir(pg, "Descripción final:", "LENTES PROGRESIVOS")
         await escribir(pg, "Valor Subtotal ($)", "300000")
         await escribir(pg, "Abono Inicial ($)", "300000")
+        ok("con la montura del paciente, ese aviso se va",
+           "No elegiste la montura de la vitrina" not in await pg.inner_text("body"))
         ok("el formato bifocal/progresivo recuerda tomar la altura focal",
            "Recuerda tomar la altura focal" in await pg.inner_text("body"))
         gen = pg.get_by_role("button", name=re.compile("Generar Factura y Órdenes")).first

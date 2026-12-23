@@ -7483,6 +7483,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                 
                 desc_sug = "LENTES EN MONTURA DEL PACIENTE"
                 selected_frame_code = None
+                _hay_vitrina = False
                 
                 if origen_montura == "Montura de Vitrina":
                     # Antes había que teclear el código exacto. Con códigos
@@ -7499,6 +7500,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                         and cantidad_inv(q.get("cantidad")) > 0]
                     _monturas_vitrina.sort(key=lambda q: (str(q.get("marca") or ""),
                                                           str(q.get("codigo") or "")))
+                    _hay_vitrina = bool(_monturas_vitrina)
                     def _al_elegir_montura():
                         """
                         Escribe la descripción de la factura al elegir la
@@ -7775,6 +7777,21 @@ elif modulo == "🛍️ Óptica y Facturación":
                     st.warning("👓 **Recuerda tomar la altura focal**: esta fórmula lleva "
                                "adición. Si no la anotas ahora, se puede poner después en "
                                "🔬 Control de Trabajos, antes de enviarla al laboratorio.")
+                # «Montura de Vitrina» viene marcada de entrada, y facturar sin
+                # elegirla deja la montura vendida en el stock: de las ventas de
+                # gafas de oct-dic de 2026, 78 de 111 decían «MONTURA» en la
+                # descripción sin ninguna montura enlazada. Tampoco frena la
+                # caja (puede ser una montura que no está en el inventario),
+                # pero se dice. Si la descripción ya dice que es del paciente,
+                # el stock queda bien y no hay nada que avisar.
+                if (origen_montura == "Montura de Vitrina" and not selected_frame_code
+                        and _hay_vitrina
+                        and not re.search(r"PROPIA|PACIENTE|EN USO|TRASPASO", desc_producto)):
+                    st.warning("🕶️ **No elegiste la montura de la vitrina**: así no se "
+                               "descuenta del inventario. Búscala arriba en «🔍 Montura de "
+                               "la vitrina». Si es del paciente, marca «Montura del "
+                               "Paciente»; si no está en el inventario, regístrala en "
+                               "📦 Inventario.")
 
                 col_btn1, col_btn2 = st.columns([1, 1])
                 # Sin origen de Rx no se factura: ver el aviso de arriba.
