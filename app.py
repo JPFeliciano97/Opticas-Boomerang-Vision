@@ -10791,8 +10791,8 @@ elif modulo == "📦 Inventario":
             return "color: #b0413c; font-weight: 600;"
         return ""
 
-    tab_catalogo, tab_ingreso, tab_movs = st.tabs(
-        ["📋 Catálogo y Stock", "➕ Registrar Producto", "📜 Movimientos"])
+    tab_catalogo, tab_ingreso, tab_conteo, tab_movs = st.tabs(
+        ["📋 Catálogo y Stock", "➕ Registrar Producto", "🧮 Conteo", "📜 Movimientos"])
 
     # -----------------------------------------------------------------
     # LA FICHA DEL PRODUCTO
@@ -11475,6 +11475,125 @@ elif modulo == "📦 Inventario":
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"Error: {e}")
+
+    # -----------------------------------------------------------------
+    # CONTEO
+    # -----------------------------------------------------------------
+    # Cuadrar el stock con lo que hay de verdad, de una vez. Antes había que
+    # abrir cada producto y ajustarlo uno por uno; y en la base real, la
+    # mayoría de las monturas vendidas entre octubre y diciembre de 2026 no
+    # se descontaron (no se eligió la montura al facturar), así que la
+    # vitrina tiene menos de lo que dice el sistema. Primero se cuenta,
+    # después se revisan las diferencias, y solo entonces se ajusta: cada
+    # diferencia queda como un movimiento «Conteo físico», con quién.
+    with tab_conteo:
+        _ult_c = configuracion_json("inventario_ultimo_conteo")
+        st.caption("Cuenta lo que hay en la vitrina y anota solo lo que no cuadre: cada "
+                   "casilla trae lo que dice el sistema. Antes de ajustar se enseñan las "
+                   "diferencias.")
+        if _ult_c.get("fecha"):
+            st.caption(f"🗓️ Último conteo: {fecha_corta(_ult_c['fecha'])}"
+                       + (f" · {_ult_c['categoria']}" if _ult_c.get("categoria") else "")
+                       + (f" · por {_ult_c['quien']}" if _ult_c.get("quien") else "")
+                       + f" · {_ult_c.get('revisados', 0)} revisados, "
+                       f"{_ult_c.get('ajustados', 0)} ajustados.")
+        _cats_c = sorted({str(p.get("categoria") or "").strip() for p in _inv_activo
+                          if p.get("categoria")}, key=lambda c: (c.lower() != "montura", c))
+        if not _cats_c:
+            st.info("No hay productos activos para contar.")
+        else:
+            # Sin elegir no se dibuja nada: son decenas de casillas, y el
+            # módulo entero se vuelve a dibujar con cada clic.
+            _cat_c = st.pills("¿Qué vas a contar?", _cats_c, default=None,
+                              key="conteo_categoria")
+        if _cats_c and not _cat_c:
+            st.caption("Elige qué vas a contar para ver la lista.")
+        elif _cats_c:
+            _ver_c = st.session_state.get("conteo_ver", 0)
+            _prods_c = sorted([p for p in _inv_activo
+                               if str(p.get("categoria") or "").strip() == _cat_c],
+                              key=lambda p: (str(p.get("marca") or "").upper(),
+                                             str(p.get("codigo") or "")))
+            with st.form(f"form_conteo_{_ver_c}_{_cat_c}"):
+                _contados = {}
+                for p in _prods_c:
+                    _cod_c = str(p.get("codigo") or "")
+                    cc1, cc2 = st.columns([4, 1], vertical_alignment="center")
+                    cc1.markdown(f"**{_esc(_cod_c)}** · {_esc(str(p.get('marca') or '').upper())} · "
+                                 f"{_esc(str(p.get('descripcion') or '')[:40])}  \n"
+                                 f":gray[En el sistema: {cantidad_inv(p.get('cantidad'))}]")
+                    _contados[_cod_c] = cc2.number_input(
+                        f"Contadas {_cod_c}", min_value=0, step=1,
+                        value=cantidad_inv(p.get("cantidad")),
+                        key=f"conteo_{_ver_c}_{_cod_c}", label_visibility="collapsed")
+                _revisar = st.form_submit_button("🔎 Revisar diferencias", type="primary",
+                                                 width="stretch")
+            if _revisar:
+                st.session_state.conteo_pendiente = {
+                    "categoria": _cat_c, "revisados": len(_prods_c),
+                    "dif": {c: (cantidad_inv(p.get("cantidad")), int(_contados[c]))
+                            for p in _prods_c for c in [str(p.get("codigo") or "")]
+                            if int(_contados[c]) != cantidad_inv(p.get("cantidad"))}}
+            _pend_c = st.session_state.get("conteo_pendiente")
+            if _pend_c and _pend_c.get("categoria") == _cat_c:
+                _dif = _pend_c["dif"]
+                with st.container(border=True, key="conteo_diferencias"):
+                    if not _dif:
+                        st.success(f"✅ Todo cuadra: los {_pend_c['revisados']} productos tienen "
+                                   f"lo que dice el sistema.")
+                    else:
+                        _menos = sum(s - c for s, c in _dif.values() if c < s)
+                        _mas = sum(c - s for s, c in _dif.values() if c > s)
+                        st.markdown(f"**{len(_dif)}{pl(len(_dif), ' producto(s)')} no "
+                                    f"{'cuadra' if len(_dif) == 1 else 'cuadran'}**"
+                                    + (f" · faltan {_menos}" if _menos else "")
+                                    + (f" · sobran {_mas}" if _mas else ""))
+                        st.dataframe(pd.DataFrame([
+                            {"Código": c, "En el sistema": s, "Contadas": n, "Diferencia": n - s}
+                            for c, (s, n) in _dif.items()]), hide_index=True, width="stretch")
+                        if _menos and _cat_c.lower() == "montura":
+                            st.caption("Si falta una montura que se vendió, mejor enlázala a su "
+                                       "factura en 🛍️ Facturación › ✏️ Editar Reciente: así queda "
+                                       "a quién se le vendió (y Anular la devuelve).")
+                    _alto_c = any(abs(n - s) >= UMBRAL_AJUSTE_ALTO for s, n in _dif.values())
+                    _conf_c = (st.checkbox(f"Confirmo las diferencias de {UMBRAL_AJUSTE_ALTO} o más "
+                                           f"unidades", key=f"conteo_conf_{_ver_c}")
+                               if _alto_c else True)
+                    cb1, cb2 = st.columns(2)
+                    if cb1.button(f"✅ Ajustar {len(_dif)}{pl(len(_dif), ' producto(s)')}"
+                                  if _dif else "✅ Anotar el conteo",
+                                  type="primary", width="stretch", disabled=not _conf_c,
+                                  key="conteo_ajustar"):
+                        _ajustados, _fallos_c = 0, []
+                        for _c, (_s, _n) in _dif.items():
+                            _ok_c, _, _av_c = mover_inventario(_c, _n - _s, "Conteo físico")
+                            if _ok_c:
+                                _ajustados += 1
+                            else:
+                                _fallos_c.append(f"{_c} ({_av_c})")
+                        try:
+                            supabase.table("configuracion").upsert({
+                                "clave": "inventario_ultimo_conteo",
+                                "valor": json.dumps({
+                                    "fecha": now_co().isoformat(), "categoria": _cat_c,
+                                    "quien": (st.session_state.get("user_info") or {}).get("nombre", ""),
+                                    "revisados": _pend_c["revisados"], "ajustados": _ajustados},
+                                    ensure_ascii=False)}).execute()
+                        except Exception as _e_uc:
+                            reportar_fallo("anotar la fecha del conteo", _e_uc, aviso=False)
+                        if _fallos_c:
+                            st.session_state.global_toast_icon = "⚠️"
+                        st.session_state.global_toast = (
+                            f"Conteo de {_cat_c.lower()}: {_pend_c['revisados']} revisados, "
+                            f"{_ajustados} ajustados"
+                            + (f". No se pudieron ajustar: {', '.join(_fallos_c)}" if _fallos_c else "."))
+                        st.session_state.conteo_pendiente = None
+                        st.session_state.conteo_ver = _ver_c + 1
+                        limpiar_cache_datos()
+                        st.rerun()
+                    if cb2.button("Cancelar", width="stretch", key="conteo_cancelar"):
+                        st.session_state.conteo_pendiente = None
+                        st.rerun()
 
     # -----------------------------------------------------------------
     # MOVIMIENTOS
