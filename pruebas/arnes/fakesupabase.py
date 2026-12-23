@@ -244,7 +244,8 @@ class _Q:
                           "ventas_facturacion": "numero_factura",
                           "inventario": "codigo",
                           "configuracion": "clave",
-                          "laboratorios": "nombre"}
+                          "laboratorios": "nombre",
+                          "cierres_caja": "fecha"}
                 if self.op == "upsert" and self.tabla in CLAVES:
                     k = CLAVES[self.tabla]
                     for d in nuevos:

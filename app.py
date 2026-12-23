@@ -108,6 +108,8 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
 from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
+from nucleo.caja import (CUADRA as CIERRE_CUADRA, SOBRA as CIERRE_SOBRA,
+                         pistas_de_la_diferencia, resultado_arqueo)
 from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIO_DE_LA_OPTICA, MUNICIPIOS,
                          SUGERIDOS as SUGERIDOS_RIPS, con_sugeridos, meses_sin_rips,
                          VERSION_DOCUMENTO, armar_rips, aviso_tipo_documento, codigo_invalido,
@@ -9353,6 +9355,152 @@ elif modulo == "💵 Caja":
             col_m1.caption("⚠️ Con la última base guardada: confirma la de hoy arriba.")
         col_m2.metric("🏦 Total Bancos (Digital)", f"${format_currency_co(total_bancos)}")
         col_m3.metric("✅ Flujo Total Diario", f"${format_currency_co(efectivo_caja + total_bancos + gastos_efectivo - base_caja_inicial)}")
+
+        # -------------------------------------------------------------
+        # CIERRE DE CAJA: contar la gaveta al final del día
+        # -------------------------------------------------------------
+        # Arriba sale cuánto efectivo DEBERÍA haber; no había dónde anotar
+        # cuánto había de verdad al cerrar, y un faltante de un martes no
+        # quedaba en ningún sitio. Se cuenta solo el día de hoy (la gaveta
+        # de ayer ya no se puede contar); de un día pasado se enseña lo que
+        # se contó entonces. Ver nucleo/caja.py.
+        if tabla_existe("cierres_caja"):
+            _hoy_caja = fecha_consulta == now_co().date()
+            try:
+                _cierre = next(iter(consulta("cierres_caja", (("eq", "fecha", fecha_str),))), None)
+            except Exception as _e_cierre:
+                _cierre = None
+                reportar_fallo("leer el cierre de caja de ese día", _e_cierre, aviso=False)
+            _recontar = _hoy_caja and st.session_state.get("cierre_recontar") == fecha_str
+
+            with st.container(border=True, key="caja_cierre"):
+                if _cierre and not _recontar:
+                    _est_c, _dif_c = resultado_arqueo(_cierre.get("esperado"), _cierre.get("contado"))
+                    _cab = (f"🔐 **Caja cerrada a las {hora_co(_cierre.get('cerrado_en'))}"
+                            f" por {_cierre.get('cerrado_por') or '—'}** · se contaron "
+                            f"**${format_currency_co(_cierre.get('contado') or 0)}**")
+                    if _est_c == CIERRE_CUADRA:
+                        st.success(f"{_cab} · ✅ cuadra exacto.")
+                    elif _est_c == CIERRE_SOBRA:
+                        st.info(f"{_cab} · 🟢 sobraron **${format_currency_co(_dif_c)}** "
+                                f"(debía haber ${format_currency_co(_cierre.get('esperado') or 0)}).")
+                    else:
+                        st.warning(f"{_cab} · 🔴 faltaron **${format_currency_co(-_dif_c)}** "
+                                   f"(debía haber ${format_currency_co(_cierre.get('esperado') or 0)}).")
+                    if _cierre.get("nota"):
+                        st.caption(f"📝 {_cierre['nota']}")
+                    if _hoy_caja:
+                        # Después de cerrar entró una venta o salió un gasto:
+                        # lo contado ya no se compara con lo de ahora.
+                        if int(_cierre.get("esperado") or 0) != int(efectivo_caja):
+                            st.caption(
+                                f"⚠️ Desde el cierre cambió lo que debería haber: de "
+                                f"${format_currency_co(_cierre.get('esperado') or 0)} a "
+                                f"${format_currency_co(efectivo_caja)} (una venta, un cobro o "
+                                f"un gasto anotado después). Si la gaveta cambió, vuelve a contar.")
+
+                        def _volver_a_contar():
+                            st.session_state.cierre_recontar = fecha_str
+                            for _k in ("cierre_contado", "cierre_nota"):
+                                st.session_state.pop(_k, None)
+                        st.button("🔁 Volver a contar", key="cierre_btn_recontar",
+                                  on_click=_volver_a_contar)
+                elif _hoy_caja:
+                    st.markdown("##### 🔐 Cierre de caja")
+                    st.caption("Al cerrar, cuenta los billetes y las monedas de la gaveta y "
+                               "escribe el total. Queda guardado con la hora y quién contó, "
+                               "y la diferencia se ve aquí y en el historial de cierres.")
+                    _cc1, _cc2 = st.columns([1, 2])
+                    _contado = _cc1.number_input(
+                        "Efectivo contado en la gaveta ($)", min_value=0, value=None,
+                        step=1000, key="cierre_contado", placeholder="Lo que contaste")
+                    _nota_c = _cc2.text_input(
+                        "Nota (opcional)", key="cierre_nota", max_chars=200,
+                        placeholder="Ej.: el arriendo se pagó con billetes de la gaveta")
+                    if _contado is not None:
+                        _est_c, _dif_c = resultado_arqueo(efectivo_caja, _contado)
+                        if _est_c == CIERRE_CUADRA:
+                            st.success("✅ Cuadra exacto con lo que debería haber.")
+                        elif _est_c == CIERRE_SOBRA:
+                            st.info(f"🟢 Sobran **${format_currency_co(_dif_c)}** frente a lo "
+                                    f"que debería haber (${format_currency_co(efectivo_caja)}). "
+                                    f"Cuenta otra vez antes de guardar.")
+                        else:
+                            st.warning(f"🔴 Faltan **${format_currency_co(-_dif_c)}** frente a "
+                                       f"lo que debería haber (${format_currency_co(efectivo_caja)}). "
+                                       f"Cuenta otra vez antes de guardar.")
+                        _mens_ef = sum(int(g.get("monto") or 0) for g in gastos_mensuales_dia
+                                       if str(g.get("metodo_pago") or "").upper() == "EFECTIVO")
+                        _otro_met = sum(int(g.get("monto") or 0) for g in gastos
+                                        if str(g.get("metodo_pago") or "").upper() != "EFECTIVO")
+                        for _p in pistas_de_la_diferencia(_dif_c, _mens_ef, _otro_met):
+                            st.caption(f"💡 {_p}")
+                    _bc1, _bc2 = st.columns([2, 1])
+                    if _bc1.button("🔐 Guardar el cierre de hoy", type="primary",
+                                   width="stretch", disabled=_contado is None,
+                                   key="cierre_guardar"):
+                        _est_c, _dif_c = resultado_arqueo(efectivo_caja, _contado)
+                        _fila_c = {
+                            "fecha": fecha_str, "base": int(base_caja_inicial),
+                            "esperado": int(efectivo_caja), "contado": int(_contado),
+                            "diferencia": int(_dif_c),
+                            "nota": (_nota_c or "").strip() or None,
+                            "cerrado_por": st.session_state.get("user_info", {}).get("nombre", "Desconocido"),
+                            "cerrado_en": now_co().isoformat(),
+                        }
+                        try:
+                            supabase.table("cierres_caja").upsert(_fila_c).execute()
+                            if _cierre:
+                                # Volver a contar pisa la fila del día: lo de
+                                # antes queda en «Qué se cambió».
+                                anotar_cambios("cierres_caja", fecha_str, _cierre,
+                                               {k: _fila_c[k] for k in
+                                                ("esperado", "contado", "diferencia", "nota", "cerrado_por")})
+                            st.session_state.pop("cierre_recontar", None)
+                            st.session_state.global_toast = (
+                                "Cierre guardado: " + ("cuadra exacto." if _est_c == CIERRE_CUADRA else
+                                                       f"{'sobran' if _dif_c > 0 else 'faltan'} "
+                                                       f"${format_currency_co(abs(_dif_c))}."))
+                            st.rerun()
+                        except Exception as _e_gc:
+                            reportar_fallo("guardar el cierre de caja", _e_gc)
+                    if _recontar and _bc2.button("Cancelar", width="stretch", key="cierre_cancelar"):
+                        st.session_state.pop("cierre_recontar", None)
+                        st.rerun()
+                else:
+                    st.caption("🔐 Ese día no se anotó el cierre de caja (cuánto se contó "
+                               "en la gaveta al cerrar).")
+
+            # Los cierres recientes, para ver si los faltantes se repiten.
+            try:
+                _desde_c = (now_co().date() - timedelta(days=30)).isoformat()
+                _cierres_mes = consulta("cierres_caja", (("gte", "fecha", _desde_c),),
+                                        orden=("fecha", True))
+            except Exception as _e_cm:
+                _cierres_mes = []
+                reportar_fallo("leer los cierres de caja recientes", _e_cm, aviso=False)
+            if _cierres_mes:
+                _falto = sum(-int(c.get("diferencia") or 0) for c in _cierres_mes
+                             if int(c.get("diferencia") or 0) < 0)
+                _sobro = sum(int(c.get("diferencia") or 0) for c in _cierres_mes
+                             if int(c.get("diferencia") or 0) > 0)
+                _n_desc = sum(1 for c in _cierres_mes if int(c.get("diferencia") or 0) != 0)
+                with st.expander(f"📒 Cierres de los últimos 30 días · {len(_cierres_mes)} "
+                                 f"{pl(len(_cierres_mes), 'día(s)')}, "
+                                 + (f"{_n_desc} con diferencia" if _n_desc else "todos cuadraron")):
+                    if _n_desc:
+                        st.caption(f"En total faltaron **${format_currency_co(_falto)}** y "
+                                   f"sobraron **${format_currency_co(_sobro)}**.")
+                    st.dataframe(pd.DataFrame([{
+                        "Día": fecha_corta(c.get("fecha")),
+                        "Debía haber": f"${format_currency_co(c.get('esperado') or 0)}",
+                        "Se contó": f"${format_currency_co(c.get('contado') or 0)}",
+                        "Diferencia": ("✅ cuadra" if not int(c.get("diferencia") or 0) else
+                                       f"{'🟢 +' if int(c['diferencia']) > 0 else '🔴 −'}"
+                                       f"${format_currency_co(abs(int(c['diferencia'])))}"),
+                        "Quién": c.get("cerrado_por") or "—",
+                        "Nota": c.get("nota") or "",
+                    } for c in _cierres_mes]), hide_index=True, width="stretch")
 
         st.divider()
         st.markdown(f"#### 📜 Movimientos de Caja del Día ({fecha_consulta.strftime('%d/%m/%Y')})")
