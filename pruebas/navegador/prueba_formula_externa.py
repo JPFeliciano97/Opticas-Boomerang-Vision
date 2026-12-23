@@ -40,7 +40,7 @@ async def escribir(pg, etiqueta, valor):
 async def facturar(pg, origen, con_rx=True, formato=None):
     await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
     await quieta(pg)
-    await escribir(pg, "🔍 Buscar Cédula del Paciente:", DOC)
+    await escribir(pg, "🔍 Buscar paciente (cédula o nombre):", DOC)
     await quieta(pg)
     # st.pills se dibuja como BOTONES, no como radios. Buscandolos por
     # el rol "radio" no se encontraba nada, el origen seguia en
@@ -181,7 +181,7 @@ async def m():
         # nada si despues no aparece donde se atiende al paciente.
         await pg.get_by_role("button", name=re.compile("Consultorio")).first.click()
         await quieta(pg)
-        caja = pg.locator('input[aria-label="🔍 Cargar paciente existente (Cédula):"]')
+        caja = pg.locator('input[aria-label="🔍 Cargar paciente existente (cédula o nombre):"]')
         await caja.first.fill(DOC); await caja.first.press("Enter")
         await quieta(pg)
         await pg.get_by_role("button", name="Buscar", exact=True).first.click()

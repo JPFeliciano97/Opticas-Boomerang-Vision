@@ -45,7 +45,7 @@ async def main(url):
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
         await quieta(pg)
         # MARIA GOMEZ es la 1000000000: esta cambia en una cifra.
-        await escribir(pg, "🔍 Buscar Cédula del Paciente:", "1000000010")
+        await escribir(pg, "🔍 Buscar paciente (cédula o nombre):", "1000000010")
         await escribir(pg, "Nombre Completo *", "MARIA GOMEZ")
         cuerpo = await pg.inner_text('[data-testid="stMain"]')
         ok("Nueva Venta avisa de la ficha con cédula casi igual",
@@ -75,20 +75,44 @@ async def main(url):
         if await salir.count():
             await salir.click()
             await quieta(pg)
-        await escribir(pg, "🔍 Buscar Cédula del Paciente:", DOC)
+        await escribir(pg, "🔍 Buscar paciente (cédula o nombre):", DOC)
         ok("un documento nuevo abre el registro rápido",
-           "Registrar Paciente para Alimentar" in await pg.inner_text("body"))
+           "Registrar paciente nuevo" in await pg.inner_text("body"))
         ok("y pide la fecha de nacimiento",
            "Fecha de nacimiento (Opcional)" in await pg.inner_text("body"))
+        guardar = pg.locator(".st-key-q_guardar_nuevo button")
+        # Antes, sin nombre o sin celular, el botón no hacía nada y no decía por qué.
+        await guardar.click()
+        await quieta(pg)
+        ok("sin nombre ni celular, dice qué falta",
+           "Falta el nombre y el celular" in await pg.inner_text("body"))
         await escribir(pg, "Nombre Completo *", "PACIENTE DE PRUEBA")
-        await escribir(pg, "Celular *", "3009998877")
+        await escribir(pg, "Celular *", "300 999 887")
+        await guardar.click()
+        await quieta(pg)
+        ok("un celular de 9 cifras no se guarda", "El celular tiene 9 cifras" in await pg.inner_text("body"))
+        await escribir(pg, "Celular *", "+57 300 999 8877")
         await poner_fecha(pg, "15/03/1980")
-        await pg.get_by_role("button", name=re.compile("Guardar y Alimentar")).click()
+        await guardar.click()
+        await quieta(pg)
+        # El Habeas Data se pregunta, como en el Consultorio: antes se
+        # guardaba «autorizado» sin preguntarlo.
+        ok("sin el Habeas Data confirmado, no se guarda",
+           "Confirma que el paciente autoriza" in await pg.inner_text("body")
+           and not any(x.get("documento") == DOC for x in datos_actuales().get("pacientes", [])))
+        await pg.get_by_text("El paciente autoriza el tratamiento de sus datos").first.click()
+        await quieta(pg)
+        await guardar.click()
         await quieta(pg)
 
         pac = next((x for x in datos_actuales().get("pacientes", [])
                     if x.get("documento") == DOC), None)
         ok("el paciente se guardó", pac is not None)
+        if pac:
+            ok("con el celular solo en cifras y sin el 57", pac.get("celular") == "3009998877",
+               repr(pac.get("celular")))
+            ok("y el Habeas Data autorizado, con su fecha",
+               pac.get("habeas_data") is True and pac.get("habeas_data_fecha"))
         if pac:
             ok("con su fecha de nacimiento", str(pac.get("fecha_nacimiento"))[:10] == "1980-03-15",
                repr(pac.get("fecha_nacimiento")))

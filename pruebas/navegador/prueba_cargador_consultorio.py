@@ -3,6 +3,8 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from nucleo.formato import ultimo_control_desde  # noqa: E402
 from comun import (app_lista, abrir_navegador, app_corriendo, base_actual, carpeta_salida,  # noqa: E402,F401
                    celdas, datos_actuales, entrar, exige_navegador, ok,
                    quieta, terminar)
@@ -12,6 +14,7 @@ BASE = "db_cargador.json"
 # cargue la informacion antigua y no haya que teclearla toda a mano.
 # Esta prueba abre la app de verdad y mira los campos de Refraccion.
 import asyncio, re
+from datetime import datetime, timedelta, timezone
 from playwright.async_api import async_playwright
 
 
@@ -22,7 +25,7 @@ async def valor(pg, etiqueta):
     return await pg.get_by_label(etiqueta, exact=True).first.input_value()
 
 async def cargar(pg, doc):
-    caja = pg.get_by_label("🔍 Cargar paciente existente (Cédula):")
+    caja = pg.get_by_label("🔍 Cargar paciente existente (cédula o nombre):")
     await caja.fill(doc)
     # Streamlit no se queda con lo escrito hasta que el campo pierde el
     # foco o se pulsa Enter. Sin esto, el clic en Buscar llegaba con el
@@ -56,6 +59,20 @@ async def main():
         ok("el nombre se carga como antes",
            "CARLOS" in (await valor(pg, "Nombre Completo *")).upper(),
            await valor(pg, "Nombre Completo *"))
+        # Ya vino: su último control sale de su última consulta aquí, sin
+        # teclearlo (a mano salía «6 MSES», «11 MESE S»).
+        _ctrl = await pg.locator(".st-key-ctrl_input input").input_value()
+        _esperado = ultimo_control_desde("2026-11-27", datetime.now(timezone(timedelta(hours=-5))).date())
+        ok("el último control se pone solo, por su última consulta aquí",
+           _ctrl == _esperado and "Por su última consulta aquí, el 27/11/2026" in await pg.inner_text("body"),
+           f"{_ctrl!r} (esperado {_esperado!r})")
+        # Ya autorizó el Habeas Data: el interruptor queda puesto.
+        _hab = pg.locator(".st-key-habeas_check input")
+        # (Está en la pestaña de Cierre, escondida: se lee con text_content.)
+        _txt_main = await pg.locator('[data-testid="stMain"]').text_content()
+        ok("ya autorizó el Habeas Data: queda puesto, con la fecha",
+           await _hab.is_checked() and "Ya lo había autorizado el 27/11/2026" in _txt_main,
+           f"puesto={await _hab.is_checked()}")
         await pg.get_by_role("tab", name=re.compile("Refracción")).first.click()
         await quieta(pg)
         leido = {e: await valor(pg, e) for e in
@@ -78,6 +95,8 @@ async def main():
         await pg.get_by_role("tab", name=re.compile("Admisión")).first.click()
         await quieta(pg)
         await cargar(pg, "1000000020")
+        ok("otro documento (sin ficha): el Habeas Data vuelve a apagarse",
+           not await pg.locator(".st-key-habeas_check input").is_checked())
         cuerpo = await pg.inner_text("body")
         ok("avisa que lo encontro en el registro antiguo",
            "registro antiguo" in cuerpo, "")

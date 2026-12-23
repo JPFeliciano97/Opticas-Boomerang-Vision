@@ -108,4 +108,22 @@ ok("la edad es la que CUMPLE, aunque todavía no haya cumplido",
 ok("cómo se dice cuándo", [cuando_cumple(d) for d in (0, 1, 5, -1, -17)] ==
    ["Hoy", "Mañana", "En 5 días", "Fue ayer", "Fue hace 17 días"])
 
+print("\n== ¿cumple años estos días? ==")
+from datetime import date as _d  # noqa: E402
+from nucleo.crm import cumple_cerca, texto_cumple  # noqa: E402
+_h = _d(2026, 12, 23)
+ok("hoy", cumple_cerca("1981-12-23", _h) == (0, 45) and texto_cumple(0, 45) == "¡Hoy cumple 45 años! Felicítalo.")
+ok("en 3 días", cumple_cerca("1981-12-26", _h) == (3, 45) and texto_cumple(3, 45) == "Cumple 45 años en 3 días.")
+ok("mañana y ayer, dichos así", texto_cumple(1, 30) == "Cumple 30 años mañana."
+   and texto_cumple(-1, 30) == "Cumplió 30 años ayer.")
+ok("hace 2 días", cumple_cerca("1981-12-21", _h) == (-2, 45))
+ok("más lejos, nada", cumple_cerca("1981-12-27", _h) is None and cumple_cerca("1990-06-01", _h) is None)
+ok("cruza el año: el 30 de dic., quien cumple el 2 de enero",
+   cumple_cerca("1990-01-02", _d(2026, 12, 30)) == (3, 37))
+ok("y el 1 de enero, quien cumplió el 30 de dic.",
+   cumple_cerca("1985-12-30", _d(2027, 1, 1)) == (-2, 41))
+ok("nacido un 29 de febrero: en un año sin él, el 28",
+   cumple_cerca("2000-02-29", _d(2027, 2, 27)) == (1, 27))
+ok("sin fecha, o nacido hoy, nada", cumple_cerca(None, _h) is None and cumple_cerca("2026-12-23", _h) is None)
+
 terminar()

@@ -215,7 +215,7 @@ async def recorrer(p, url, salida, nombre, contexto, movil):
                 # La pantalla más usada, pero vacía no se ve casi nada: se
                 # carga un paciente (ficticio, de la base de prueba) para
                 # ver el formulario de venta completo.
-                caja = pg.get_by_label("🔍 Buscar Cédula del Paciente:")
+                caja = pg.get_by_label("🔍 Buscar paciente (cédula o nombre):")
                 if await caja.count():
                     await caja.fill(PACIENTE_DE_PRUEBA)
                     await caja.press("Enter")

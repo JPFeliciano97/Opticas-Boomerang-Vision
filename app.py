@@ -78,6 +78,10 @@ from nucleo.respaldo import TABLAS_FUERA_DEL_RESPALDO, TABLAS_RESPALDO, armar_re
 from nucleo.formato import (ENTREGA_PENDIENTE,
                             ESTADO_LAB_ENTREGADO,
                             FECHA_DEL_VOLCADO,
+                            OPCIONES_ULTIMO_CONTROL,
+                            ultimo_control_desde,
+                            cambio_frente_a,
+                            mismo_tramo_mes_anterior,
                             TRAMOS_CONTROL,
                             TZ_CO,
                             clean_numeric_string,
@@ -151,13 +155,13 @@ from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
 from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
-from nucleo.buscar import armar_indice, buscar_parecidos, solo_cifras
+from nucleo.buscar import armar_indice, buscar_parecidos, celular_limpio, solo_cifras
 from nucleo.frecuentes import pagos_frecuentes
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
 from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
-                        cumpleanos_del_mes, dia_co, por_cobrar, resultado_control,
-                        ultimo_contacto, ya_escrito)
+                        cumple_cerca, cumpleanos_del_mes, dia_co, por_cobrar,
+                        resultado_control, texto_cumple, ultimo_contacto, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_nombre_laboratorio, trabajo_parado, LIMITE_PARADO,
@@ -1993,6 +1997,35 @@ def _usar_documento_en_venta(documento):
     st.session_state.search_opt = documento
 
 
+MOTIVO_LISTO = "TRABAJO_LISTO"
+
+
+def _anotar_aviso_listo(documento, numero_factura, nombre):
+    """on_click del WhatsApp de «tus gafas están listas»: deja anotado en
+    contactos_crm que se le avisó (motivo TRABAJO_LISTO:<factura>)."""
+    try:
+        supabase.table("contactos_crm").insert({
+            "paciente_documento": str(documento),
+            "motivo": f"{MOTIVO_LISTO}:{numero_factura}",
+            "cuando": now_co().isoformat(),
+            "quien": st.session_state.get("user_info", {}).get("nombre", "Desconocido"),
+        }).execute()
+    except Exception as _e_al:
+        reportar_fallo(f"anotar que se le avisó a {nombre}", _e_al)
+    else:
+        st.session_state.global_toast = f"Anotado: ya se le avisó a {nombre}."
+
+
+def _facturar_recien_atendido(documento):
+    """on_click de «Facturarle ahora»: abre Nueva Venta con el paciente que
+    se acaba de atender ya buscado. Sin cambios por guardar (la historia ya
+    se guardó y la Admisión quedó limpia), así que no hace falta preguntar."""
+    st.session_state.search_opt = documento
+    st.session_state.pop("consulta_recien_guardada", None)
+    _limpiar_busquedas_historial()
+    st.session_state.current_module = "🛍️ Óptica y Facturación"
+
+
 def _cargar_detalle_historial(doc_sel, nombre_sel):
     """
     Carga el historial completo (ficha activa + historias + ventas +
@@ -3084,6 +3117,21 @@ def datos_de_factura(numero):
             "lote": c.get("lote") or ""}
 
 
+def laboratorio_en_uso(nombre):
+    """¿Aparece en algún trabajo, factura de laboratorio o control de
+    calidad? Si no se puede saber (falla la base), se dice que sí: ante la
+    duda no se ofrece borrarlo."""
+    try:
+        for _tabla in ("ventas_facturacion", "facturas_laboratorio", "control_calidad"):
+            if not tabla_existe(_tabla):
+                continue
+            if consulta(_tabla, (("eq", "laboratorio", nombre),), columnas="laboratorio", limite=1):
+                return True
+        return False
+    except Exception:
+        return True
+
+
 def registrar_laboratorio(nombre):
     """Mete un laboratorio nuevo en el catálogo, para que la próxima vez
     se pueda ELEGIR en vez de volver a escribirlo. Devuelve True si de
@@ -3715,6 +3763,11 @@ def cargar_ficha_en_admision(p):
     ss.est_civil_input = p.get("estado_civil") if p.get("estado_civil") in ESTADOS_CIVILES else None
     ss.muni_input = p.get("cod_municipio_residencia") or MUNICIPIO_DE_LA_OPTICA
     ss.doc_autofill_preview = None
+    # Si ya autorizó el Habeas Data, queda puesto (y se dice desde cuándo):
+    # pedírselo en cada consulta era un clic de más. Si no, apagado: nunca
+    # se hereda del paciente anterior.
+    ss.habeas_check = bool(p.get("habeas_data"))
+    ss.habeas_ya_dado = (str(p.get("habeas_data_fecha") or "")[:10] or "antes") if p.get("habeas_data") else None
     # Y la graduación de la vez pasada, que es por donde empieza un
     # control. Antes esto no se cargaba ni para un paciente con diez
     # historias.
@@ -3759,6 +3812,8 @@ def sembrar_formula_anterior(documento):
         st.session_state.dp_od_input = ""
         st.session_state.dp_oi_input = ""
         st.session_state.formula_anterior_cargada = None
+        # Tampoco se deja el «Último control» del paciente anterior.
+        st.session_state.ctrl_input = None
         return None
     # Lo mismo antes de sembrar: un ojo que no se pueda leer no se queda
     # con el valor del paciente de antes.
@@ -3782,6 +3837,9 @@ def sembrar_formula_anterior(documento):
     if datos.get("dp_oi"):
         st.session_state.dp_oi_input = str(datos["dp_oi"])
     st.session_state.formula_anterior_cargada = datos
+    # Ya vino: su último control es un dato, no hay que preguntárselo. Se
+    # deja puesto y se puede cambiar (si después se controló en otra parte).
+    st.session_state.ctrl_input = ultimo_control_desde(datos.get("fecha"), now_co().date()) or None
     return datos
 
 
@@ -3860,6 +3918,16 @@ def sello_auditoria():
     """
     usuario_actual = st.session_state.get("user_info", {}).get("nombre", "Desconocido")
     return {"modificado_por": usuario_actual, "modificado_fecha": now_co().isoformat()}
+
+
+def quien_lo_anota(tabla, columna):
+    """{columna: usuario que está usando la app}, para guardar quién hizo
+    una venta (vendido_por) o anotó un gasto (registrado_por). Vacío si la
+    columna todavía no existe en la base (migración fase 43), para que la
+    app funcione antes y después de correrla."""
+    if not columna_existe(tabla, columna):
+        return {}
+    return {columna: st.session_state.get("user_info", {}).get("nombre", "Desconocido")}
 
 
 def mover_inventario(codigo, delta, motivo, factura=None, permitir_negativo=False):
@@ -5117,7 +5185,9 @@ for k in ["subtotal_input", "abono_input", "descuento_input", "altura_focal_inpu
 if "last_fac_search" not in st.session_state: st.session_state.last_fac_search = ""
 
 if "trigger_clear_doc" in st.session_state and st.session_state.trigger_clear_doc:
-    for k in ["doc_input", "nom_input", "cel_input", "dir_input", "ocu_input", "edad_input", "mot_input", "ctrl_input", "dp_od_input", "dp_oi_input", "obs_input"]: st.session_state[k] = ""
+    for k in ["doc_input", "nom_input", "cel_input", "dir_input", "ocu_input", "edad_input", "mot_input", "dp_od_input", "dp_oi_input", "obs_input"]: st.session_state[k] = ""
+    # Un desplegable: vacío es None, no "" (que saldría como una opción en blanco).
+    st.session_state.ctrl_input = None
     for k in ["esf_od", "cil_od", "eje_od", "esf_oi", "cil_oi", "eje_oi", "add_input"]: st.session_state[k] = 0.0 if "eje" not in k else 0
     st.session_state.fecha_nac_input = None
     # Lo de la fase 33: identificación, agudeza visual y diagnóstico.
@@ -5132,6 +5202,7 @@ if "trigger_clear_doc" in st.session_state and st.session_state.trigger_clear_do
     # Por seguridad: el habeas data NUNCA debe quedar "encendido" para el
     # siguiente paciente sin su confirmación verbal real.
     st.session_state.habeas_check = False
+    st.session_state.habeas_ya_dado = None
     # El aviso de "esto es la graduación anterior" se va con los campos:
     # si se queda, el siguiente paciente ve el aviso sobre unos campos en
     # cero, que es exactamente lo contrario de lo que dice.
@@ -5240,6 +5311,7 @@ if "trigger_clear_paciente_rapido" in st.session_state and st.session_state.trig
     for k in ["q_nom_nuevo", "q_cel_nuevo", "q_dir_nuevo"]:
         if k in st.session_state: st.session_state[k] = ""
     st.session_state.q_nac_nuevo = None
+    st.session_state.q_habeas_nuevo = False
     st.session_state.trigger_clear_paciente_rapido = False
 
 if "trigger_clear_editar" in st.session_state and st.session_state.trigger_clear_editar:
@@ -5849,6 +5921,8 @@ if modulo == "👨‍⚕️ Consultorio":
                         st.session_state.doc_input = pend.get("paciente_documento") or ""
                         st.session_state.nom_input = pend.get("nombre_legado") or ""
                         st.session_state.cel_input = pend.get("celular_legado") or ""
+                        st.session_state.habeas_check = False
+                        st.session_state.habeas_ya_dado = None
                         # Por el mismo camino que al teclear el documento:
                         # si la pendiente trae documento, su graduación
                         # anterior se deja puesta.
@@ -5893,11 +5967,24 @@ if modulo == "👨‍⚕️ Consultorio":
         key="tabs_consultorio", on_change="rerun")
     
     with tab_adm:
+        # Recién guardada la historia: facturarle sin buscarlo otra vez.
+        _recien = st.session_state.get("consulta_recien_guardada")
+        if _recien and "🛍️ Óptica y Facturación" in all_mods:
+            with st.container(border=True, key="consulta_recien"):
+                _rc1, _rc2, _rc3 = st.columns([5, 3, 1], vertical_alignment="center")
+                _rc1.markdown(f"✅ Historia de **{_recien['nombre']}** guardada.")
+                _rc2.button("🛍️ Facturarle ahora", type="primary", width="stretch",
+                            key="facturar_recien", on_click=_facturar_recien_atendido,
+                            args=(_recien["doc"],),
+                            help="Abre Nueva Venta con este paciente ya buscado.")
+                if _rc3.button("✕", key="cerrar_recien", help="Cerrar este aviso"):
+                    st.session_state.pop("consulta_recien_guardada", None)
+                    st.rerun()
         # Alineadas por abajo: el botón queda a la altura del campo sin los
         # st.write("") de relleno, que en el teléfono dejaban un hueco.
         col_doc_search, col_doc_btn = st.columns([3, 1], vertical_alignment="bottom")
         with col_doc_search: doc_autofill = st.text_input(
-            "🔍 Cargar paciente existente (Cédula):",
+            "🔍 Cargar paciente existente (cédula o nombre):",
             placeholder="La cédula, o el nombre si no la sabes").upper()
         with col_doc_btn:
             _buscar_cons = st.button("Buscar", width="stretch")
@@ -5928,6 +6015,11 @@ if modulo == "👨‍⚕️ Consultorio":
             elif _buscar_cons and doc_autofill:
                 st.session_state.cons_sugeridos = None
                 st.session_state.cons_sugeridos_titulo = None
+                # Otro paciente: el Habeas Data arranca apagado (si tiene
+                # ficha y ya lo había dado, cargar_ficha_en_admision lo pone).
+                st.session_state.habeas_check = False
+                st.session_state.habeas_ya_dado = None
+                st.session_state.pop("consulta_recien_guardada", None)
                 res_exist = SimpleNamespace(data=leer(
                     "la ficha del paciente", consulta, "pacientes", (("eq", "documento", doc_autofill),)))
                 if res_exist.data:
@@ -6029,6 +6121,10 @@ if modulo == "👨‍⚕️ Consultorio":
                 st.session_state["edad_calculada"] = edad
                 col1.text_input("Edad", disabled=True, key="edad_calculada")
                 col1.caption("Se calcula sola con la fecha de nacimiento.")
+                # ¿Cumple años estos días? Para felicitarlo en la consulta.
+                _cumple_c = cumple_cerca(fecha_nacimiento, _hoy_ed)
+                if _cumple_c:
+                    st.info(f"🎂 {texto_cumple(*_cumple_c)}")
             else:
                 edad = col1.text_input("Edad", key="edad_input")
                 col1.caption("Pon la fecha de nacimiento y la edad se calcula sola.")
@@ -6065,7 +6161,18 @@ if modulo == "👨‍⚕️ Consultorio":
 
         col_mot, col_ctrl = st.columns([2, 1])
         motivo = col_mot.text_input("Motivo de Consulta", key="mot_input")
-        ultimo_control = col_ctrl.text_input("Último Control", key="ctrl_input")
+        # Opciones a un toque en vez de texto libre: tecleado a mano salía
+        # «6 MSES», «11 MESE S». Se puede escribir otra cosa igual.
+        _ctrl_actual = st.session_state.get("ctrl_input")
+        ultimo_control = col_ctrl.selectbox(
+            "Último Control",
+            list(dict.fromkeys(OPCIONES_ULTIMO_CONTROL + ((_ctrl_actual,) if _ctrl_actual else ()))),
+            index=None, accept_new_options=True, key="ctrl_input",
+            placeholder="Elegir o escribir")
+        _fa_ctrl = st.session_state.get("formula_anterior_cargada") or {}
+        if (_ctrl_actual and _fa_ctrl.get("fecha")
+                and _ctrl_actual == ultimo_control_desde(_fa_ctrl["fecha"], now_co().date())):
+            col_ctrl.caption(f"Por su última consulta aquí, el {fecha_corta(_fa_ctrl['fecha'])}.")
 
         st.button("Siguiente: 👁️ Refracción →", key="consultorio_ir_ref",
                   width="stretch", on_click=_ir_al_paso, args=(TAB_REF,))
@@ -6224,7 +6331,13 @@ if modulo == "👨‍⚕️ Consultorio":
         
         st.markdown("<br>", unsafe_allow_html=True)
         habeas_data_autorizado = st.toggle("✅ El paciente autoriza el tratamiento de sus datos personales (Habeas Data)", key="habeas_check")
-        st.caption("Activa el interruptor una vez el paciente confirme verbalmente.")
+        _ya_dado = st.session_state.get("habeas_ya_dado")
+        if _ya_dado and habeas_data_autorizado:
+            st.caption("Ya lo había autorizado"
+                       + (f" el {fecha_corta(_ya_dado)}" if _ya_dado != "antes" else "")
+                       + ": queda puesto.")
+        else:
+            st.caption("Activa el interruptor una vez el paciente confirme verbalmente.")
         
         # Una fórmula con graduación y sin DP llega incompleta al
         # laboratorio: una de cada cinco historias desde agosto se guardó
@@ -6368,7 +6481,7 @@ if modulo == "👨‍⚕️ Consultorio":
                     }
                     if columna_existe("historias_clinicas", "valor_consulta"):
                         _f33_guardar["valor_consulta"] = valor_consulta
-                supabase.table("historias_clinicas").insert({"paciente_documento": doc_up, "motivo_consulta": str(motivo).upper(), "rx_final_od": rx_od_final, "rx_final_oi": rx_oi_final, "dp": dp_combined, "ultimo_control": str(ultimo_control).upper(), "observaciones": str(obs).upper(), "adicion": f"{adicion:+.2f}" if adicion > 0.0 else "", "fecha": now_co().isoformat(), **_lc_guardar, **_f33_guardar}).execute()
+                supabase.table("historias_clinicas").insert({"paciente_documento": doc_up, "motivo_consulta": str(motivo).upper(), "rx_final_od": rx_od_final, "rx_final_oi": rx_oi_final, "dp": dp_combined, "ultimo_control": str(ultimo_control or "").upper(), "observaciones": str(obs).upper(), "adicion": f"{adicion:+.2f}" if adicion > 0.0 else "", "fecha": now_co().isoformat(), **_lc_guardar, **_f33_guardar}).execute()
 
                 # El paciente acaba de ser reatendido con una historia real:
                 # se resuelven sus pendientes de revisión anteriores, si tenía.
@@ -6404,6 +6517,7 @@ if modulo == "👨‍⚕️ Consultorio":
                     st.session_state.expander_pendientes_abierto = False
 
                 st.session_state.global_toast = f"Historia de {nom_up} guardada."
+                st.session_state.consulta_recien_guardada = {"doc": doc_up, "nombre": nom_up}
                 st.session_state.trigger_clear_doc = True
                 # Y de vuelta a Admisión para el siguiente paciente. Por
                 # señal y no asignando la pestaña aquí: ya está dibujada
@@ -6484,7 +6598,15 @@ if modulo == "👨‍⚕️ Consultorio":
                         pass
                     eh_add = st.number_input("Adición (ADD)", min_value=0.00, step=0.25, format="%.2f", value=eh_add_prev)
 
-                    eh_ultimo_control = st.text_input("Último Control", value=(hist_e.get("ultimo_control") or "")).upper()
+                    # Las mismas opciones a un toque que en Admisión; lo que
+                    # ya tenía escrito se conserva tal cual como una más.
+                    _eh_ctrl = str(hist_e.get("ultimo_control") or "").strip().upper()
+                    _eh_opc = list(dict.fromkeys(OPCIONES_ULTIMO_CONTROL + ((_eh_ctrl,) if _eh_ctrl else ())))
+                    eh_ultimo_control = str(st.selectbox(
+                        "Último Control", _eh_opc,
+                        index=_eh_opc.index(_eh_ctrl) if _eh_ctrl else None,
+                        accept_new_options=True, placeholder="Elegir o escribir",
+                        key=f"eh_ctrl_{hist_e.get('id_consulta')}") or "").upper()
 
                     # Lo de la fase 33. Una historia de antes no tiene
                     # diagnóstico anotado: se propone el de su fórmula.
@@ -6723,6 +6845,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                             + (" · **ANULADA**" if _anulada
                                else (f" · saldo **${format_currency_co(_saldo_bf)}**" if _saldo_bf > 0
                                      else " · pagada")))
+                        # Quién la registró (desde la fase 43; las de antes no lo guardan).
+                        if v.get("vendido_por"):
+                            st.caption(f"🧾 La registró: {v['vendido_por']}")
                         if _anulada:
                             continue
                         # Solo las acciones que se pueden hacer con ESTA factura.
@@ -6822,7 +6947,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                            "laboratorio, tal cual salen por la impresora.")
             st.divider()
 
-        search_doc = st.text_input("🔍 Buscar Cédula del Paciente:", key="search_opt",
+        search_doc = st.text_input("🔍 Buscar paciente (cédula o nombre):", key="search_opt",
                                    placeholder="La cédula, o el nombre si no la sabes").upper()
         # Con letras es un nombre: se buscan las fichas que lo tienen, en
         # vez de responder «solo números» a quien no se sabe la cédula.
@@ -6887,7 +7012,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                 "la ficha del paciente", consulta, "pacientes", (("eq", "documento", search_doc),)))
             
             if len(res_paciente.data) == 0:
-                st.warning("⚠️ Paciente no registrado en la base de datos (Fórmula Externa o Nuevo).")
+                st.warning("⚠️ Este documento no tiene ficha todavía: es un paciente nuevo o "
+                           "viene con fórmula externa. Regístralo abajo para venderle.")
                 # ¿Una cifra mal tecleada? Las fichas con un documento casi
                 # igual, para elegir la buena con un clic en vez de crearle
                 # otra ficha a la misma persona.
@@ -6934,7 +7060,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                 except Exception as e:
                     st.caption(f"⚠️ No se pudo consultar el historial legado ({e}).")
 
-                with st.expander("➕ Registrar Paciente para Alimentar la Base de Datos", expanded=True):
+                with st.expander("➕ Registrar paciente nuevo", expanded=True):
                     q_nom = st.text_input("Nombre Completo *", value=nombre_sugerido, key="q_nom_nuevo").upper()
                     avisar_homonimos(q_nom, search_doc)
                     q_cel = st.text_input("Celular *", value=cel_sugerido, key="q_cel_nuevo").upper()
@@ -6948,13 +7074,32 @@ elif modulo == "🛍️ Óptica y Facturación":
                                           key="q_nac_nuevo",
                                           min_value=datetime(1900, 1, 1).date(),
                                           max_value=now_co().date(), format="DD/MM/YYYY")
-                    if st.button("Guardar y Alimentar Base de Datos") and q_nom and q_cel:
-                        if not documento_parece_valido(search_doc):
+                    # Lo mismo que en el Consultorio: el consentimiento se
+                    # pregunta. Antes se guardaba «autorizado» sin preguntarlo.
+                    q_habeas = st.toggle("✅ El paciente autoriza el tratamiento de sus datos "
+                                         "personales (Habeas Data)", key="q_habeas_nuevo")
+                    # Como en el Consultorio: solo cifras y sin el 57.
+                    _q_cel_cifras = celular_limpio(q_cel)
+                    if st.button("💾 Guardar paciente", type="primary", key="q_guardar_nuevo"):
+                        if not q_nom.strip() or not q_cel.strip():
+                            # Antes el botón no hacía nada y no decía por qué.
+                            st.warning("⚠️ Falta " + " y ".join(
+                                n for n, v in (("el nombre", q_nom), ("el celular", q_cel))
+                                if not v.strip()) + ".")
+                        elif len(_q_cel_cifras) != 10:
+                            st.warning(f"⚠️ El celular tiene {len(_q_cel_cifras)} "
+                                       f"{'cifra' if len(_q_cel_cifras) == 1 else 'cifras'}; "
+                                       f"debe tener 10 (por ejemplo 3001234567).")
+                        elif not q_habeas:
+                            st.warning("⚠️ Confirma que el paciente autoriza el tratamiento de "
+                                       "sus datos (Habeas Data).")
+                        elif not documento_parece_valido(search_doc):
                             st.error(f"⚠️ '{search_doc}' no parece un documento válido -- revisa lo que "
                                      f"buscaste arriba antes de continuar.")
                         else:
                             _nuevo_pac = {
-                                "documento": search_doc, "nombre_completo": q_nom, "celular": q_cel, 
+                                "documento": search_doc, "nombre_completo": q_nom.strip(),
+                                "celular": _q_cel_cifras,
                                 "direccion": q_dir, "habeas_data": True, "habeas_data_fecha": now_co().isoformat()
                             }
                             if q_nac:
@@ -6974,6 +7119,33 @@ elif modulo == "🛍️ Óptica y Facturación":
                 paciente = res_paciente.data[0]
                 
                 st.success(f"✅ Paciente Encontrado: **{paciente['nombre_completo']}** | Cédula: `{paciente['documento']}` | Tel: `{paciente.get('celular', 'N/A')}`")
+                # ¿Cumple años estos días? Un detalle al atenderlo.
+                _cumple_v = cumple_cerca(paciente.get("fecha_nacimiento"), now_co().date())
+                if _cumple_v:
+                    st.info(f"🎂 {texto_cumple(*_cumple_v)}")
+                # ¿Debe algo de una compra anterior? Es el mejor momento para
+                # cobrárselo: está aquí. Solo facturas de la app: los saldos del
+                # cuaderno viejo (2.013) nunca se pusieron al día.
+                try:
+                    _con_saldo = [
+                        v for v in consulta("ventas_facturacion",
+                                            (("eq", "paciente_documento", paciente["documento"]),
+                                             ("gt", "saldo", 0)),
+                                            columnas="numero_factura,saldo,fecha_venta,estado,origen")
+                        if str(v.get("estado") or "").upper() != "ANULADA"
+                        and str(v.get("origen") or "ACTUAL").upper() != "LEGADO"]
+                except Exception as _e_sp:
+                    _con_saldo = []
+                    reportar_fallo("revisar si el paciente debe un saldo", _e_sp, aviso=False)
+                if _con_saldo:
+                    _tot_sp = sum(int(float(v.get("saldo") or 0)) for v in _con_saldo)
+                    st.warning(
+                        f"💰 **Tiene un saldo pendiente de ${format_currency_co(_tot_sp)}**: "
+                        + ", ".join(f"Fac #{formatear_numero_factura_display(v['numero_factura'])} "
+                                    f"(${format_currency_co(int(float(v.get('saldo') or 0)))}, "
+                                    f"{hora_co(v.get('fecha_venta'), '%d/%m/%Y')})"
+                                    for v in _con_saldo)
+                        + ". Aprovecha para cobrárselo en «🔍 Buscar Factura» › 💵 Cobrar saldo.")
 
                 # Completar la ficha mientras el paciente está delante. De
                 # 2.909 fichas, 208 no tienen celular y casi ninguna tiene
@@ -6982,16 +7154,23 @@ elif modulo == "🛍️ Óptica y Facturación":
                 # facturar, basta con preguntar.
                 _falta_f = lo_que_falta(paciente)
                 _doc_cf = paciente["documento"]
-                if _falta_f and _doc_cf not in st.session_state.get("ficha_ahora_no", set()):
-                    _nombres_f = dict(CAMPOS_PARA_COMPLETAR)
+                # Y la autorización de Habeas Data: 2.719 de 2.911 fichas no
+                # la tienen (casi todas vienen del sistema anterior). Sin
+                # ella no se le debería escribir por WhatsApp; se pide
+                # aquí, mientras el paciente está delante.
+                _sin_habeas = not paciente.get("habeas_data")
+                if (_falta_f or _sin_habeas) and _doc_cf not in st.session_state.get("ficha_ahora_no", set()):
+                    _nombres_f = {**dict(CAMPOS_PARA_COMPLETAR),
+                                  "habeas_data": "su autorización de Habeas Data"}
                     with st.container(border=True, key="completar_ficha_venta"):
                         st.markdown(
                             "📋 **A esta ficha le falta "
-                            + " y ".join(_nombres_f[c] for c in _falta_f)
+                            + " y ".join(_nombres_f[c] for c in
+                                         _falta_f + (["habeas_data"] if _sin_habeas else []))
                             + ".** Pregúntaselo ahora que está aquí: sirve para "
                               "avisarle de su control anual y de su cumpleaños.")
                         _prop_cf = {}
-                        _cols_cf = st.columns(len(_falta_f))
+                        _cols_cf = st.columns(len(_falta_f)) if _falta_f else []
                         for _col, _campo in zip(_cols_cf, _falta_f):
                             if _campo == "celular":
                                 _prop_cf["celular"] = _col.text_input(
@@ -7005,6 +7184,11 @@ elif modulo == "🛍️ Óptica y Facturación":
                                     max_value=now_co().date(), format="DD/MM/YYYY")
                         _cambios_cf = cambios_de_ficha(
                             paciente, {c: v for c, v in _prop_cf.items() if v})
+                        if _sin_habeas and st.toggle(
+                                "✅ El paciente autoriza el tratamiento de sus datos "
+                                "personales (Habeas Data)", key=f"cf_habeas_{_doc_cf}"):
+                            _cambios_cf = {**_cambios_cf, "habeas_data": True,
+                                           "habeas_data_fecha": now_co().isoformat()}
                         _cb1, _cb2 = st.columns(2)
                         if _cb1.button("💾 Guardar en la ficha", type="primary",
                                        width="stretch",
@@ -7028,7 +7212,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                                     limpiar_cache_datos()
                                     st.session_state.global_toast = (
                                         "Ficha completada: " + " y ".join(
-                                            _nombres_f[c] for c in _cambios_cf) + ".")
+                                            _nombres_f[c] for c in _cambios_cf
+                                            if c in _nombres_f) + ".")
                                     st.rerun()
                         # Si no lo sabe o no quiere darlo, no se insiste
                         # mientras dure la sesión: el aviso es para ayudar,
@@ -7142,6 +7327,27 @@ elif modulo == "🛍️ Óptica y Facturación":
                 historia = {}
                 if origen_rx == "Fórmula del Sistema" and historias_data:
                     historia = historias_data[0]
+                    # Cuál fórmula va a salir en la factura y en la orden, a
+                    # la vista: antes había que abrir «Ver Fórmulas» para
+                    # saberlo. Si es vieja, se dice: quizá toca examen.
+                    if tiene_formula(historia):
+                        _f_h = str(historia.get("fecha") or "")[:10]
+                        _partes_h = [f"OD **{historia.get('rx_final_od') or '—'}**",
+                                     f"OI **{historia.get('rx_final_oi') or '—'}**"]
+                        if historia.get("adicion"):
+                            _partes_h.append(f"ADD **{historia['adicion']}**")
+                        if historia.get("dp"):
+                            _partes_h.append(f"DP **{historia['dp']}**")
+                        st.caption(f"📋 Se usa la de su última consulta"
+                                   + (f", el {fecha_corta(_f_h)}" if _f_h else "") + ": "
+                                   + " · ".join(_partes_h))
+                        try:
+                            _dias_h = (now_co().date() - date.fromisoformat(_f_h)).days
+                        except ValueError:
+                            _dias_h = None
+                        if _dias_h is not None and _dias_h > 365:
+                            st.warning(f"⏳ Esa fórmula es de {hace_cuanto(_dias_h)}. "
+                                       f"¿No le toca un examen nuevo antes de hacerle los lentes?")
                     if not tiene_formula(historia):
                         st.warning("⚠️ La última historia clínica de este paciente no "
                                    "tiene fórmula guardada. Tal como está, la factura y "
@@ -7588,6 +7794,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "montura_codigo": selected_frame_code if (origen_montura == "Montura de Vitrina" and selected_frame_code) else None,
                                 "recargo_pct": recargo_pct if recargo_pct > 0 else None,
                                 "recargo_valor": recargo_valor,
+                                **quien_lo_anota("ventas_facturacion", "vendido_por"),
                             }).execute()
                             venta_guardada = True
                             # Sin esto, la siguiente factura nace bloqueada.
@@ -7902,6 +8109,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                     "tipo_venta": "MENOR",
                     "recargo_pct": recargo_pct_menor if recargo_pct_menor > 0 else None,
                     "recargo_valor": recargo_valor_menor,
+                    **quien_lo_anota("ventas_facturacion", "vendido_por"),
                 }).execute()
                 _msg_menor = (f"Venta menor registrada: {desc_final} — "
                               f"${format_currency_co(total_menor)}")
@@ -8375,9 +8583,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                             _txt_dev = ""
                             if devolver > 0:
                                 try:
-                                    supabase.table("gastos_caja").insert(fila_devolucion(
+                                    supabase.table("gastos_caja").insert({**fila_devolucion(
                                         fac_a, devolver, metodo_dev, now_co().isoformat(),
-                                        _num_vis)).execute()
+                                        _num_vis), **quien_lo_anota("gastos_caja", "registrado_por")}).execute()
                                     _txt_dev = (f" Devolución de ${format_currency_co(devolver)} "
                                                 f"({metodo_dev}) anotada en la caja de hoy.")
                                 except Exception as _e_dev:
@@ -8459,6 +8667,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                         else:
                             vc1.markdown(f"**Fac N° {formatear_numero_factura_display(v['numero_factura'])}** -- "
                                          f"{v.get('titular_nombre','')} -- ${format_currency_co(v.get('total', 0))}")
+                        if v.get("vendido_por"):
+                            vc1.caption(f"🧾 La registró: {v['vendido_por']}")
                         if v.get("modificado_por"):
                             vc1.caption(f"✏️ Última edición: {v['modificado_por']} · "
                                         f"{hora_co(v.get('modificado_fecha'), '%d/%m/%Y %H:%M')}")
@@ -9214,6 +9424,21 @@ elif modulo == "💵 Caja":
                        + (f" (el {fecha_corta(cfg_base.get('base_caja_confirmada_fecha'))})"
                           if cfg_base.get("base_caja_confirmada_fecha") else "")
                        + ". Solo de referencia: escribe la de hoy.")
+            # Lo que se contó al cerrar la última vez: si la base de esta
+            # mañana no se parece (descontando lo que se sacó al cerrar),
+            # algo pasó con la gaveta durante la noche.
+            if tabla_existe("cierres_caja"):
+                try:
+                    _ult_cierre = next(iter(consulta(
+                        "cierres_caja", (("lt", "fecha", hoy_str_caja),),
+                        columnas="fecha,contado", orden=("fecha", True), limite=1)), None)
+                except Exception as _e_uc:
+                    _ult_cierre = None
+                    reportar_fallo("leer el último cierre de caja", _e_uc, aviso=False)
+                if _ult_cierre:
+                    st.caption(f"🔐 En el último cierre ({fecha_corta(_ult_cierre.get('fecha'))}) "
+                               f"se contaron ${format_currency_co(_ult_cierre.get('contado') or 0)} "
+                               f"en la gaveta.")
             if st.button("✅ Confirmar base de hoy", type="primary", width="stretch",
                          disabled=base_dia_nueva is None):
                 momento = now_co()
@@ -9354,6 +9579,21 @@ elif modulo == "💵 Caja":
         if not base_confirmada_hoy and fecha_consulta == now_co().date():
             col_m1.caption("⚠️ Con la última base guardada: confirma la de hoy arriba.")
         col_m2.metric("🏦 Total Bancos (Digital)", f"${format_currency_co(total_bancos)}")
+        # Por medio: al cerrar se cuadra con cada aplicación (Nequi,
+        # Daviplata, Bold…), no con la suma de todas.
+        _por_medio = {}
+        for v in ventas:
+            _met = str(v.get("metodo_pago") or "").upper()
+            if _met != "EFECTIVO" and _abono_inicial(v) > 0:
+                _por_medio[_met or "SIN MÉTODO"] = _por_medio.get(_met or "SIN MÉTODO", 0) + _abono_inicial(v)
+        for r in recaudos:
+            _met = str(r.get("metodo_pago") or "").upper()
+            if _met != "EFECTIVO":
+                _por_medio[_met or "SIN MÉTODO"] = (_por_medio.get(_met or "SIN MÉTODO", 0)
+                                                    + int(float(r.get("monto_pagado") or 0)))
+        if len(_por_medio) > 1:
+            col_m2.caption(" · ".join(f"{m.capitalize()} ${format_currency_co(n)}"
+                                      for m, n in sorted(_por_medio.items(), key=lambda x: -x[1])))
         col_m3.metric("✅ Flujo Total Diario", f"${format_currency_co(efectivo_caja + total_bancos + gastos_efectivo - base_caja_inicial)}")
 
         # -------------------------------------------------------------
@@ -9369,11 +9609,20 @@ elif modulo == "💵 Caja":
         # el menú, y de un día sin cierre no se dice nada.
         if tabla_existe("cierres_caja"):
             _hoy_caja = fecha_consulta == now_co().date()
+            # Una sola lectura: los cierres de los últimos 30 días traen ya el
+            # del día que se mira casi siempre (hoy o hace poco). Solo un día
+            # más viejo cuesta una consulta aparte.
+            _desde_c = (now_co().date() - timedelta(days=30)).isoformat()
             try:
-                _cierre = next(iter(consulta("cierres_caja", (("eq", "fecha", fecha_str),))), None)
+                _cierres_mes = consulta("cierres_caja", (("gte", "fecha", _desde_c),),
+                                        orden=("fecha", True))
+                _cierre = next((c for c in _cierres_mes
+                                if str(c.get("fecha"))[:10] == fecha_str), None)
+                if _cierre is None and fecha_str < _desde_c:
+                    _cierre = next(iter(consulta("cierres_caja", (("eq", "fecha", fecha_str),))), None)
             except Exception as _e_cierre:
-                _cierre = None
-                reportar_fallo("leer el cierre de caja de ese día", _e_cierre, aviso=False)
+                _cierres_mes, _cierre = [], None
+                reportar_fallo("leer el cierre de caja", _e_cierre, aviso=False)
             _recontar = _hoy_caja and st.session_state.get("cierre_recontar") == fecha_str
 
             if _cierre and not _recontar:
@@ -9473,13 +9722,6 @@ elif modulo == "💵 Caja":
                         st.rerun()
 
             # Los cierres recientes, para ver si los faltantes se repiten.
-            try:
-                _desde_c = (now_co().date() - timedelta(days=30)).isoformat()
-                _cierres_mes = consulta("cierres_caja", (("gte", "fecha", _desde_c),),
-                                        orden=("fecha", True))
-            except Exception as _e_cm:
-                _cierres_mes = []
-                reportar_fallo("leer los cierres de caja recientes", _e_cm, aviso=False)
             if _cierres_mes:
                 _falto = sum(-int(c.get("diferencia") or 0) for c in _cierres_mes
                              if int(c.get("diferencia") or 0) < 0)
@@ -9523,7 +9765,11 @@ elif modulo == "💵 Caja":
             _detalle_base = "Apertura de Caja Inicial"
         else:
             _detalle_base = "Base (la última guardada: la de ese día no quedó registrada)"
-        movimientos = [{"Hora": hora_apertura, "Tipo": "BASE", "Detalle": _detalle_base, "Monto": base_caja_inicial, "Método": "EFECTIVO"}]
+        # «Quién»: quién anotó cada movimiento (si la caja no cuadra, a quién
+        # preguntar). Las ventas y los gastos de antes de la fase 43 no lo
+        # guardaban: salen con «—».
+        movimientos = [{"Hora": hora_apertura, "Tipo": "BASE", "Detalle": _detalle_base, "Monto": base_caja_inicial, "Método": "EFECTIVO",
+                        "Quién": quien_base if (fecha_consulta == now_co().date() and base_confirmada_hoy) else "—"}]
         for v in ventas:
             # Mismo criterio que el resumen de arriba: lo que entró ese
             # día, no el abono acumulado a día de hoy. Si no, la lista de
@@ -9537,11 +9783,14 @@ elif modulo == "💵 Caja":
                 detalle_venta = v.get('descripcion', '') if es_venta_menor else f"Fac #{formatear_numero_factura_display(v['numero_factura'])} - {v['titular_nombre']}"
                 if str(v.get("estado") or "").upper() == "ANULADA":
                     detalle_venta += " (anulada después)"
-                movimientos.append({"Hora": hora_co(v['fecha_venta']), "Tipo": "VENTA", "Detalle": detalle_venta, "Monto": _mto_venta, "Método": v['metodo_pago']})
+                movimientos.append({"Hora": hora_co(v['fecha_venta']), "Tipo": "VENTA", "Detalle": detalle_venta, "Monto": _mto_venta, "Método": v['metodo_pago'],
+                                    "Quién": v.get("vendido_por") or "—"})
         for r in recaudos:
-            movimientos.append({"Hora": hora_co(r['fecha_pago']), "Tipo": "RECAUDO", "Detalle": f"Saldo Fac #{formatear_numero_factura_display(r['numero_factura'])}", "Monto": r['monto_pagado'], "Método": r['metodo_pago']})
+            movimientos.append({"Hora": hora_co(r['fecha_pago']), "Tipo": "RECAUDO", "Detalle": f"Saldo Fac #{formatear_numero_factura_display(r['numero_factura'])}", "Monto": r['monto_pagado'], "Método": r['metodo_pago'],
+                                "Quién": r.get("recibido_por") or "—"})
         for g in gastos:
-            movimientos.append({"Hora": hora_co(g['fecha_gasto']), "Tipo": "GASTO", "Detalle": str(g['descripcion']).upper(), "Monto": -g['monto'], "Método": g['metodo_pago']})
+            movimientos.append({"Hora": hora_co(g['fecha_gasto']), "Tipo": "GASTO", "Detalle": str(g['descripcion']).upper(), "Monto": -g['monto'], "Método": g['metodo_pago'],
+                                "Quién": g.get("registrado_por") or "—"})
         
         if movimientos:
             df_mov = pd.DataFrame(movimientos).sort_values(by="Hora", ascending=False)
@@ -9712,6 +9961,7 @@ elif modulo == "💵 Caja":
             }
             if hay_categoria:
                 fila_gasto["categoria_gasto"] = categoria_gasto
+            fila_gasto.update(quien_lo_anota("gastos_caja", "registrado_por"))
             supabase.table("gastos_caja").insert(fila_gasto).execute()
             st.session_state.pop("gasto_repetido", None)
             st.session_state.global_toast = "Gasto registrado correctamente."
@@ -11533,6 +11783,21 @@ elif modulo == "🔬 Control de Trabajos":
                     data=functools.partial(pdf_control_calidad, [(trab, control)]),
                     file_name=f"control_calidad_{fac_d}.pdf", mime="application/pdf")
 
+        # A quién ya se le avisó que su trabajo está listo (una lectura por
+        # página, no una por tarjeta).
+        _avisados_listos = {}
+        _recibidos_pag = [str(t.get("numero_factura")) for t in trabajos
+                          if str(t.get("estado_lab") or "") == "Recibido en Óptica"]
+        if _recibidos_pag and tabla_existe("contactos_crm"):
+            try:
+                for _f_av in consulta("contactos_crm",
+                                      (("in", "motivo", tuple(f"{MOTIVO_LISTO}:{n}" for n in _recibidos_pag)),),
+                                      orden=("cuando", False)):
+                    _avisados_listos[_f_av.get("motivo")] = _f_av   # se queda el último
+            except Exception as _e_av:
+                reportar_fallo("leer a quién ya se le avisó que su trabajo está listo",
+                               _e_av, aviso=False)
+
         if trabajos:
             for t in trabajos:
                 # .get(clave, defecto) devuelve el defecto solo si la clave
@@ -11842,55 +12107,28 @@ elif modulo == "🔬 Control de Trabajos":
                             import urllib.parse as _up
                             sin_cel = not cel_wa or len(cel_wa) < 10
                             wa_url  = f"https://wa.me/{cel_wa}?text={_up.quote(msg_wa)}" if not sin_cel else "#"
-                            btn_opacity = "opacity:0.5;cursor:not-allowed;pointer-events:none;" if sin_cel else ""
-                            aviso_p = (
-                                "<p style='margin:6px 0 0 0;font-size:0.78em;"
-                                "color:#b45309;text-align:center;'>"
-                                "Sin numero de celular registrado para este paciente.</p>"
-                            ) if sin_cel else ""
-                            # SVG fuera del f-string para evitar que las llaves de los path
-                            # sean interpretadas como variables de Python
-                            svg_icon = (
-                                '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" '
-                                'viewBox="0 0 24 24" fill="white" style="flex-shrink:0;">'
-                                '<path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967'
-                                '-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164'
-                                '-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475'
-                                '-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606'
-                                '.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497'
-                                '.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207'
-                                '-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01'
-                                '-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479'
-                                ' 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487'
-                                '.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118'
-                                '.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289'
-                                '.173-1.413-.074-.124-.272-.198-.57-.347z"/>'
-                                '<path d="M12 0C5.373 0 0 5.373 0 12c0 2.123.554 4.116'
-                                ' 1.524 5.845L0 24l6.318-1.508A11.95 11.95 0 0012 24'
-                                'c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 21.818'
-                                'a9.808 9.808 0 01-5.032-1.388l-.36-.214-3.733.891'
-                                '.939-3.618-.236-.374A9.808 9.808 0 012.182 12'
-                                'C2.182 6.575 6.575 2.182 12 2.182S21.818 6.575'
-                                ' 21.818 12 17.425 21.818 12 21.818z"/>'
-                                '</svg>'
-                            )
-                            wa_html = (
-                                '<div style="margin-top:12px;margin-bottom:16px;width:100%;box-sizing:border-box;">'
-                                f'<a href="{wa_url}" target="_blank" style="'
-                                'display:flex;align-items:center;justify-content:center;'
-                                'gap:8px;width:100%;box-sizing:border-box;'
-                                'background-color:#1a7f37;color:#ffffff;'
-                                'padding:9px 12px;border-radius:6px;'
-                                'font-weight:700;font-size:0.85em;'
-                                'text-decoration:none;letter-spacing:0.2px;'
-                                f'box-shadow:0 2px 6px rgba(37,211,102,0.30);{btn_opacity}">'
-                                + svg_icon +
-                                'Avisar al paciente por WhatsApp'
-                                '</a>'
-                                + aviso_p +
-                                '</div>'
-                            )
-                            st.markdown(wa_html, unsafe_allow_html=True)
+                            if sin_cel:
+                                st.caption("⚠️ Sin número de celular registrado para este paciente.")
+                            else:
+                                # El botón que anota solo que se le avisó (como en
+                                # el CRM): así se sabe a quién ya se le dijo que
+                                # sus gafas están listas, quién y cuándo.
+                                _num_wa = str(t.get("numero_factura"))
+                                _doc_wa = str(t.get("paciente_documento") or "")
+                                _av = _avisados_listos.get(f"{MOTIVO_LISTO}:{_num_wa}")
+                                _con_boton = boton_whatsapp(
+                                    "Avisar que están listas", wa_url, key=f"wa_listo_{_num_wa}",
+                                    al_abrir=functools.partial(_anotar_aviso_listo, _doc_wa,
+                                                               _num_wa, nombre_pac),
+                                    hecho=bool(_av),
+                                    ayuda="Abre WhatsApp con el mensaje y deja anotado que se le avisó.")
+                                if _av:
+                                    st.caption(f"✅ Avisado por {str(_av.get('quien') or 'alguien').split()[0]} "
+                                               f"el {dia_co(_av.get('cuando')):%d/%m}")
+                                elif not _con_boton:
+                                    st.button("✅ Ya le avisé", key=f"ya_aviso_{_num_wa}",
+                                              on_click=_anotar_aviso_listo,
+                                              args=(_doc_wa, _num_wa, nombre_pac))
 
             if total_pags_trab > 1:
                 nt1, nt2, nt3, nt4, nt5 = st.columns([1, 1, 2, 1, 1])
@@ -12190,6 +12428,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                             "fecha_gasto": now_co().isoformat(),
                                             "tipo_gasto": "DIARIO" if _metodo == "EFECTIVO" else "MENSUAL",
                                             "categoria_gasto": "LABORATORIO Y PROVEEDORES",
+                                            **quien_lo_anota("gastos_caja", "registrado_por"),
                                         }).execute()
                                         if _res_g.data:
                                             _id_gasto = _res_g.data[0].get("id_gasto")
@@ -14344,11 +14583,35 @@ elif modulo == "📈 Analítica y Estadísticas":
     </style>""", unsafe_allow_html=True)
     with st.container(key="analitica_cifras"):
         km1, km2, km3, km4 = st.columns(4)
-    km1.metric("💰 Facturado del mes", f"${format_currency_co(total_mes)}")
+    # ¿Voy mejor o peor que el mes pasado? A la misma altura: el 23 de
+    # diciembre contra el 1–23 de noviembre, no contra noviembre entero.
+    _desde_ant, _hasta_ant = mismo_tramo_mes_anterior(hoy_an.date())
+    _tot_ant = sum(int(v.get("total", 0)) for v in ventas_db
+                   if _desde_ant.isoformat() <= hora_co(v.get("fecha_venta"), "%Y-%m-%d")
+                   <= _hasta_ant.isoformat())
+    _cambio_mes = cambio_frente_a(total_mes, _tot_ant)
+    _mes_ant_txt = nombre_mes(_desde_ant.strftime("%Y-%m")).split()[0].lower()
+    km1.metric("💰 Facturado del mes", f"${format_currency_co(total_mes)}",
+               delta=(f"{_cambio_mes} vs. 1–{_hasta_ant.day} {_mes_ant_txt[:3]}"
+                      if _cambio_mes else None),
+               help=(f"Del 1 al {_hasta_ant.day} de {_mes_ant_txt} se facturaron "
+                     f"${format_currency_co(_tot_ant)}: se compara a la misma altura "
+                     f"del mes, no con el mes entero."))
+    # El gasto, con la misma comparación. Aquí subir es malo: flecha al revés.
+    _gasto_ant = sum(g.get("monto", 0) for g in gastos_db
+                     if _desde_ant.isoformat() <= hora_co(g.get("fecha_gasto"), "%Y-%m-%d")
+                     <= _hasta_ant.isoformat()
+                     and str(g.get("categoria_gasto") or "") not in CATS_NO_OPERATIVAS)
+    _cambio_gasto = cambio_frente_a(gasto_oper_mes, _gasto_ant)
     km2.metric("💸 Gasto de operar",   f"${format_currency_co(gasto_oper_mes)}",
+               delta=(f"{_cambio_gasto} vs. 1–{_hasta_ant.day} {_mes_ant_txt[:3]}"
+                      if _cambio_gasto else None),
+               delta_color="inverse",
                help="Todo lo que costó tener la óptica abierta este mes. No "
                     "incluye retiros del propietario, cuotas de crédito ni "
-                    "impuestos: eso no es costo de operar.")
+                    "impuestos: eso no es costo de operar. "
+                    f"Del 1 al {_hasta_ant.day} de {_mes_ant_txt} fueron "
+                    f"${format_currency_co(_gasto_ant)}.")
     km3.metric("⚖️ Resultado del mes", f"${format_currency_co(resultado_mes)}",
                delta=f"{porcentaje(resultado_mes / total_mes * 100, 0)} de lo facturado" if total_mes else None,
                delta_color="off",
@@ -17980,6 +18243,45 @@ elif modulo == "⚙️ Configuración":
                         except Exception:
                             st.error("Para ocultar hace falta la columna 'activo' "
                                      "en la tabla laboratorios (migración fase 17).")
+
+                    # Eliminar del todo: solo uno OCULTO y que no aparezca en
+                    # ningún trabajo, factura de laboratorio ni control de
+                    # calidad (uno creado por error, como un «0»). Con
+                    # historial, se oculta y basta: borrarlo dejaría trabajos
+                    # con un laboratorio que ya no existe.
+                    if not _act and not laboratorio_en_uso(_nom):
+                        _clave_el = f"confirmar_eliminar_lab_{_k}"
+                        if not st.session_state.get(_clave_el):
+                            if lc3.button("🗑️ Eliminar", key=f"eliminar_lab_{_k}",
+                                          type="tertiary", width="stretch",
+                                          help="No tiene ningún trabajo, factura ni control: "
+                                               "se puede borrar del todo."):
+                                st.session_state[_clave_el] = True
+                                st.rerun()
+                        else:
+                            st.warning(f"¿Eliminar **{_nom}** del todo? No tiene ningún "
+                                       f"trabajo, factura ni control de calidad. Queda "
+                                       f"anotado en «Qué se cambió».")
+                            _el1, _el2 = st.columns(2)
+                            if _el1.button("Sí, eliminarlo", type="primary", width="stretch",
+                                           key=f"si_eliminar_lab_{_k}"):
+                                try:
+                                    supabase.table("laboratorios").delete().eq(
+                                        *(("id", _lid) if _lid is not None
+                                          else ("nombre", _nom))).execute()
+                                    anotar_cambios("laboratorios", _nom,
+                                                   {"laboratorio": "existía (oculto)"},
+                                                   {"laboratorio": "eliminado"})
+                                    st.session_state.pop(_clave_el, None)
+                                    st.session_state.global_toast = f"{_nom} eliminado."
+                                    limpiar_cache_datos()
+                                    st.rerun()
+                                except Exception as _e_el:
+                                    reportar_fallo(f"eliminar el laboratorio {_nom}", _e_el)
+                            if _el2.button("Cancelar", width="stretch",
+                                           key=f"no_eliminar_lab_{_k}"):
+                                st.session_state.pop(_clave_el, None)
+                                st.rerun()
 
     with tab_plantillas:
         st.markdown("### 💬 Mensajes de WhatsApp")

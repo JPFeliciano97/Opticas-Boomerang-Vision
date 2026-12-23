@@ -216,3 +216,42 @@ def cuando_cumple(dias):
     if dias == -1:
         return "Fue ayer"
     return f"Fue hace {-dias} días"
+
+
+# ---------------------------------------------------------------------
+# ¿Cumple años estos días? (al atenderlo)
+# ---------------------------------------------------------------------
+DIAS_CUMPLE_CERCA = 3
+
+
+def cumple_cerca(fecha_nacimiento, hoy, margen=DIAS_CUMPLE_CERCA):
+    """
+    (dias, años) si cumple años dentro de `margen` días antes o después
+    de `hoy`, o None. dias: 0 hoy, positivo si falta, negativo si pasó.
+
+    Para que quien atiende lo vea y lo felicite. Cruza el cambio de año
+    (el 30 de diciembre, alguien que cumple el 2 de enero) y a quien nació
+    un 29 de febrero se le cuenta el 28 en los años que no lo tienen.
+    """
+    nac = _fecha_nacimiento(fecha_nacimiento)
+    if not nac or nac >= hoy:
+        return None
+    for anio in (hoy.year - 1, hoy.year, hoy.year + 1):
+        try:
+            cumple = nac.replace(year=anio)
+        except ValueError:          # 29 de febrero en un año que no lo tiene
+            cumple = date(anio, 2, 28)
+        dias = (cumple - hoy).days
+        if abs(dias) <= margen:
+            return dias, anio - nac.year
+    return None
+
+
+def texto_cumple(dias, anios):
+    """«¡Hoy cumple 45 años!», «Cumple 45 años en 3 días», «Cumplió 45 años ayer»."""
+    if dias == 0:
+        return f"¡Hoy cumple {anios} años! Felicítalo."
+    if dias > 0:
+        return f"Cumple {anios} años {'mañana' if dias == 1 else f'en {dias} días'}."
+    return f"Cumplió {anios} años {'ayer' if dias == -1 else f'hace {-dias} días'}."
+

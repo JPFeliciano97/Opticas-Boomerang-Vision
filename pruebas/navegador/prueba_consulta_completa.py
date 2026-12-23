@@ -88,6 +88,8 @@ async def main(url, app):
            "CC · Cédula de ciudadanía (deducido)" in tipo, tipo)
         await elegir(pg, "sexo_input", "^Mujer$")
         await elegir(pg, "est_civil_input", "CASADO")
+        ok("nueva, el último control empieza vacío", await valor(pg, "ctrl_input") == "")
+        await elegir(pg, "ctrl_input", "^2 AÑOS$")
         muni = await valor(pg, "muni_input")
         ok("el municipio viene puesto en Soacha, donde queda la óptica", "SOACHA" in muni and "25754" in muni, muni)
 
@@ -155,6 +157,8 @@ async def main(url, app):
            str({k: h.get(k) for k in COLUMNAS["historias_clinicas"]}))
         ok("y el diagnóstico, el principal primero", h.get("diagnostico") == "H52.1, H52.2, H52.4, H04.1",
            str(h.get("diagnostico")))
+        ok("y el último control elegido a un toque", h.get("ultimo_control") == "2 AÑOS",
+           repr(h.get("ultimo_control")))
         ok("y lo que pagó por la consulta, para el RIPS", h.get("valor_consulta") == 50000, str(h.get("valor_consulta")))
         pac = next((x for x in app.tabla("pacientes") if x.get("documento") == DOC), {})
         ok("la ficha guarda sexo y estado civil, con los códigos del RIPS (F: femenino)", pac.get("sexo") == "F" and pac.get("estado_civil") == "CASADO(A)",
@@ -166,7 +170,22 @@ async def main(url, app):
         ok("el formulario queda limpio para el siguiente",
            await pg.locator('input[aria-label="Documento *"]').first.input_value() == ""
            and await valor(pg, "sexo_input") == "" and "SOACHA" in await valor(pg, "muni_input")
+           and await valor(pg, "ctrl_input") == ""
            and await chips(pg) in ([], ["Z01.0 · Examen de ojos y de la visión (sin defecto refractivo)"]))
+
+        print("\n== facturarle ahora ==")
+        aviso_f = pg.locator(".st-key-consulta_recien")
+        ok("ofrece facturarle sin buscarlo otra vez",
+           await aviso_f.count() == 1 and "PAULA FASE TREINTA" in await aviso_f.inner_text())
+        await pg.get_by_role("button", name="🛍️ Facturarle ahora").click()
+        await quieta(pg)
+        await quieta(pg)
+        ok("abre Nueva Venta con la paciente ya buscada",
+           await pg.locator(".st-key-search_opt input").input_value() == DOC
+           and "Paciente Encontrado" in await pg.inner_text("body"))
+        await pg.locator('[data-testid="stSidebar"]').get_by_role("button", name=re.compile("Consultorio")).click()
+        await quieta(pg)
+        ok("y el aviso ya no vuelve", await pg.locator(".st-key-consulta_recien").count() == 0)
 
         print("\n== editar la historia ==")
         await pg.get_by_role("tab", name=re.compile("Editar Historia")).click()
@@ -180,6 +199,8 @@ async def main(url, app):
         idc = h.get("id_consulta")
         ok("trae la agudeza visual guardada", await valor(pg, f"eh_av_od_{idc}") == "20/20"
            and await valor(pg, f"eh_av_sc_od_{idc}") == "20/200")
+        ok("y el último control, elegido entre las mismas opciones",
+           await valor(pg, f"eh_ctrl_{idc}") == "2 AÑOS", await valor(pg, f"eh_ctrl_{idc}"))
         dx_e = [await x.get_attribute("title") for x in
                 await pg.locator(f".st-key-eh_dx_{idc} [data-tag] span[title]").all()]
         ok("y el diagnóstico anotado", [x.split(" ·")[0] for x in dx_e] == ["H52.1", "H52.2", "H52.4", "H04.1"],

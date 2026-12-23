@@ -61,7 +61,7 @@ async def main():
         await app_lista(pg)
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
         await quieta(pg)
-        await esc(pg, "🔍 Buscar Cédula del Paciente:", "1000000000")
+        await esc(pg, "🔍 Buscar paciente (cédula o nombre):", "1000000000")
         await quieta(pg)
 
         num = await pg.locator(

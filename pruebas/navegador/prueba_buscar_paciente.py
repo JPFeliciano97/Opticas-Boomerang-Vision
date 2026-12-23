@@ -139,7 +139,7 @@ async def main(url):
         lateral = pg.locator('[data-testid="stSidebar"]')
         await lateral.get_by_role("button", name=re.compile("Óptica y Facturación")).click()
         await quieta(pg)
-        caja = pg.get_by_label("🔍 Buscar Cédula del Paciente:")
+        caja = pg.get_by_label("🔍 Buscar paciente (cédula o nombre):")
         hoy_btn = pg.locator(".st-key-nv_hoy_52998877 button")
         ok("Nueva Venta, sin escribir nada: el atendido hoy en el consultorio, a un toque",
            await hoy_btn.count() == 1 and "KAREN LOPEZ QUINTERO · 09:15" in await hoy_btn.inner_text(),
@@ -175,7 +175,7 @@ async def main(url):
 
         await lateral.get_by_role("button", name=re.compile("Consultorio")).click()
         await quieta(pg)
-        cargar = pg.get_by_label("🔍 Cargar paciente existente (Cédula):")
+        cargar = pg.get_by_label("🔍 Cargar paciente existente (cédula o nombre):")
         await cargar.fill("1033445567")
         await cargar.press("Enter")
         await quieta(pg)

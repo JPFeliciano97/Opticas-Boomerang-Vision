@@ -427,6 +427,33 @@ def hace_cuanto(dias):
     return f"hace {plural(anios, 'año', 'años')} y {plural(meses, 'mes', 'meses')}"
 
 
+
+# Lo que se contesta en «Último control» casi siempre. Era texto libre y en
+# la base salía «6 MSES», «11 MESE S», «1 AÑOS»: con estas a un toque no
+# hay que teclearlo, y se sigue pudiendo escribir otra cosa.
+OPCIONES_ULTIMO_CONTROL = ("PRIMERA VEZ", "6 MESES", "1 AÑO", "2 AÑOS", "3 AÑOS",
+                           "4 AÑOS", "5 AÑOS", "MÁS DE 5 AÑOS", "NO RECUERDA")
+
+
+def ultimo_control_desde(fecha, hoy):
+    """«1 AÑO Y 2 MESES» desde una fecha 'aaaa-mm-dd...' hasta `hoy` (date).
+
+    Para dejar puesto el «Último control» de quien ya vino: su última
+    consulta aquí es un dato, no algo que haya que preguntarle. Con la
+    misma forma de decirlo que hace_cuanto, en mayúsculas como el resto
+    de la historia. Vacío si la fecha no se puede leer o es futura.
+    """
+    try:
+        d = datetime.strptime(str(fecha or "")[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return ""
+    dias = (hoy - d).days
+    if dias < 0:
+        return ""
+    if dias < 30:
+        return "MENOS DE 1 MES"
+    return hace_cuanto(dias).removeprefix("hace ").upper()
+
 _MESES_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
              "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 
@@ -453,6 +480,31 @@ def nombre_mes(aaaa_mm):
     except (ValueError, IndexError):
         return str(aaaa_mm)
 
+
+
+def mismo_tramo_mes_anterior(hoy):
+    """(desde, hasta) del mes pasado hasta el mismo día que `hoy` (date).
+
+    Para comparar «lo facturado este mes» sin trampa: el 23 de diciembre
+    se compara con el 1–23 de noviembre, no con noviembre entero. Si el
+    mes pasado no tenía ese día (31 contra un mes de 30), hasta su último
+    día."""
+    primero = hoy.replace(day=1)
+    fin_anterior = primero - timedelta(days=1)
+    return (fin_anterior.replace(day=1),
+            fin_anterior.replace(day=min(hoy.day, fin_anterior.day)))
+
+
+def cambio_frente_a(actual, anterior):
+    """'+12%' o '-20%': cuánto cambió una cifra frente a la anterior, o None.
+
+    Sin nada el mes pasado no hay con qué comparar (un «+∞ %» no dice
+    nada). El signo va con guion normal delante cuando baja: así
+    Streamlit pinta la flecha roja hacia abajo."""
+    if not anterior:
+        return None
+    cambio = (actual - anterior) / anterior * 100
+    return f"{'+' if cambio >= 0 else '-'}{abs(cambio):.0f}%"
 
 def porcentaje(valor, decimales=1):
     """66.25 → '66,3%'. Con coma decimal, como el resto de cifras de la

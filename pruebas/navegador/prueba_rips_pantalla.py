@@ -147,7 +147,18 @@ async def main(url, app):
             for _ in range(6):
                 await pg.keyboard.press("ArrowRight")
             await pg.wait_for_timeout(300)
-            await pg.keyboard.type("50000", delay=60)
+            # Enter abre el editor de la celda (un campo de verdad, fuera del
+            # lienzo): se espera a que aparezca y se escribe en él. Teclear
+            # directo sobre el lienzo fallaba con la máquina cargada: las
+            # teclas llegaban antes de que la tabla tuviera el foco.
+            await pg.keyboard.press("Enter")
+            editor = pg.locator("#portal input, #portal textarea, .gdg-input").first
+            try:
+                await editor.wait_for(state="visible", timeout=5000)
+                await editor.fill("50000")
+            except Exception:
+                print("  (el editor de la celda no se abrió; se escribe sobre la tabla)")
+                await pg.keyboard.type("50000", delay=60)
             await pg.wait_for_timeout(pausa)
             await pg.keyboard.press("Enter")
             await quieta(pg)

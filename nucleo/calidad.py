@@ -138,9 +138,14 @@ ESTADOS_DEL_LABORATORIO = ("En Laboratorio", "Recibido en Óptica")
 
 
 def laboratorio_valido(venta):
-    """¿La venta tiene anotado un laboratorio de verdad?"""
+    """¿La venta tiene anotado un laboratorio de verdad?
+
+    Con al menos dos letras, la misma regla que para crear uno nuevo
+    (problema_nombre_laboratorio): un «0» anotado como laboratorio no es
+    un laboratorio, y no puede saltarse el control de calidad por eso."""
     lab = str((venta or {}).get("laboratorio") or "").strip().upper()
-    return bool(lab) and lab not in ("NO ASIGNADO", "NAN", "NONE")
+    return (lab not in ("NO ASIGNADO", "NAN", "NONE")
+            and sum(c.isalpha() for c in lab) >= 2)
 
 
 def falta_laboratorio(venta):
