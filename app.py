@@ -2097,13 +2097,36 @@ def texto_listo(nombre, saldo, factura=""):
     return " ".join(_t.split())
 
 
-def _anotar_aviso_listo(documento, numero_factura, nombre):
-    """on_click del WhatsApp de «tus gafas están listas»: deja anotado en
-    contactos_crm que se le avisó (motivo TRABAJO_LISTO:<factura>)."""
+# El aviso de que un trabajo atrasado todavía no llega del laboratorio.
+MOTIVO_DEMORA = "TRABAJO_DEMORA"
+
+
+def texto_demora(nombre):
+    """El mensaje para avisar que las gafas se están demorando."""
+    return (f"¡Hola {nombre}! Te saludamos de Boomerang Visión. Tus gafas se están "
+            f"demorando un poco más de lo acordado en el laboratorio. Te avisamos apenas "
+            f"lleguen a la óptica. ¡Gracias por tu paciencia!")
+
+
+def _celular_de_trabajo(t):
+    """El celular para WhatsApp de un trabajo (57 + 10 cifras), o ''."""
+    cel = str(t.get("titular_tel") or "").strip()
+    if not solo_cifras(cel) and t.get("paciente_documento"):
+        _p = consulta("pacientes", (("eq", "documento", str(t.get("paciente_documento"))),),
+                      columnas="celular")
+        cel = str(_p[0].get("celular") or "") if _p else ""
+    c = celular_limpio(cel)
+    return f"57{c}" if len(c) == 10 else ""
+
+
+def _anotar_aviso_listo(documento, numero_factura, nombre, motivo=MOTIVO_LISTO):
+    """on_click del WhatsApp de «tus gafas están listas» (o «se están
+    demorando»): deja anotado en contactos_crm que se le avisó (motivo
+    TRABAJO_LISTO:<factura> o TRABAJO_DEMORA:<factura>)."""
     try:
         supabase.table("contactos_crm").insert({
             "paciente_documento": str(documento),
-            "motivo": f"{MOTIVO_LISTO}:{numero_factura}",
+            "motivo": f"{motivo}:{numero_factura}",
             "cuando": now_co().isoformat(),
             "quien": st.session_state.get("user_info", {}).get("nombre", "Desconocido"),
         }).execute()
@@ -12413,10 +12436,20 @@ elif modulo == "🔬 Control de Trabajos":
         _avisados_listos = {}
         _recibidos_pag = [str(t.get("numero_factura")) for t in trabajos
                           if str(t.get("estado_lab") or "") == "Recibido en Óptica"]
-        if _recibidos_pag and tabla_existe("contactos_crm"):
+        # Y a quién se le avisó que el suyo se está demorando: los atrasados
+        # que todavía no llegan del laboratorio.
+        def _se_demora(x):
+            return (str(x.get("estado_lab") or "Pendiente de enviar") in ("Pendiente de enviar",
+                                                                          "En Laboratorio")
+                    and str(x.get("origen") or "").upper() != "LEGADO"
+                    and estado_entrega(x.get("fecha_entrega"))[0] == "atrasado")
+        _demorados_pag = [str(t.get("numero_factura")) for t in trabajos if _se_demora(t)]
+        if (_recibidos_pag or _demorados_pag) and tabla_existe("contactos_crm"):
             try:
                 for _f_av in consulta("contactos_crm",
-                                      (("in", "motivo", tuple(f"{MOTIVO_LISTO}:{n}" for n in _recibidos_pag)),),
+                                      (("in", "motivo", tuple(
+                                          [f"{MOTIVO_LISTO}:{n}" for n in _recibidos_pag]
+                                          + [f"{MOTIVO_DEMORA}:{n}" for n in _demorados_pag])),),
                                       orden=("cuando", False)):
                     _avisados_listos[_f_av.get("motivo")] = _f_av   # se queda el último
             except Exception as _e_av:
@@ -12766,6 +12799,28 @@ elif modulo == "🔬 Control de Trabajos":
                                     st.button("✅ Ya le avisé", key=f"ya_aviso_{_num_wa}",
                                               on_click=_anotar_aviso_listo,
                                               args=(_doc_wa, _num_wa, nombre_pac))
+                        # Atrasado y todavía sin llegar: avisarle al cliente que
+                        # se demora, antes de que venga a buscarlas.
+                        elif _se_demora(t):
+                            _cel_dm = _celular_de_trabajo(t)
+                            if _cel_dm:
+                                _num_dm = str(t.get("numero_factura"))
+                                _nom_dm = str(t.get("titular_nombre") or "").split()[0].capitalize() \
+                                    if str(t.get("titular_nombre") or "").split() else ""
+                                _av_dm = _avisados_listos.get(f"{MOTIVO_DEMORA}:{_num_dm}")
+                                boton_whatsapp(
+                                    "Avisar que se demoran", get_whatsapp_link(_cel_dm, texto_demora(_nom_dm)),
+                                    key=f"wa_demora_{_num_dm}",
+                                    al_abrir=functools.partial(
+                                        _anotar_aviso_listo, str(t.get("paciente_documento") or ""),
+                                        _num_dm, _nom_dm, MOTIVO_DEMORA),
+                                    hecho=bool(_av_dm),
+                                    ayuda="Abre WhatsApp con el mensaje de que se están demorando "
+                                          "y deja anotado que se le avisó.")
+                                if _av_dm:
+                                    st.caption(f"✅ Avisado de la demora por "
+                                               f"{str(_av_dm.get('quien') or 'alguien').split()[0]} "
+                                               f"el {dia_co(_av_dm.get('cuando')):%d/%m}")
 
             if total_pags_trab > 1:
                 nt1, nt2, nt3, nt4, nt5 = st.columns([1, 1, 2, 1, 1])
