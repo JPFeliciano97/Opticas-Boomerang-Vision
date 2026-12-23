@@ -1,0 +1,89 @@
+"""
+Nueva Venta: los lentes más vendidos, a un toque en la descripción.
+
+Se fabrican ventas recientes «LENTES BLUE + MONTURA…» (3) y «LENTES POLY
+BLUE + …» (2). En Nueva Venta, con «Montura de Vitrina»:
+
+  · salen BLUE y POLY BLUE debajo de la descripción;
+  · al tocar BLUE la descripción queda «LENTES BLUE + MONTURA REF.»;
+  · al elegir después la montura, el lente se conserva
+    («LENTES BLUE + MONTURA KRYSTAL REF. KNM28»);
+  · tocar POLY BLUE cambia el lente sin tocar la montura.
+"""
+import asyncio
+import json
+import pathlib
+import re
+import sys
+import tempfile
+
+from playwright.async_api import async_playwright
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
+from comun import (DATOS, app_corriendo, entrar, exige_navegador, ok,  # noqa: E402
+                   quieta, terminar)
+
+DOC = "1000000000"
+
+
+def fabricar_base():
+    db = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
+    desc = {"F2700": "LENTES BLUE + MONTURA REF. 1", "F2701": "LENTES BLUE + MONTURA REF. 2",
+            "F2702": "LENTES  blue + MONTURA REF. 3", "F2703": "LENTES POLY BLUE + MONTURA X",
+            "F2704": "LENTES POLY BLUE + KIT"}
+    for v in db["ventas_facturacion"]:
+        if v["numero_factura"] in desc:
+            v["descripcion"] = desc[v["numero_factura"]]
+    ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-lentes-")) / "db.json"
+    ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+    return ruta
+
+
+async def main(url):
+    async with async_playwright() as p:
+        nav = await p.chromium.launch(executable_path=exige_navegador())
+        pg = await nav.new_page(viewport={"width": 1450, "height": 1300})
+        errores = []
+        pg.on("pageerror", lambda e: errores.append(str(e)))
+        await entrar(pg, url)
+        await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
+        await quieta(pg)
+        caja = pg.locator('input[aria-label="🔍 Buscar paciente (cédula o nombre):"]').first
+        await caja.fill(DOC)
+        await caja.press("Tab")
+        await quieta(pg)
+
+        lentes = pg.locator(".st-key-tipo_lente_sel")
+        opciones = await lentes.get_by_role("radio").all_inner_texts()
+        ok("salen los lentes más vendidos, el más vendido primero",
+           [o.strip() for o in opciones] == ["BLUE", "POLY BLUE"], str(opciones))
+        desc = pg.get_by_label("Descripción final:", exact=True)
+        await lentes.get_by_role("radio", name="BLUE", exact=True).click()
+        await quieta(pg)
+        ok("al tocar uno queda en la descripción",
+           await desc.input_value() == "LENTES BLUE + MONTURA REF.", await desc.input_value())
+        ok("y ese deja de ofrecerse",
+           [o.strip() for o in await lentes.get_by_role("radio").all_inner_texts()] == ["POLY BLUE"])
+
+        await pg.get_by_role("combobox", name=re.compile("Montura de la vitrina")).click()
+        await pg.get_by_role("option", name=re.compile(r"^KNM28 ·")).click()
+        await quieta(pg)
+        ok("elegir la montura después conserva el lente",
+           await desc.input_value() == "LENTES BLUE + MONTURA KRYSTAL REF. KNM28", await desc.input_value())
+
+        await lentes.get_by_role("radio", name="POLY BLUE", exact=True).click()
+        await quieta(pg)
+        ok("y cambiar el lente no toca la montura",
+           await desc.input_value() == "LENTES POLY BLUE + MONTURA KRYSTAL REF. KNM28",
+           await desc.input_value())
+
+        ok("ningún error de Streamlit en pantalla",
+           await pg.locator('[data-testid="stException"]').count() == 0)
+        ok("sin errores de javascript", not errores, str(errores[:2]))
+        await nav.close()
+    terminar()
+
+
+if __name__ == "__main__":
+    with app_corriendo(fabricar_base()) as app:
+        asyncio.run(main(app.url))

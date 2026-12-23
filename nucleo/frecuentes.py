@@ -16,6 +16,7 @@ repiten y con qué valor, categoría, tipo y forma de pago. La pantalla
 solo RELLENA el formulario: guardar sigue siendo un toque aparte, con
 el freno al doble clic y la confirmación de los valores altos.
 """
+import re
 import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
@@ -183,3 +184,56 @@ def textos_frecuentes(textos, n=6, minimo=2, parecido=0.9, largo_max=90):
 
 # El primer uso fue el motivo de consulta.
 motivos_frecuentes = textos_frecuentes
+
+
+# ---------------------------------------------------------------------
+# El tipo de lente en la descripción de la venta
+# ---------------------------------------------------------------------
+# La descripción sale sola al elegir la montura («LENTES + MONTURA KRYSTAL
+# REF. KNM28») y casi siempre se le escribía a mano el lente: «LENTES BLUE
+# + MONTURA…», «LENTES FOTOSENSIBLE BLUE + …». Con esto el lente se pone de
+# un toque y la montura se puede elegir antes o después sin pisarlo.
+
+_CABEZA_LENTE = re.compile(r"^(LENTES?)\b(.*?)(\s*\bEN MONTURA\b.*)?$")
+
+
+def _limpio(texto):
+    return " ".join(str(texto or "").upper().split())
+
+
+def tipo_de_lente(descripcion):
+    """«LENTES FOTOSENSIBLE BLUE + MONTURA…» -> «FOTOSENSIBLE BLUE»; '' si
+    la descripción no empieza por LENTES o no dice cuál."""
+    cabeza = _limpio(descripcion).split("+", 1)[0].strip()
+    m = _CABEZA_LENTE.match(cabeza)
+    return m.group(2).strip() if m else ""
+
+
+def con_tipo_de_lente(descripcion, tipo):
+    """La descripción con ese lente: cambia el que dijera, o lo pone, sin
+    tocar lo demás (la montura, «+ KIT», «EN MONTURA DEL PACIENTE»)."""
+    t, tipo = _limpio(descripcion), _limpio(tipo)
+    cabeza, sep, cola = t.partition("+")
+    m = _CABEZA_LENTE.match(cabeza.strip())
+    if not m:
+        return f"LENTES {tipo} + {t}" if t else f"LENTES {tipo}"
+    nueva = f"LENTES {tipo}{m.group(3) or ''}"
+    return f"{nueva} + {cola.strip()}" if sep else nueva
+
+
+def con_montura(descripcion, marca, codigo):
+    """
+    La descripción con la montura elegida, o None si es mejor no tocarla.
+
+    Solo se cambia lo que puso la app: «LENTES [lo que sea] + MONTURA …».
+    El lente que ya se había puesto se conserva, y lo que va después de la
+    montura («+ KIT») también. Una descripción escrita a mano de otra forma
+    no se pisa.
+    """
+    t = _limpio(descripcion)
+    nuevo = _limpio(f"+ MONTURA {marca} REF. {codigo}")
+    if not t:
+        return f"LENTES {nuevo}"
+    if not re.match(r"^LENTES?\b[^+]*\+ ?MONTURA\b", t):
+        return None
+    return _limpio(re.sub(r"\+ ?MONTURA\b[^+]*", nuevo + " ", t, count=1))

@@ -156,7 +156,8 @@ from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.buscar import armar_indice, buscar_parecidos, celular_limpio, solo_cifras
-from nucleo.frecuentes import pagos_frecuentes, textos_frecuentes
+from nucleo.frecuentes import (con_montura, con_tipo_de_lente, pagos_frecuentes,
+                                textos_frecuentes, tipo_de_lente)
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
 from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
@@ -1231,6 +1232,18 @@ def _textos_frecuentes_cacheados(desde, campo):
     return textos_frecuentes([f.get(campo) for f in filas])
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def _lentes_frecuentes_cacheados(desde):
+    """Los lentes más vendidos desde `desde` ('aaaa-mm-dd'), sacados de la
+    descripción de las ventas de gafas («LENTES BLUE + MONTURA…» -> BLUE)."""
+    filas = traer_todas_las_filas(
+        "ventas_facturacion",
+        filtros_fn=lambda q: (q.eq("origen", "ACTUAL").neq("estado", "ANULADA")
+                              .not_.like("numero_factura", "MEN-%").gte("fecha_venta", desde)),
+        columnas="descripcion")
+    return textos_frecuentes([tipo_de_lente(f.get("descripcion")) for f in filas], n=8)
+
+
 def _textos_frecuentes(campo):
     """Los de los últimos 12 meses; [] si no se pudieron leer."""
     try:
@@ -1338,7 +1351,7 @@ def celda_elegida(v):
 # en ella. (consulta() no está: va por la versión de la tabla.)
 _CACHES_DE_TABLA = {
     "ventas_facturacion": ("_ventas_activas_cacheadas", "_max_numero_factura_real",
-                           "_trabajos_cacheados"),
+                           "_trabajos_cacheados", "_lentes_frecuentes_cacheados"),
     "gastos_caja": ("_gastos_cacheados",),
     "historias_clinicas": ("_indice_historias_cacheado", "_textos_frecuentes_cacheados"),
     "laboratorios": ("_catalogo_laboratorios",),
@@ -2092,6 +2105,16 @@ def _poner_motivo():
     if ss.get("mot_frecuente"):
         ss.mot_input = ss.mot_frecuente
     ss.mot_frecuente = None
+
+
+def _poner_tipo_lente():
+    """on_change de los lentes más vendidos (Nueva Venta): pone ese lente en
+    la descripción, o cambia el que dijera, sin tocar la montura."""
+    ss = st.session_state
+    if ss.get("tipo_lente_sel"):
+        ss.desc_producto_input = con_tipo_de_lente(ss.get("desc_producto_input"),
+                                                   ss.tipo_lente_sel)
+    ss.tipo_lente_sel = None
 
 
 def _agregar_observacion():
@@ -7638,12 +7661,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                         if _i >= len(_lista):
                             return
                         _m = _lista[_i]
-                        _actual = str(st.session_state.get("desc_producto_input") or "").strip()
-                        if _actual and not _actual.startswith("LENTES + MONTURA"):
-                            return
-                        st.session_state.desc_producto_input = (
-                            f"LENTES + MONTURA {str(_m.get('marca') or '').upper()} "
-                            f"REF. {_m.get('codigo','')}")
+                        # Conserva el lente que ya se hubiera puesto
+                        # («LENTES BLUE + MONTURA…») y lo que siga («+ KIT»).
+                        _nueva_d = con_montura(st.session_state.get("desc_producto_input"),
+                                               _m.get("marca") or "", _m.get("codigo", ""))
+                        if _nueva_d:
+                            st.session_state.desc_producto_input = _nueva_d
 
                     if not _monturas_vitrina:
                         st.warning("⚠️ No hay monturas con stock en el inventario. "
@@ -7687,6 +7710,20 @@ elif modulo == "🛍️ Óptica y Facturación":
                     desc_sug = "SERVICIO / OTRO (TRASPASO / SOLDADURA / PROVEEDOR)"
                 
                 desc_producto = st.text_input("Descripción final:", value=desc_sug, key="desc_producto_input").upper()
+                # Los lentes que más se venden, a un toque: antes se escribía
+                # a mano cada vez («LENTES BLUE + MONTURA…»).
+                if origen_montura != "No aplica" and re.match(r"^LENTES?\b", desc_producto):
+                    try:
+                        _lentes_frec = _lentes_frecuentes_cacheados(
+                            (now_co() - timedelta(days=180)).strftime("%Y-%m-%d"))
+                    except Exception as _e_lf:
+                        _lentes_frec = []
+                        reportar_fallo("leer los lentes más vendidos", _e_lf, aviso=False)
+                    _lente_act = tipo_de_lente(desc_producto)
+                    _lentes_frec = [x for x in _lentes_frec if x != _lente_act]
+                    if _lentes_frec:
+                        st.pills("Lentes más vendidos", _lentes_frec, key="tipo_lente_sel",
+                                 on_change=_poner_tipo_lente, label_visibility="collapsed")
                 
                 c1, c2, c3 = st.columns(3)
                 c1.text_input("Valor Subtotal ($)", key="subtotal_input", on_change=on_subtotal_change)
