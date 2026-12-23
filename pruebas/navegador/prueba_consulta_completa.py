@@ -185,6 +185,8 @@ async def main(url, app):
         idc = h.get("id_consulta")
         ok("trae la agudeza visual guardada", await valor(pg, f"eh_av_od_{idc}") == "20/20"
            and await valor(pg, f"eh_av_sc_od_{idc}") == "20/200")
+        ok("y el último control, elegido entre las mismas opciones",
+           await valor(pg, f"eh_ctrl_{idc}") == "2 AÑOS", await valor(pg, f"eh_ctrl_{idc}"))
         dx_e = [await x.get_attribute("title") for x in
                 await pg.locator(f".st-key-eh_dx_{idc} [data-tag] span[title]").all()]
         ok("y el diagnóstico anotado", [x.split(" ·")[0] for x in dx_e] == ["H52.1", "H52.2", "H52.4", "H04.1"],

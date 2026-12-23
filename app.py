@@ -6515,7 +6515,15 @@ if modulo == "👨‍⚕️ Consultorio":
                         pass
                     eh_add = st.number_input("Adición (ADD)", min_value=0.00, step=0.25, format="%.2f", value=eh_add_prev)
 
-                    eh_ultimo_control = st.text_input("Último Control", value=(hist_e.get("ultimo_control") or "")).upper()
+                    # Las mismas opciones a un toque que en Admisión; lo que
+                    # ya tenía escrito se conserva tal cual como una más.
+                    _eh_ctrl = str(hist_e.get("ultimo_control") or "").strip().upper()
+                    _eh_opc = list(dict.fromkeys(OPCIONES_ULTIMO_CONTROL + ((_eh_ctrl,) if _eh_ctrl else ())))
+                    eh_ultimo_control = str(st.selectbox(
+                        "Último Control", _eh_opc,
+                        index=_eh_opc.index(_eh_ctrl) if _eh_ctrl else None,
+                        accept_new_options=True, placeholder="Elegir o escribir",
+                        key=f"eh_ctrl_{hist_e.get('id_consulta')}") or "").upper()
 
                     # Lo de la fase 33. Una historia de antes no tiene
                     # diagnóstico anotado: se propone el de su fórmula.
