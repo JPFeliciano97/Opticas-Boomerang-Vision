@@ -3088,6 +3088,21 @@ def datos_de_factura(numero):
             "lote": c.get("lote") or ""}
 
 
+def laboratorio_en_uso(nombre):
+    """¿Aparece en algún trabajo, factura de laboratorio o control de
+    calidad? Si no se puede saber (falla la base), se dice que sí: ante la
+    duda no se ofrece borrarlo."""
+    try:
+        for _tabla in ("ventas_facturacion", "facturas_laboratorio", "control_calidad"):
+            if not tabla_existe(_tabla):
+                continue
+            if consulta(_tabla, (("eq", "laboratorio", nombre),), columnas="laboratorio", limite=1):
+                return True
+        return False
+    except Exception:
+        return True
+
+
 def registrar_laboratorio(nombre):
     """Mete un laboratorio nuevo en el catálogo, para que la próxima vez
     se pueda ELEGIR en vez de volver a escribirlo. Devuelve True si de
@@ -18111,6 +18126,45 @@ elif modulo == "⚙️ Configuración":
                         except Exception:
                             st.error("Para ocultar hace falta la columna 'activo' "
                                      "en la tabla laboratorios (migración fase 17).")
+
+                    # Eliminar del todo: solo uno OCULTO y que no aparezca en
+                    # ningún trabajo, factura de laboratorio ni control de
+                    # calidad (uno creado por error, como un «0»). Con
+                    # historial, se oculta y basta: borrarlo dejaría trabajos
+                    # con un laboratorio que ya no existe.
+                    if not _act and not laboratorio_en_uso(_nom):
+                        _clave_el = f"confirmar_eliminar_lab_{_k}"
+                        if not st.session_state.get(_clave_el):
+                            if lc3.button("🗑️ Eliminar", key=f"eliminar_lab_{_k}",
+                                          type="tertiary", width="stretch",
+                                          help="No tiene ningún trabajo, factura ni control: "
+                                               "se puede borrar del todo."):
+                                st.session_state[_clave_el] = True
+                                st.rerun()
+                        else:
+                            st.warning(f"¿Eliminar **{_nom}** del todo? No tiene ningún "
+                                       f"trabajo, factura ni control de calidad. Queda "
+                                       f"anotado en «Qué se cambió».")
+                            _el1, _el2 = st.columns(2)
+                            if _el1.button("Sí, eliminarlo", type="primary", width="stretch",
+                                           key=f"si_eliminar_lab_{_k}"):
+                                try:
+                                    supabase.table("laboratorios").delete().eq(
+                                        *(("id", _lid) if _lid is not None
+                                          else ("nombre", _nom))).execute()
+                                    anotar_cambios("laboratorios", _nom,
+                                                   {"laboratorio": "existía (oculto)"},
+                                                   {"laboratorio": "eliminado"})
+                                    st.session_state.pop(_clave_el, None)
+                                    st.session_state.global_toast = f"{_nom} eliminado."
+                                    limpiar_cache_datos()
+                                    st.rerun()
+                                except Exception as _e_el:
+                                    reportar_fallo(f"eliminar el laboratorio {_nom}", _e_el)
+                            if _el2.button("Cancelar", width="stretch",
+                                           key=f"no_eliminar_lab_{_k}"):
+                                st.session_state.pop(_clave_el, None)
+                                st.rerun()
 
     with tab_plantillas:
         st.markdown("### 💬 Mensajes de WhatsApp")
