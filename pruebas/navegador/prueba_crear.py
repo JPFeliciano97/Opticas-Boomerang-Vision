@@ -67,6 +67,19 @@ async def main():
         cuerpo = await pg.inner_text("body")
         ok("encuentra al paciente por su cedula",
            "Paciente Encontrado" in cuerpo, cuerpo[:150].replace("\n", " "))
+        # La fórmula que va a salir, a la vista, con su fecha; si tiene más
+        # de un año, que avise de que quizá toca examen nuevo.
+        await pg.wait_for_timeout(1500)
+        cuerpo = await pg.inner_text("body")
+        import datetime as _dtm
+        import re as _re
+        _m = _re.search(r"Se usa la de su última consulta, el (\d\d)/(\d\d)/(\d{4})", cuerpo)
+        ok("dice qué fórmula se usa y de cuándo", bool(_m) and "OD " in cuerpo,
+           [l for l in cuerpo.splitlines() if "Se usa" in l][:1])
+        if _m:
+            _dias = (_dtm.date.today() - _dtm.date(int(_m[3]), int(_m[2]), int(_m[1]))).days
+            ok("avisa de examen nuevo solo si la fórmula tiene más de un año",
+               ("¿No le toca un examen nuevo" in cuerpo) == (_dias > 365), f"{_dias} días")
 
         # --- 2. número sugerido ---
         num_inp = pg.locator('input[aria-label="N° de Factura"]')

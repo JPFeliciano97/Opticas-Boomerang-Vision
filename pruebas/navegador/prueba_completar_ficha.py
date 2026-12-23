@@ -75,6 +75,12 @@ async def main(url):
         ok("y no sale ningún aviso", await aviso.count() == 0)
         _anios = __import__("datetime").date.today().year - 1980
         ok("dice que hoy cumple años", f"¡Hoy cumple {_anios} años!" in await pg.inner_text("body"))
+        # Su última fórmula es de noviembre de 2023: se dice cuál y que es vieja.
+        _cuerpo = await pg.inner_text("body")
+        ok("dice qué fórmula sale en la factura (la de 2023)",
+           "Se usa la de su última consulta, el 06/11/2023" in _cuerpo and "-2.25 -0.75 x 90°" in _cuerpo)
+        ok("y que es vieja: quizá toca examen nuevo",
+           "Esa fórmula es de hace 3 años" in _cuerpo and "¿No le toca un examen nuevo" in _cuerpo)
 
         print("\n== ficha sin celular ni fecha ==")
         await buscar(pg, SIN_DATOS)

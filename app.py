@@ -7260,6 +7260,27 @@ elif modulo == "🛍️ Óptica y Facturación":
                 historia = {}
                 if origen_rx == "Fórmula del Sistema" and historias_data:
                     historia = historias_data[0]
+                    # Cuál fórmula va a salir en la factura y en la orden, a
+                    # la vista: antes había que abrir «Ver Fórmulas» para
+                    # saberlo. Si es vieja, se dice: quizá toca examen.
+                    if tiene_formula(historia):
+                        _f_h = str(historia.get("fecha") or "")[:10]
+                        _partes_h = [f"OD **{historia.get('rx_final_od') or '—'}**",
+                                     f"OI **{historia.get('rx_final_oi') or '—'}**"]
+                        if historia.get("adicion"):
+                            _partes_h.append(f"ADD **{historia['adicion']}**")
+                        if historia.get("dp"):
+                            _partes_h.append(f"DP **{historia['dp']}**")
+                        st.caption(f"📋 Se usa la de su última consulta"
+                                   + (f", el {fecha_corta(_f_h)}" if _f_h else "") + ": "
+                                   + " · ".join(_partes_h))
+                        try:
+                            _dias_h = (now_co().date() - date.fromisoformat(_f_h)).days
+                        except ValueError:
+                            _dias_h = None
+                        if _dias_h is not None and _dias_h > 365:
+                            st.warning(f"⏳ Esa fórmula es de {hace_cuanto(_dias_h)}. "
+                                       f"¿No le toca un examen nuevo antes de hacerle los lentes?")
                     if not tiene_formula(historia):
                         st.warning("⚠️ La última historia clínica de este paciente no "
                                    "tiene fórmula guardada. Tal como está, la factura y "
