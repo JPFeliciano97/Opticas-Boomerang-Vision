@@ -15979,6 +15979,23 @@ elif modulo == "📈 Analítica y Estadísticas":
                            f"({porcentaje(_vuelven / _total_v * 100, 0)}) y **{_total_v - _vuelven}** "
                            f"de clientes nuevos.")
 
+            # Las monturas de la vitrina: cuántas ventas la llevan enlazada y
+            # cuántas dicen «montura» sin enlazar (esas no bajaron del stock).
+            if len(df_gafas) and "montura_codigo" in df_gafas.columns:
+                _con_mont = df_gafas["montura_codigo"].fillna("").astype(str).str.strip() != ""
+                _desc_g = df_gafas.get("descripcion", pd.Series("", index=df_gafas.index)).fillna("").astype(str).str.upper()
+                _sin_enl = (~_con_mont & _desc_g.str.contains("MONTURA")
+                            & ~_desc_g.str.contains(r"PROPIA|PACIENTE|EN USO|TRASPASO", regex=True))
+                _n_con, _n_sin = int(_con_mont.sum()), int(_sin_enl.sum())
+                if _n_con or _n_sin:
+                    st.caption(f"🕶️ Monturas de la vitrina: **{_n_con}** {pl(_n_con, 'venta(s)')} "
+                               f"del mes la {'lleva' if _n_con == 1 else 'llevan'} enlazada"
+                               + (f"; **{_n_sin}** {'dice' if _n_sin == 1 else 'dicen'} «montura» "
+                                  f"sin enlazar, y esa{'' if _n_sin == 1 else 's'} no "
+                                  f"{'bajó' if _n_sin == 1 else 'bajaron'} del inventario "
+                                  f"(se enlaza{'' if _n_sin == 1 else 'n'} en ✏️ Editar Reciente)."
+                                  if _n_sin else "."))
+
             # De los examinados del mes, cuántos compraron (hasta 30 días después).
             try:
                 _ult_dia = calendar.monthrange(int(mes_sel[:4]), int(mes_sel[5:7]))[1]

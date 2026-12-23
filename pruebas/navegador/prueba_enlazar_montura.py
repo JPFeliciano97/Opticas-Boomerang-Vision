@@ -91,6 +91,22 @@ async def main(url):
         ok("ya enlazada, la enseña", f"Montura de la vitrina: {MONTURA}" in await pg.inner_text("body"))
         ok("y no la vuelve a ofrecer", await pg.get_by_role("combobox", name=re.compile("Montura de la vitrina")).count() == 0)
 
+        # Analítica lo cuenta, para ver si se está eligiendo la montura (las
+        # demás facturas de la base de prueba dicen «MONTURA + LENTES…» sin enlazar).
+        await pg.get_by_role("button", name=re.compile("Analítica")).first.click()
+        await quieta(pg)
+        salir = pg.get_by_role("button", name=re.compile("Salir sin guardar"))
+        if await salir.count():
+            await salir.first.click()
+            await quieta(pg)
+        await pg.get_by_role("tab", name=re.compile("Ventas")).first.click()
+        await quieta(pg)
+        _txt = (await pg.inner_text("body")).replace("**", "")
+        _linea = next((l for l in _txt.splitlines() if "Monturas de la vitrina:" in l), "")
+        ok("Analítica dice cuántas ventas del mes llevan la montura enlazada",
+           "Monturas de la vitrina: 1 venta del mes la lleva enlazada" in _linea, _linea)
+        ok("y cuántas dicen «montura» sin enlazar", "dicen «montura» sin enlazar" in _linea, _linea)
+
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
         ok("sin errores de javascript", not errores, str(errores[:2]))
