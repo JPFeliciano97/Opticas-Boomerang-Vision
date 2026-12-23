@@ -1,5 +1,5 @@
 """
-CRM: «Ya le escribí».
+CRM: el botón de WhatsApp anota que se le escribió.
 
 Tres pacientes cumplen un año sin venir (1, 2 y 3). Al 2 ya le escribió
 Nelson hace 10 días. Al 4 se le escribió hace 60 días y volvió hace 20.
@@ -7,8 +7,10 @@ Nelson hace 10 días. Al 4 se le escribió hace 60 días y volvió hace 20.
   · Por defecto la lista esconde al 2 (ya se le escribió este mes).
   · Arriba dice a cuántos se les escribió y cuántos volvieron (2 y 1).
   · Sin esconder, el 2 sale con «Le escribió NELSON el dd/mm».
-  · «Ya le escribí» en el 1 deja una fila (paciente, motivo, quién) y la
-    tarjeta pasa a decir quién le escribió.
+  · Un toque en «Enviar WhatsApp» del 1 abre WhatsApp (otra pestaña) y,
+    a la vez, deja una fila (paciente, motivo, quién): antes eran dos
+    toques, el enlace y «Ya le escribí», y el segundo nunca se marcaba.
+    La tarjeta pasa a decir quién le escribió y el botón queda en blanco.
   · Cumpleaños: igual, con su propio motivo.
 """
 import asyncio
@@ -66,7 +68,14 @@ def contactos():
 async def main(url):
     async with async_playwright() as p:
         nav = await p.chromium.launch(executable_path=exige_navegador())
-        pg = await nav.new_page(viewport={"width": 1500, "height": 1400})
+        ctx = await nav.new_context(viewport={"width": 1500, "height": 1400})
+        pg = await ctx.new_page()
+        abiertas = []
+        # WhatsApp se abre en otra pestaña: se anota a dónde iba y se cierra.
+        async def _nueva(pag):
+            abiertas.append(pag.url)
+            await pag.close()
+        ctx.on("page", lambda pag: asyncio.ensure_future(_nueva(pag)))
         errores = []
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await entrar(pg, url)
@@ -78,7 +87,11 @@ async def main(url):
         ok("cuenta a quién se le escribió y quién volvió",
            "se le escribió a 2 pacientes" in cuerpo and "1 ya volvió" in cuerpo,
            re.findall(r"📊.*", cuerpo)[:1])
-        ok("el 1 sale para escribirle", await pg.locator(f".st-key-escrito_anual_{P1}").count() == 1)
+        wa1 = pg.locator(f".st-key-wa_anual_{P1} a.wa")
+        ok("el 1 sale para escribirle, con un solo botón (sin «Ya le escribí» aparte)",
+           await wa1.count() == 1 and await pg.locator(f".st-key-escrito_anual_{P1}").count() == 0)
+        ok("el botón lleva a WhatsApp con el mensaje", (await wa1.get_attribute("href") or "").startswith(
+            "https://wa.me/57"), await wa1.get_attribute("href"))
         ok("el 2 (escrito hace 10 días) no sale",
            P2 not in await pg.locator('[data-testid="stTabPanel"]').first.inner_text())
 
@@ -88,35 +101,40 @@ async def main(url):
         ok("sin esconder, el 2 sale con quién le escribió",
            P2 in panel and f"Le escribió NELSON el {(HOY - datetime.timedelta(days=10)):%d/%m}" in panel,
            re.findall(r"✅ Le escribió.*", panel))
-        ok("y sin botón", await pg.locator(f".st-key-escrito_anual_{P2}").count() == 0)
+        ok("y su botón en blanco (ya se le escribió)",
+           "hecho" in (await pg.locator(f".st-key-wa_anual_{P2} a.wa").get_attribute("class") or ""))
 
         antes = len(contactos())
-        await pg.locator(f".st-key-escrito_anual_{P1} button").click()
+        await wa1.click()
         await quieta(pg)
         await quieta(pg)
         nuevos = contactos()[antes:]
-        ok("«Ya le escribí» deja una fila", len(nuevos) == 1, str(nuevos))
+        ok("un toque abre WhatsApp", any(u.startswith("https://wa.me/") or "whatsapp" in u for u in abiertas)
+           or len(abiertas) >= 1, str(abiertas))
+        ok("y deja una fila", len(nuevos) == 1, str(nuevos))
         f = nuevos[0] if nuevos else {}
         ok("con paciente, motivo y quién",
            f.get("paciente_documento") == P1 and f.get("motivo") == "CONTROL_ANUAL"
            and bool(f.get("quien")), str(f))
-        ok("y la tarjeta ya no tiene el botón", await pg.locator(f".st-key-escrito_anual_{P1}").count() == 0)
-        ok("sino quién le escribió",
+        ok("sin «Ya le escribí»", await pg.locator(f".st-key-escrito_anual_{P1}").count() == 0)
+        ok("y la tarjeta dice quién le escribió",
            f"Le escribió {str(f.get('quien', '')).split()[0]} el {HOY:%d/%m}"
            in await pg.locator('[data-testid="stTabPanel"]').first.inner_text())
 
         print("\n== cumpleaños ==")
         await pg.get_by_role("tab", name=re.compile("Cumpleaños")).click()
         await quieta(pg)
-        boton = pg.locator(f".st-key-escrito_cumple_{P5} button")
-        ok("el cumpleañero tiene el botón", await boton.count() == 1)
+        boton = pg.locator(f".st-key-wa_cumple_{P5} a.wa")
+        ok("el cumpleañero tiene el botón de felicitar", await boton.count() == 1)
         await boton.click()
         await quieta(pg)
         await quieta(pg)
         ult = contactos()[-1]
         ok("se anota como cumpleaños",
            ult.get("paciente_documento") == P5 and ult.get("motivo") == "CUMPLEANOS", str(ult))
-        ok("y el botón se va", await pg.locator(f".st-key-escrito_cumple_{P5}").count() == 0)
+        ok("y el botón queda en blanco, con quién le escribió",
+           "hecho" in (await pg.locator(f".st-key-wa_cumple_{P5} a.wa").get_attribute("class") or "")
+           and "Le escribió" in await pg.locator('[data-testid="stTabPanel"]').nth(1).inner_text())
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)

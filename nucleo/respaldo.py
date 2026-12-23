@@ -42,6 +42,7 @@ TABLAS_RESPALDO = (
     ("historial_cambios",         "HistorialCambios",        "Auditoría"),
     ("contactos_crm",             "ContactosCRM",            "Negocio"),
     ("gastos_caja",               "GastosCaja",              "Negocio"),
+    ("cierres_caja",              "CierresCaja",             "Negocio"),
     ("inventario",                "Inventario",              "Negocio"),
     ("movimientos_inventario",    "MovimientosInventario",   "Negocio"),
     ("laboratorios",              "Laboratorios",            "Negocio"),

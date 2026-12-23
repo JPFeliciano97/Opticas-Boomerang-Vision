@@ -38,6 +38,10 @@ import sys
 # Python puro y volver a cargarlos cuesta milisegundos.
 for _mod_nucleo in [m for m in sys.modules if m == "nucleo" or m.startswith("nucleo.")]:
     del sys.modules[_mod_nucleo]
+# componentes.py NO se suelta: registra componentes de Streamlit, y eso se
+# hace una vez por proceso (soltarlo los registraría de nuevo en cada clic).
+# Por eso su interfaz no cambia de un despliegue a otro.
+from componentes import boton_whatsapp
 
 # Lo que app.py sabe hacer sin interfaz ni base de datos vive en
 # nucleo/. Se movio tal cual, sin cambiar una linea, y lo cubren las
@@ -104,6 +108,8 @@ from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
 from nucleo.ingreso import anotar_fallo, olvidar_fallos, segundos_de_bloqueo
+from nucleo.caja import (CUADRA as CIERRE_CUADRA, SOBRA as CIERRE_SOBRA,
+                         pistas_de_la_diferencia, resultado_arqueo)
 from nucleo.rips import (CODIGOS as CODIGOS_RIPS, MUNICIPIO_DE_LA_OPTICA, MUNICIPIOS,
                          SUGERIDOS as SUGERIDOS_RIPS, con_sugeridos, meses_sin_rips,
                          VERSION_DOCUMENTO, armar_rips, aviso_tipo_documento, codigo_invalido,
@@ -117,7 +123,8 @@ from nucleo.registros import (AREAS_OPTICA, AYUDA_CLASIFICACION, CLASIFICACIONES
                               es_serio, estado_equipo, estado_queja, filas_saneamiento,
                               problema_capacitacion, problema_cierre, problema_evento,
                               problema_queja, problema_saneamiento, ultimo_saneamiento,
-                              vence_queja)
+                              vence_queja, preparacion_visita, OK as PREP_OK,
+                              ATENCION as PREP_ATENCION)
 from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
                             RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo,
                             fabricantes_para_elegir, fabricantes_sin_domicilio, fila_formato,
@@ -5889,10 +5896,38 @@ if modulo == "👨‍⚕️ Consultorio":
         # Alineadas por abajo: el botón queda a la altura del campo sin los
         # st.write("") de relleno, que en el teléfono dejaban un hueco.
         col_doc_search, col_doc_btn = st.columns([3, 1], vertical_alignment="bottom")
-        with col_doc_search: doc_autofill = st.text_input("🔍 Cargar paciente existente (Cédula):").upper()
+        with col_doc_search: doc_autofill = st.text_input(
+            "🔍 Cargar paciente existente (Cédula):",
+            placeholder="La cédula, o el nombre si no la sabes").upper()
         with col_doc_btn:
-            if st.button("Buscar", width="stretch") and doc_autofill:
+            _buscar_cons = st.button("Buscar", width="stretch")
+            if _buscar_cons and doc_autofill and any(ch.isalpha() for ch in doc_autofill) \
+                    and not documento_parece_valido(doc_autofill):
+                # Con letras (y que no parezca un pasaporte): un nombre. Las
+                # fichas que lo tienen salen abajo para elegir la que es.
                 st.session_state.cons_sugeridos = None
+                st.session_state.cons_sugeridos_titulo = None
+                _txt_cons = _sanitizar_para_filtro_postgrest(normalizar_texto_busqueda(doc_autofill))
+                _conds_cons = (filtro_nombre_por_palabras("nombre_completo", _txt_cons)
+                               if len(_txt_cons.strip()) >= 3 else [])
+                try:
+                    _por_nom_cons = consulta("pacientes", (("or", "", ",".join(_conds_cons)),),
+                                             columnas="documento,nombre_completo", limite=8) if _conds_cons else []
+                except Exception as _e_nc:
+                    reportar_fallo("buscar el paciente por su nombre", _e_nc)
+                    _por_nom_cons = []
+                if _por_nom_cons:
+                    st.session_state.cons_sugeridos = [
+                        {"nombre": str(p.get("nombre_completo") or "").upper(),
+                         "documento": p["documento"], "motivo": "por el nombre"} for p in _por_nom_cons]
+                    st.session_state.cons_sugeridos_titulo = (
+                        f"Pacientes con «{doc_autofill.strip()}» en el nombre: elige el que es.")
+                else:
+                    st.warning(f"No hay ningún paciente con «{doc_autofill.strip()}» en el nombre. "
+                               "Búscalo por su cédula.")
+            elif _buscar_cons and doc_autofill:
+                st.session_state.cons_sugeridos = None
+                st.session_state.cons_sugeridos_titulo = None
                 res_exist = SimpleNamespace(data=leer(
                     "la ficha del paciente", consulta, "pacientes", (("eq", "documento", doc_autofill),)))
                 if res_exist.data:
@@ -5952,7 +5987,8 @@ if modulo == "👨‍⚕️ Consultorio":
                             st.session_state.cons_sugeridos = fichas_con_documento_parecido(doc_autofill)
         _sug_cons = st.session_state.get("cons_sugeridos")
         if _sug_cons:
-            st.caption("¿Será alguno de estos? Tienen un documento casi igual al buscado:")
+            st.caption(st.session_state.get("cons_sugeridos_titulo")
+                       or "¿Será alguno de estos? Tienen un documento casi igual al buscado:")
             for _c in _sug_cons:
                 st.button(f"👤 {_c['nombre']} · {_c['documento']} — {_c['motivo']}",
                           key=f"cons_usar_doc_{_c['documento']}",
@@ -6786,8 +6822,63 @@ elif modulo == "🛍️ Óptica y Facturación":
                            "laboratorio, tal cual salen por la impresora.")
             st.divider()
 
-        search_doc = st.text_input("🔍 Buscar Cédula del Paciente:", key="search_opt").upper()
-        if search_doc and not es_documento_numerico(search_doc):
+        search_doc = st.text_input("🔍 Buscar Cédula del Paciente:", key="search_opt",
+                                   placeholder="La cédula, o el nombre si no la sabes").upper()
+        # Con letras es un nombre: se buscan las fichas que lo tienen, en
+        # vez de responder «solo números» a quien no se sabe la cédula.
+        _nombre_nv = (any(ch.isalpha() for ch in search_doc)
+                      and not es_documento_numerico(search_doc))
+        if not search_doc:
+            # Lo de siempre es consulta y luego venta: los atendidos hoy en
+            # el consultorio que aún no tienen factura, a un toque.
+            _ini_nv = now_co().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            try:
+                _hc_hoy = consulta("historias_clinicas", (("gte", "fecha", _ini_nv),),
+                                   columnas="paciente_documento,fecha")
+                _vend_hoy = {str(v.get("paciente_documento")) for v in consulta(
+                    "ventas_facturacion", (("gte", "fecha_venta", _ini_nv),),
+                    columnas="paciente_documento")}
+                _docs_hoy = {}
+                for _h in sorted(_hc_hoy, key=lambda h: str(h.get("fecha")), reverse=True):
+                    _d = str(_h.get("paciente_documento") or "")
+                    if _d and _d not in _vend_hoy and _d not in _docs_hoy:
+                        _docs_hoy[_d] = _h.get("fecha")
+                _fichas_hoy = {str(p["documento"]): p for p in consulta(
+                    "pacientes", (("in", "documento", tuple(_docs_hoy)),),
+                    columnas="documento,nombre_completo")} if _docs_hoy else {}
+            except Exception as _e_hoy:
+                reportar_fallo("leer los atendidos hoy en el consultorio", _e_hoy, aviso=False)
+                _docs_hoy, _fichas_hoy = {}, {}
+            if _docs_hoy:
+                st.caption("👓 Atendidos hoy en el consultorio, todavía sin venta: tócalo para cargarlo.")
+                with st.container(horizontal=True, key="nv_atendidos_hoy"):
+                    for _d, _f in list(_docs_hoy.items())[:8]:
+                        _nom_h = str((_fichas_hoy.get(_d) or {}).get("nombre_completo") or _d).upper()
+                        st.button(f"👤 {_nom_h} · {hora_co(_f, '%H:%M')}", key=f"nv_hoy_{_d}",
+                                  on_click=_usar_documento_en_venta, args=(_d,))
+        if _nombre_nv:
+            _txt_nv = _sanitizar_para_filtro_postgrest(normalizar_texto_busqueda(search_doc))
+            _conds_nv = filtro_nombre_por_palabras("nombre_completo", _txt_nv) if len(_txt_nv.strip()) >= 3 else []
+            _por_nombre = []
+            if _conds_nv:
+                try:
+                    _por_nombre = consulta("pacientes", (("or", "", ",".join(_conds_nv)),),
+                                           columnas="documento,nombre_completo,celular", limite=8)
+                except Exception as _e_nv:
+                    reportar_fallo("buscar el paciente por su nombre", _e_nv)
+            if len(_txt_nv.strip()) < 3:
+                st.caption("Escribe al menos 3 letras del nombre, o la cédula.")
+            elif _por_nombre:
+                st.caption(f"Pacientes con «{search_doc.strip()}» en el nombre: elige el que es.")
+                for _p in _por_nombre:
+                    st.button(f"👤 {str(_p.get('nombre_completo') or '').upper()} · {_p['documento']}"
+                              + (f" · 📱 {_p['celular']}" if _p.get("celular") else ""),
+                              key=f"nv_nom_{_p['documento']}",
+                              on_click=_usar_documento_en_venta, args=(_p["documento"],))
+            else:
+                st.warning(f"⚠️ No hay ningún paciente con «{search_doc.strip()}» en el nombre. "
+                           "Búscalo por su cédula; si es nuevo, al escribirla se registra aquí mismo.")
+        elif search_doc and not es_documento_numerico(search_doc):
             st.error("⚠️ El documento solo debe contener números. Ingresa un número de documento válido.")
         elif search_doc:
             # consulta() y no la base directa: Nueva Venta corre entera con
@@ -9264,6 +9355,153 @@ elif modulo == "💵 Caja":
             col_m1.caption("⚠️ Con la última base guardada: confirma la de hoy arriba.")
         col_m2.metric("🏦 Total Bancos (Digital)", f"${format_currency_co(total_bancos)}")
         col_m3.metric("✅ Flujo Total Diario", f"${format_currency_co(efectivo_caja + total_bancos + gastos_efectivo - base_caja_inicial)}")
+
+        # -------------------------------------------------------------
+        # CIERRE DE CAJA: contar la gaveta al final del día
+        # -------------------------------------------------------------
+        # Arriba sale cuánto efectivo DEBERÍA haber; no había dónde anotar
+        # cuánto había de verdad al cerrar, y un faltante de un martes no
+        # quedaba en ningún sitio. Se cuenta solo el día de hoy (la gaveta
+        # de ayer ya no se puede contar); de un día pasado se enseña lo que
+        # se contó entonces. Ver nucleo/caja.py.
+        #
+        # NO es obligatorio: va plegado, no bloquea nada, no se recuerda en
+        # el menú, y de un día sin cierre no se dice nada.
+        if tabla_existe("cierres_caja"):
+            _hoy_caja = fecha_consulta == now_co().date()
+            try:
+                _cierre = next(iter(consulta("cierres_caja", (("eq", "fecha", fecha_str),))), None)
+            except Exception as _e_cierre:
+                _cierre = None
+                reportar_fallo("leer el cierre de caja de ese día", _e_cierre, aviso=False)
+            _recontar = _hoy_caja and st.session_state.get("cierre_recontar") == fecha_str
+
+            if _cierre and not _recontar:
+                with st.container(border=True, key="caja_cierre"):
+                    _est_c, _dif_c = resultado_arqueo(_cierre.get("esperado"), _cierre.get("contado"))
+                    _cab = (f"🔐 **Caja cerrada a las {hora_co(_cierre.get('cerrado_en'))}"
+                            f" por {_cierre.get('cerrado_por') or '—'}** · se contaron "
+                            f"**${format_currency_co(_cierre.get('contado') or 0)}**")
+                    if _est_c == CIERRE_CUADRA:
+                        st.success(f"{_cab} · ✅ cuadra exacto.")
+                    elif _est_c == CIERRE_SOBRA:
+                        st.info(f"{_cab} · 🟢 sobraron **${format_currency_co(_dif_c)}** "
+                                f"(debía haber ${format_currency_co(_cierre.get('esperado') or 0)}).")
+                    else:
+                        st.warning(f"{_cab} · 🔴 faltaron **${format_currency_co(-_dif_c)}** "
+                                   f"(debía haber ${format_currency_co(_cierre.get('esperado') or 0)}).")
+                    if _cierre.get("nota"):
+                        st.caption(f"📝 {_cierre['nota']}")
+                    if _hoy_caja:
+                        # Después de cerrar entró una venta o salió un gasto:
+                        # lo contado ya no se compara con lo de ahora.
+                        if int(_cierre.get("esperado") or 0) != int(efectivo_caja):
+                            st.caption(
+                                f"⚠️ Desde el cierre cambió lo que debería haber: de "
+                                f"${format_currency_co(_cierre.get('esperado') or 0)} a "
+                                f"${format_currency_co(efectivo_caja)} (una venta, un cobro o "
+                                f"un gasto anotado después). Si la gaveta cambió, vuelve a contar.")
+
+                        def _volver_a_contar():
+                            st.session_state.cierre_recontar = fecha_str
+                            for _k in ("cierre_contado", "cierre_nota"):
+                                st.session_state.pop(_k, None)
+                        st.button("🔁 Volver a contar", key="cierre_btn_recontar",
+                                  on_click=_volver_a_contar)
+            elif _hoy_caja:
+                with st.container(key="caja_cierre"), st.expander(
+                        "🔐 Contar la gaveta al cerrar (opcional)", expanded=_recontar):
+                    st.caption("Si quieres, al cerrar cuenta los billetes y las monedas de la "
+                               "gaveta y escribe el total: se compara con lo que debería haber "
+                               "y queda guardado con la hora y quién contó. No es obligatorio.")
+                    _cc1, _cc2 = st.columns([1, 2])
+                    _contado = _cc1.number_input(
+                        "Efectivo contado en la gaveta ($)", min_value=0, value=None,
+                        step=1000, key="cierre_contado", placeholder="Lo que contaste")
+                    _nota_c = _cc2.text_input(
+                        "Nota (opcional)", key="cierre_nota", max_chars=200,
+                        placeholder="Ej.: el arriendo se pagó con billetes de la gaveta")
+                    if _contado is not None:
+                        _est_c, _dif_c = resultado_arqueo(efectivo_caja, _contado)
+                        if _est_c == CIERRE_CUADRA:
+                            st.success("✅ Cuadra exacto con lo que debería haber.")
+                        elif _est_c == CIERRE_SOBRA:
+                            st.info(f"🟢 Sobran **${format_currency_co(_dif_c)}** frente a lo "
+                                    f"que debería haber (${format_currency_co(efectivo_caja)}). "
+                                    f"Cuenta otra vez antes de guardar.")
+                        else:
+                            st.warning(f"🔴 Faltan **${format_currency_co(-_dif_c)}** frente a "
+                                       f"lo que debería haber (${format_currency_co(efectivo_caja)}). "
+                                       f"Cuenta otra vez antes de guardar.")
+                        _mens_ef = sum(int(g.get("monto") or 0) for g in gastos_mensuales_dia
+                                       if str(g.get("metodo_pago") or "").upper() == "EFECTIVO")
+                        _otro_met = sum(int(g.get("monto") or 0) for g in gastos
+                                        if str(g.get("metodo_pago") or "").upper() != "EFECTIVO")
+                        for _p in pistas_de_la_diferencia(_dif_c, _mens_ef, _otro_met):
+                            st.caption(f"💡 {_p}")
+                    _bc1, _bc2 = st.columns([2, 1])
+                    if _bc1.button("🔐 Guardar el cierre de hoy", type="primary",
+                                   width="stretch", disabled=_contado is None,
+                                   key="cierre_guardar"):
+                        _est_c, _dif_c = resultado_arqueo(efectivo_caja, _contado)
+                        _fila_c = {
+                            "fecha": fecha_str, "base": int(base_caja_inicial),
+                            "esperado": int(efectivo_caja), "contado": int(_contado),
+                            "diferencia": int(_dif_c),
+                            "nota": (_nota_c or "").strip() or None,
+                            "cerrado_por": st.session_state.get("user_info", {}).get("nombre", "Desconocido"),
+                            "cerrado_en": now_co().isoformat(),
+                        }
+                        try:
+                            supabase.table("cierres_caja").upsert(_fila_c).execute()
+                            if _cierre:
+                                # Volver a contar pisa la fila del día: lo de
+                                # antes queda en «Qué se cambió».
+                                anotar_cambios("cierres_caja", fecha_str, _cierre,
+                                               {k: _fila_c[k] for k in
+                                                ("esperado", "contado", "diferencia", "nota", "cerrado_por")})
+                            st.session_state.pop("cierre_recontar", None)
+                            st.session_state.global_toast = (
+                                "Cierre guardado: " + ("cuadra exacto." if _est_c == CIERRE_CUADRA else
+                                                       f"{'sobran' if _dif_c > 0 else 'faltan'} "
+                                                       f"${format_currency_co(abs(_dif_c))}."))
+                            st.rerun()
+                        except Exception as _e_gc:
+                            reportar_fallo("guardar el cierre de caja", _e_gc)
+                    if _recontar and _bc2.button("Cancelar", width="stretch", key="cierre_cancelar"):
+                        st.session_state.pop("cierre_recontar", None)
+                        st.rerun()
+
+            # Los cierres recientes, para ver si los faltantes se repiten.
+            try:
+                _desde_c = (now_co().date() - timedelta(days=30)).isoformat()
+                _cierres_mes = consulta("cierres_caja", (("gte", "fecha", _desde_c),),
+                                        orden=("fecha", True))
+            except Exception as _e_cm:
+                _cierres_mes = []
+                reportar_fallo("leer los cierres de caja recientes", _e_cm, aviso=False)
+            if _cierres_mes:
+                _falto = sum(-int(c.get("diferencia") or 0) for c in _cierres_mes
+                             if int(c.get("diferencia") or 0) < 0)
+                _sobro = sum(int(c.get("diferencia") or 0) for c in _cierres_mes
+                             if int(c.get("diferencia") or 0) > 0)
+                _n_desc = sum(1 for c in _cierres_mes if int(c.get("diferencia") or 0) != 0)
+                with st.expander(f"📒 Cierres de los últimos 30 días · {len(_cierres_mes)} "
+                                 f"{pl(len(_cierres_mes), 'día(s)')}, "
+                                 + (f"{_n_desc} con diferencia" if _n_desc else "todos cuadraron")):
+                    if _n_desc:
+                        st.caption(f"En total faltaron **${format_currency_co(_falto)}** y "
+                                   f"sobraron **${format_currency_co(_sobro)}**.")
+                    st.dataframe(pd.DataFrame([{
+                        "Día": fecha_corta(c.get("fecha")),
+                        "Debía haber": f"${format_currency_co(c.get('esperado') or 0)}",
+                        "Se contó": f"${format_currency_co(c.get('contado') or 0)}",
+                        "Diferencia": ("✅ cuadra" if not int(c.get("diferencia") or 0) else
+                                       f"{'🟢 +' if int(c['diferencia']) > 0 else '🔴 −'}"
+                                       f"${format_currency_co(abs(int(c['diferencia'])))}"),
+                        "Quién": c.get("cerrado_por") or "—",
+                        "Nota": c.get("nota") or "",
+                    } for c in _cierres_mes]), hide_index=True, width="stretch")
 
         st.divider()
         st.markdown(f"#### 📜 Movimientos de Caja del Día ({fecha_consulta.strftime('%d/%m/%Y')})")
@@ -13214,18 +13452,30 @@ elif modulo == "📅 CRM y Fidelización":
                         c1.caption("🛍️ Sin registro de compras en el sistema")
                     c2.markdown(f"📱 Cel: `{item['Celular'] or '—'}`")
                     if normalizar_texto_busqueda(item['Celular']) and item['Celular']:
-                        c3.link_button("💬 Enviar WhatsApp", get_whatsapp_link(item['Celular'], msg_final), width="stretch")
+                        # Un toque: abre WhatsApp y deja anotado que se le
+                        # escribió (antes eran dos: el enlace y «Ya le
+                        # escribí», y el segundo nunca se marcaba).
                         _fila_ct = _ult_control.get(str(item["Documento"]))
+                        _ya_ct = _hay_contactos and ya_escrito(_fila_ct, MOTIVO_CONTROL, hoy.date())
+                        with c3:
+                            _avisa_ct = boton_whatsapp(
+                                "Enviar WhatsApp", get_whatsapp_link(item['Celular'], msg_final),
+                                key=f"wa_anual_{item['Documento']}", hecho=_ya_ct,
+                                al_abrir=(functools.partial(_marcar_escrito, item["Documento"],
+                                                            MOTIVO_CONTROL, nombre_corto)
+                                          if _hay_contactos else None),
+                                ayuda="Abre WhatsApp con el mensaje y anota que se le escribió.")
                         if _hay_contactos:
-                            if ya_escrito(_fila_ct, MOTIVO_CONTROL, hoy.date()):
+                            if _ya_ct:
                                 c3.caption(_quien_escribio(_fila_ct))
                             else:
                                 if _fila_ct:
                                     c3.caption(f"Se le escribió el {dia_co(_fila_ct.get('cuando')):%d/%m/%Y}")
-                                c3.button("✅ Ya le escribí", width="stretch",
-                                          key=f"escrito_anual_{item['Documento']}",
-                                          on_click=_marcar_escrito,
-                                          args=(item["Documento"], MOTIVO_CONTROL, nombre_corto))
+                                if not _avisa_ct:
+                                    c3.button("✅ Ya le escribí", width="stretch",
+                                              key=f"escrito_anual_{item['Documento']}",
+                                              on_click=_marcar_escrito,
+                                              args=(item["Documento"], MOTIVO_CONTROL, nombre_corto))
                     else:
                         c3.button("💬 Enviar WhatsApp", disabled=True, width="stretch",
                                   key=f"wa_off_anual_{item['Documento']}", help="Sin celular registrado")
@@ -13271,18 +13521,25 @@ elif modulo == "📅 CRM y Fidelización":
                     c1.caption(f"{cuando_cumple(c['dias'])} ({c['nacimiento']:%d/%m}) · "
                                f"Cédula: {c['documento']}")
                     c2.markdown(f"📱 Cel: `{c['celular'] or '—'}`")
+                    _fila_cu = _ult_cumple.get(str(c["documento"])) if _hay_contactos else None
+                    _ya_cu = _hay_contactos and ya_escrito(_fila_cu, MOTIVO_CUMPLE, hoy.date())
+                    _avisa_cu = False
                     if c["celular"]:
-                        c3.link_button("🎁 Enviar Felicitación",
-                                       get_whatsapp_link(c["celular"], msg_cumple),
-                                       width="stretch")
+                        with c3:
+                            _avisa_cu = boton_whatsapp(
+                                "🎁 Enviar felicitación", get_whatsapp_link(c["celular"], msg_cumple),
+                                key=f"wa_cumple_{c['documento']}", hecho=_ya_cu,
+                                al_abrir=(functools.partial(_marcar_escrito, c["documento"],
+                                                            MOTIVO_CUMPLE, nombre_corto)
+                                          if _hay_contactos else None),
+                                ayuda="Abre WhatsApp con la felicitación y anota que se le escribió.")
                     else:
                         c3.button("🎁 Enviar Felicitación", disabled=True, width="stretch",
                                   key=f"wa_off_cumple_{c['documento']}", help="Sin celular registrado")
                     if _hay_contactos and c["celular"]:
-                        _fila_cu = _ult_cumple.get(str(c["documento"]))
-                        if ya_escrito(_fila_cu, MOTIVO_CUMPLE, hoy.date()):
+                        if _ya_cu:
                             c3.caption(_quien_escribio(_fila_cu))
-                        else:
+                        elif not _avisa_cu:
                             c3.button("✅ Ya le escribí", width="stretch",
                                       key=f"escrito_cumple_{c['documento']}",
                                       on_click=_marcar_escrito,
@@ -13356,20 +13613,28 @@ elif modulo == "📅 CRM y Fidelización":
                     pc2.markdown(f"Debe **${format_currency_co(c['saldo'])}**")
                     pc2.caption(f"de ${format_currency_co(c['total'])} · 📱 {_cel_c or '—'}")
                     if _cel_c:
-                        pc3.link_button("💬 Recordarle por WhatsApp",
-                                        get_whatsapp_link(_cel_c, _msg_c),
-                                        width="stretch")
-                        if _hay_contactos and c["documento"]:
-                            _fila_c = _ult_cobro.get(c["documento"])
-                            if ya_escrito(_fila_c, MOTIVO_COBRO, hoy.date()):
+                        _anota_c = _hay_contactos and bool(c["documento"])
+                        _fila_c = _ult_cobro.get(c["documento"]) if _anota_c else None
+                        _ya_c = _anota_c and ya_escrito(_fila_c, MOTIVO_COBRO, hoy.date())
+                        with pc3:
+                            _avisa_c = boton_whatsapp(
+                                "Recordarle por WhatsApp", get_whatsapp_link(_cel_c, _msg_c),
+                                key=f"wa_cobro_{c['numero_factura']}", hecho=_ya_c,
+                                al_abrir=(functools.partial(_marcar_escrito, c["documento"],
+                                                            MOTIVO_COBRO, _corto_c)
+                                          if _anota_c else None),
+                                ayuda="Abre WhatsApp con el recordatorio y anota que se le escribió.")
+                        if _anota_c:
+                            if _ya_c:
                                 pc3.caption(_quien_escribio(_fila_c))
                             else:
                                 if _fila_c:
                                     pc3.caption(f"Se le escribió el {dia_co(_fila_c.get('cuando')):%d/%m/%Y}")
-                                pc3.button("✅ Ya le escribí", width="stretch",
-                                           key=f"escrito_cobro_{c['numero_factura']}",
-                                           on_click=_marcar_escrito,
-                                           args=(c["documento"], MOTIVO_COBRO, _corto_c))
+                                if not _avisa_c:
+                                    pc3.button("✅ Ya le escribí", width="stretch",
+                                               key=f"escrito_cobro_{c['numero_factura']}",
+                                               on_click=_marcar_escrito,
+                                               args=(c["documento"], MOTIVO_COBRO, _corto_c))
                     else:
                         pc3.button("💬 Recordarle por WhatsApp", disabled=True,
                                    width="stretch",
@@ -15766,8 +16031,9 @@ elif modulo == "⚕️ Dirección Científica":
         # siguiente. Se avisa de TODOS los meses con consultas y sin RIPS
         # generado: antes solo se miraba el mes anterior, y los que se
         # quedaron atrás dejaban de aparecer aunque se siguieran debiendo.
+        _sin_rips_dc = []
         if _hay_rips_dc and tabla_existe("rips_reportados"):
-            _sin_rips = meses_sin_rips(
+            _sin_rips = _sin_rips_dc = meses_sin_rips(
                 {dia(h["fecha"]).strftime("%Y-%m") for h in _consultas_dc if dia(h.get("fecha"))},
                 {r.get("periodo") for r in _registros_dc("rips_reportados")}, _hoy_dc)
             if _sin_rips:
@@ -15791,6 +16057,25 @@ elif modulo == "⚕️ Dirección Científica":
             _pend_dc.append(("error" if date.fromisoformat(_vence_v) < _hoy_dc else "warning",
                              f"🏥 La inscripción en el REPS vence el "
                              f"{date.fromisoformat(_vence_v):%d/%m/%Y}."))
+        # ¿Lista para la visita? Lo que la Secretaría de Salud revisa y la
+        # app lleva, punto por punto, con lo que ya está en orden también:
+        # los pendientes de abajo dicen qué falta; esto, cuánto falta.
+        if _hay_reg_dc:
+            _prep_dc = preparacion_visita(
+                _hoy_dc, datos_direccion_cientifica(), _equipos_dc, _mant_dc, _san_dc, _cap_dc,
+                _quejas_dc, _tv_dc, _sin_rips_dc, _sin_cc_dc, _sin_lab_dc, list(_sin_rs_dc))
+            _n_ok_dc = sum(1 for _, _e, *_ in _prep_dc if _e == PREP_OK)
+            with st.container(key="visita_dc"):
+                with st.expander(f"🏁 **¿Lista para la visita de la Secretaría de Salud?** · "
+                                 f"{_n_ok_dc} de {len(_prep_dc)} en orden"):
+                    st.progress(_n_ok_dc / len(_prep_dc))
+                    st.caption("Lo que se revisa de la Resolución 4396 de 2008 y la app lleva. "
+                               "Sale solo de lo que está registrado.")
+                    for _nom_p, _est_p, _det_p, _donde_p in _prep_dc:
+                        _ic_p = "✅" if _est_p == PREP_OK else "⚠️" if _est_p == PREP_ATENCION else "❌"
+                        st.markdown(f"{_ic_p} **{_nom_p}** · {_det_p}"
+                                    + (f"  \n<small>→ {_donde_p}</small>" if _donde_p and _est_p != PREP_OK
+                                       else ""), unsafe_allow_html=True)
         if _pend_dc:
             with st.container(key="pendientes_dc"):
                 st.markdown(f"**📌 {len(_pend_dc)}{pl(len(_pend_dc), ' pendiente(s)')}**")

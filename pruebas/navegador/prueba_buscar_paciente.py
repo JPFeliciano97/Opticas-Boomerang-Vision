@@ -11,9 +11,12 @@ sale como siempre, y si es uno solo se abre directo. Además, ahora:
   · si hay una coincidencia exacta, se abre y los parecidos quedan a
     mano en un desplegable, por si era otra persona;
   · «Ver» abre el historial del que se elija.
+  · En Nueva Venta, sin cédula: los atendidos hoy en el consultorio sin
+    venta salen a un toque; y con letras se busca por el nombre.
 Los nombres y números son inventados.
 """
 import asyncio
+import datetime
 import json
 import pathlib
 import re
@@ -42,6 +45,12 @@ def base(carpeta):
          "cedula": None, "celular": "3104445566", "celular_norm": "3104445566",
          "descripcion": "MONTURA Y LENTES", "formula": "OD:-1,00 OI:-1,00", "estado": "ENTREGADO"},
     ]
+    # KAREN se atendió hoy y aún no compra.
+    ahora = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-5)))
+    db["historias_clinicas"].append(dict(
+        db["historias_clinicas"][0], id_consulta=99001, paciente_documento="52998877",
+        fecha=ahora.replace(hour=9, minute=15, second=0, microsecond=0).isoformat(),
+        nombre_legado=None, celular_legado=None))
     ruta = pathlib.Path(carpeta) / "buscar.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
     return ruta
@@ -131,6 +140,27 @@ async def main(url):
         await lateral.get_by_role("button", name=re.compile("Óptica y Facturación")).click()
         await quieta(pg)
         caja = pg.get_by_label("🔍 Buscar Cédula del Paciente:")
+        hoy_btn = pg.locator(".st-key-nv_hoy_52998877 button")
+        ok("Nueva Venta, sin escribir nada: el atendido hoy en el consultorio, a un toque",
+           await hoy_btn.count() == 1 and "KAREN LOPEZ QUINTERO · 09:15" in await hoy_btn.inner_text(),
+           await pg.locator(".st-key-nv_atendidos_hoy").inner_text()
+           if await pg.locator(".st-key-nv_atendidos_hoy").count() else "sin atendidos")
+        await hoy_btn.click()
+        await quieta(pg)
+        ok("al tocarlo, queda su cédula en el buscador", await caja.input_value() == "52998877")
+        await caja.fill("rodriguez maria")
+        await caja.press("Enter")
+        await quieta(pg)
+        por_nombre = pg.locator(".st-key-nv_nom_1033445566 button")
+        ok("con letras busca por el nombre, en cualquier orden", await por_nombre.count() == 1
+           and "solo debe contener números" not in await pg.inner_text('[data-testid="stMain"]'))
+        await por_nombre.click()
+        await quieta(pg)
+        ok("y al elegirlo queda su cédula", await caja.input_value() == "1033445566")
+        await caja.fill("zzzqqq")
+        await caja.press("Enter")
+        await quieta(pg)
+        ok("un nombre que no está lo dice", "No hay ningún paciente con" in await pg.inner_text('[data-testid="stMain"]'))
         await caja.fill("1033445567")
         await caja.press("Enter")
         await quieta(pg)
@@ -160,6 +190,21 @@ async def main(url):
         ok("al elegirla, carga su ficha en Admisión",
            await pg.get_by_label("Documento *").input_value() == "1033445566"
            and await pg.get_by_label("Nombre Completo *").input_value() == "MARIA ALEJANDRA RODRIGUEZ GOMEZ")
+        # Sin la cédula, por el nombre.
+        await cargar.fill("quintero karen")
+        await cargar.press("Enter")
+        await quieta(pg)
+        await pg.locator('[data-testid="stMain"]').get_by_role("button", name="Buscar").first.click()
+        await quieta(pg)
+        por_nombre = pg.locator(".st-key-cons_usar_doc_52998877 button")
+        ok("Consultorio: con letras busca por el nombre y la ofrece",
+           await por_nombre.count() == 1
+           and "en el nombre: elige el que es" in await pg.inner_text('[data-testid="stMain"]'))
+        if await por_nombre.count():
+            await por_nombre.click()
+            await quieta(pg)
+        ok("al elegirla, carga su ficha",
+           await pg.get_by_label("Documento *").input_value() == "52998877")
         print("\n== CRM › Directorio ==")
         await lateral.get_by_role("button", name=re.compile("CRM")).click()
         await quieta(pg)

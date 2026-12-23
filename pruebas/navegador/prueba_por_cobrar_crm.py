@@ -6,7 +6,8 @@ CRM › 💰 Por cobrar: a quién hay que recordarle un saldo.
   · Primero las gafas ya entregadas, y dentro de cada paso la deuda
     más vieja.
   · El WhatsApp lleva el número de la factura y el saldo.
-  · «Ya le escribí» queda anotado (motivo COBRO) y la tarjeta lo dice.
+  · El botón de WhatsApp, al tocarlo, deja anotado el recordatorio
+    (motivo COBRO) y la tarjeta lo dice.
   · La plantilla se edita en Configuración.
 """
 import asyncio
@@ -27,7 +28,10 @@ from comun import (DATOS, app_corriendo, datos_actuales, entrar,  # noqa: E402
 async def main(url):
     async with async_playwright() as p:
         nav = await p.chromium.launch(executable_path=exige_navegador())
-        pg = await nav.new_page(viewport={"width": 1450, "height": 1300})
+        ctx = await nav.new_context(viewport={"width": 1450, "height": 1300})
+        pg = await ctx.new_page()
+        # WhatsApp se abre en otra pestaña: se cierra.
+        ctx.on("page", lambda pag: asyncio.ensure_future(pag.close()))
         errores = []
         pg.on("pageerror", lambda e: errores.append(str(e)))
         await entrar(pg, url)
@@ -62,10 +66,11 @@ async def main(url):
            primero[-140:])
 
         antes = len(datos_actuales().get("contactos_crm", []))
-        await pg.get_by_role("button", name="✅ Ya le escribí").first.click()
+        await pg.locator('[class*="st-key-wa_cobro_"] a.wa').first.click()
+        await quieta(pg)
         await quieta(pg)
         filas = datos_actuales().get("contactos_crm", [])
-        ok("«Ya le escribí» queda anotado como cobro",
+        ok("el toque en WhatsApp queda anotado como cobro",
            len(filas) == antes + 1 and filas[-1].get("motivo") == "COBRO", str(filas[-1:]))
         ok("y la tarjeta lo dice", "Le escribió" in await pg.inner_text('[data-testid="stMain"]'))
 

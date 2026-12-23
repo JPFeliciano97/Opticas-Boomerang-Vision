@@ -115,4 +115,48 @@ ok("la tabla, lo más reciente primero y legible",
    [x["Fecha"] for x in filas] == ["21/12/2026", "10/12/2026", "01/06/2026"]
    and filas[0]["Qué se hizo"] == "Limpieza y desinfección", filas[0])
 
+print("\n== ¿lista para la visita de la Secretaría? ==")
+from nucleo.registros import ATENCION, CLASIFICACIONES, FALTA, OK, preparacion_visita  # noqa: E402
+hoy = datetime.date(2026, 12, 23)
+vacio = preparacion_visita(hoy, {}, [], [], [], [], [], [])
+ok("once puntos, cada uno con su estado y dónde se arregla",
+   len(vacio) == 11 and all(len(x) == 4 for x in vacio), vacio)
+_est = {n: e for n, e, *_ in vacio}
+ok("sin nada registrado, faltan los registros de la óptica",
+   all(_est[n] == FALTA for n in ("Inscripción en el REPS", "Los 8 equipos mínimos",
+                                  "Calibración y mantenimiento", "Limpieza y desinfección",
+                                  "Control de plagas", "Capacitación del personal")), _est)
+ok("sin quejas ni eventos, esos registros están en orden (vacíos no es un problema)",
+   _est["Quejas y reclamos"] == OK and _est["Tecnovigilancia"] == OK, _est)
+_equipos = [{"id": i, "nombre": n, "frecuencia_meses": 12} for i, (n, _) in enumerate(EQUIPOS_MINIMOS_OPTICA, 1)]
+_mant = [{"equipo_id": e["id"], "fecha": "2026-12-01", "tipo": "CALIBRACIÓN"} for e in _equipos]
+lleno = preparacion_visita(
+    hoy, {"director": "X", "tarjeta_profesional": "1", "codigo_reps": "2", "reps_vence": "2028-01-01"},
+    _equipos, _mant, al_dia + [{"tipo": LIMPIEZA, "fecha": "2026-12-22"}],
+    [{"fecha": "2026-06-01", "tema": "Bioseguridad", "asistentes": "Todos"}], [], [])
+_est2 = {n: (e, d) for n, e, d, _ in lleno}
+ok("con todo registrado y al día, todo en orden",
+   all(e == OK for e, _ in _est2.values()), {n: v for n, v in _est2.items() if v[0] != OK})
+ok("el REPS que vence en menos de 60 días pide atención",
+   dict((n, e) for n, e, *_ in preparacion_visita(
+       hoy, {"director": "X", "tarjeta_profesional": "1", "codigo_reps": "2", "reps_vence": "2027-01-15"},
+       [], [], [], [], [], []))["Inscripción en el REPS"] == ATENCION)
+_sc = dict((n, (e, d)) for n, e, d, _ in preparacion_visita(
+    hoy, {}, [], [], [], [], [{"fecha": "2026-11-01", "tipo": "QUEJA"}], [],
+    meses_rips_pendientes=["2026-11"], entregados_sin_control=["5600"], sin_laboratorio=["5596"],
+    labs_sin_registro=["QARZO"]))
+_ev_plazo = [{"fecha_evento": "2026-12-22", "clasificacion": CLASIFICACIONES[0]}]
+ok("un evento serio aún en plazo pide atención; ya vencido, falta",
+   dict((n, e) for n, e, *_ in preparacion_visita(
+       hoy, {}, [], [], [], [], [], [{**_ev_plazo[0], "fecha_evento": "2026-12-23"}]))["Tecnovigilancia"]
+   == ATENCION
+   and dict((n, e) for n, e, *_ in preparacion_visita(
+       hoy, {}, [], [], [], [], [], [{**_ev_plazo[0], "fecha_evento": "2026-11-01"}]))["Tecnovigilancia"]
+   == FALTA)
+ok("lo que falta se dice con su número",
+   _sc["Quejas y reclamos"][0] == FALTA and _sc["RIPS"][1] == "Falta 1 mes."
+   and "1 entregado sin control" in _sc["Control de calidad de los lentes"][1]
+   and "1 sin laboratorio" in _sc["Control de calidad de los lentes"][1]
+   and "QARZO" in _sc["Registro sanitario de los lentes"][1], _sc)
+
 terminar()
