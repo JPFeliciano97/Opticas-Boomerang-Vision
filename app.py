@@ -8578,6 +8578,20 @@ elif modulo == "🛍️ Óptica y Facturación":
                 if _uc3.button("✕", key="cerrar_cobro_recien", help="Cerrar este aviso"):
                     st.session_state.pop("ultimo_cobro", None)
                     st.rerun()
+                # El recibo del pago, por WhatsApp.
+                _cel_cb = celular_limpio(_ult_cobro.get("tel"))
+                if len(_cel_cb) == 10:
+                    _nom_cb = str(_ult_cobro.get("nombre") or "").strip().split(" ")[0].capitalize()
+                    st.link_button(
+                        "📲 Enviar el recibo por WhatsApp",
+                        get_whatsapp_link(_cel_cb, " ".join((
+                            f"¡Hola {_nom_cb}! Te saludamos de Boomerang Visión. Recibimos tu pago "
+                            f"de ${format_currency_co(_ult_cobro['monto'])} a la factura N° "
+                            f"{formatear_numero_factura_display(_ult_cobro['numero'])}. "
+                            + (f"Te queda un saldo de ${format_currency_co(_ult_cobro['saldo'])}."
+                               if _ult_cobro["saldo"] > 0 else "Tu factura quedó pagada.")
+                            + " ¡Muchas gracias!").split())),
+                        width="stretch")
         fac_search = st.text_input("Escribe el N° de Factura o Cédula a buscar:", key="fac_search_input").upper()
         if fac_search:
             # Cubre tanto factura corta ("2385") como formato legado completo
@@ -8717,7 +8731,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                         
                         st.session_state.global_toast = f"Pago registrado. Nuevo saldo: ${format_currency_co(nuevo_saldo)} | Estado: {nuevo_est_recaudo}"
                         st.session_state.ultimo_cobro = {"numero": fac_pen["numero_factura"],
-                                                         "monto": int(monto_rec), "saldo": int(nuevo_saldo)}
+                                                         "monto": int(monto_rec), "saldo": int(nuevo_saldo),
+                                                         # Para el recibo por WhatsApp.
+                                                         "nombre": fac_pen.get("titular_nombre"),
+                                                         "tel": fac_pen.get("titular_tel")}
                         st.session_state.trigger_clear_recaudo = True
                         limpiar_cache_datos()
                         st.rerun()
