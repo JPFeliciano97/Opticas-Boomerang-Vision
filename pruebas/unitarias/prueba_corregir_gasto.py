@@ -115,24 +115,26 @@ ok("y el valor como número entero", fila["monto"] == 160000 and isinstance(fila
 ok("la devolución SÍ cuenta en el cuadre: es dinero que sale de la gaveta",
    len(gastos_que_cuentan([dict(GASTO, categoria_gasto=CATEGORIA_DEVOLUCION)])) == 1)
 
-print("\n== pagos fijos del mes pasado que este mes no aparecen ==")
+print("\n== pagos fijos de los meses anteriores que este mes no aparecen ==")
 from nucleo.gastos import fijos_sin_pagar  # noqa: E402
-_pasado = [
-    {"descripcion": "ARRIENDO LOCAL", "monto": 2095000, "categoria_gasto": "ARRIENDO Y ADMINISTRACION"},
-    {"descripcion": "ENEL", "monto": 239550, "categoria_gasto": "SERVICIOS PUBLICOS"},
-    {"descripcion": "Agua  y alcantarillado", "monto": 80000, "categoria_gasto": "SERVICIOS PUBLICOS"},
-    {"descripcion": "NOMINA ROSA", "monto": 400000, "categoria_gasto": "NOMINA"},
-    {"descripcion": "LABORATORIO QARZO FACT 1", "monto": 90000, "categoria_gasto": "LABORATORIO Y PROVEEDORES"},
+_ant = [
+    {"descripcion": "ARRIENDO LOCAL", "monto": 2095600, "categoria_gasto": "ARRIENDO Y ADMINISTRACION", "fecha_gasto": "2026-10-05T10:00:00-05:00"},
+    {"descripcion": "ARRIENDO LOCAL", "monto": 2095000, "categoria_gasto": "ARRIENDO Y ADMINISTRACION", "fecha_gasto": "2026-11-05T10:00:00-05:00"},
+    {"descripcion": "ENEL", "monto": 239550, "categoria_gasto": "SERVICIOS PUBLICOS", "fecha_gasto": "2026-10-20T10:00:00-05:00"},
+    {"descripcion": "Agua  y alcantarillado", "monto": 80000, "categoria_gasto": "SERVICIOS PUBLICOS", "fecha_gasto": "2026-11-12T10:00:00-05:00"},
+    {"descripcion": "NOMINA ROSA", "monto": 400000, "categoria_gasto": "NOMINA", "fecha_gasto": "2026-11-15T10:00:00-05:00"},
+    {"descripcion": "LABORATORIO QARZO FACT 1", "monto": 90000, "categoria_gasto": "LABORATORIO Y PROVEEDORES", "fecha_gasto": "2026-11-15T10:00:00-05:00"},
     {"descripcion": "CUOTA COOPERATIVA", "monto": 180000, "categoria_gasto": "OBLIGACIONES FINANCIERAS",
-     "estado": "ANULADO"},
+     "estado": "ANULADO", "fecha_gasto": "2026-11-15T10:00:00-05:00"},
 ]
-_este = [{"descripcion": "enel", "monto": 250000, "categoria_gasto": "SERVICIOS PUBLICOS"}]
-_pend = fijos_sin_pagar(_pasado, _este)
-ok("el arriendo y el agua faltan; ENEL ya está (aunque en minúsculas)",
-   [c for c, _, _ in _pend] == ["ARRIENDO LOCAL", "AGUA Y ALCANTARILLADO"], str(_pend))
-ok("con lo del mes pasado", _pend[0][1] == 2095000)
-ok("ni la nómina, ni el laboratorio, ni lo anulado", not any(
-   c in ("NOMINA ROSA", "LABORATORIO QARZO FACT 1", "CUOTA COOPERATIVA") for c, _, _ in _pend))
-ok("con todo pagado, nada", fijos_sin_pagar(_pasado, _pasado) == [])
+_este = [{"descripcion": "agua y alcantarillado", "monto": 85000, "categoria_gasto": "SERVICIOS PUBLICOS"}]
+_pend = fijos_sin_pagar(_ant, _este)
+ok("faltan el arriendo (con lo de noviembre) y la luz (de octubre, cada dos meses)",
+   _pend == [("ARRIENDO LOCAL", 2095000, "ARRIENDO Y ADMINISTRACION", "2026-11"),
+             ("ENEL", 239550, "SERVICIOS PUBLICOS", "2026-10")], str(_pend))
+ok("el agua ya está (aunque en minúsculas); ni nómina, ni laboratorio, ni lo anulado", not any(
+   c in ("AGUA Y ALCANTARILLADO", "NOMINA ROSA", "LABORATORIO QARZO FACT 1", "CUOTA COOPERATIVA")
+   for c, _, _, _ in _pend))
+ok("con todo pagado, nada", fijos_sin_pagar(_ant, _ant) == [])
 
 terminar()

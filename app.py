@@ -10469,15 +10469,17 @@ elif modulo == "💵 Caja":
         ultimo_dia = calendar.monthrange(anio_gm, mes_num_gm)[1]
         fin_mes = f"{mes_sel_gm}-{ultimo_dia:02d}T23:59:59-05:00"
 
-        # Del mes en curso: los pagos fijos del mes pasado (arriendo,
-        # servicios, cuotas) que este mes todavía no aparecen.
+        # Del mes en curso: los pagos fijos de los dos meses anteriores
+        # (arriendo, servicios, cuotas; dos, por los recibos que llegan cada
+        # dos meses) que este mes todavía no aparecen.
         if mes_sel_gm == hoy_gm.strftime("%Y-%m"):
             _mes_ant = (hoy_gm.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
             _ult_ant = calendar.monthrange(int(_mes_ant[:4]), int(_mes_ant[5:7]))[1]
+            _mes_ant2 = (hoy_gm.replace(day=1) - timedelta(days=1)).replace(day=1) - timedelta(days=1)
             try:
-                _cols_fij = "descripcion,monto,categoria_gasto,estado"
+                _cols_fij = "descripcion,monto,categoria_gasto,estado,fecha_gasto"
                 _fijos = fijos_sin_pagar(
-                    consulta("gastos_caja", (("gte", "fecha_gasto", f"{_mes_ant}-01T00:00:00-05:00"),
+                    consulta("gastos_caja", (("gte", "fecha_gasto", f"{_mes_ant2:%Y-%m}-01T00:00:00-05:00"),
                                              ("lte", "fecha_gasto", f"{_mes_ant}-{_ult_ant:02d}T23:59:59-05:00")),
                              columnas=_cols_fij, todas=True),
                     consulta("gastos_caja", (("gte", "fecha_gasto", inicio_mes),
@@ -10488,13 +10490,14 @@ elif modulo == "💵 Caja":
                 reportar_fallo("revisar los pagos fijos del mes", _e_fij, aviso=False)
             if _fijos:
                 with st.container(border=True, key="fijos_sin_pagar"):
-                    st.markdown(f"**📌 Del mes pasado, todavía no aparecen en "
+                    st.markdown(f"**📌 Pagos fijos que todavía no aparecen en "
                                 f"{nombre_mes(mes_sel_gm).split()[0].lower()}:**")
                     st.markdown("\n".join(
                         f"- {c.capitalize()} · ${format_currency_co(m)} en "
-                        f"{nombre_mes(_mes_ant).split()[0].lower()}" for c, m, _ in _fijos))
-                    st.caption("Arriendo, servicios y cuotas, por su concepto. Si ya se pagó "
-                               "con otro nombre, no pasa nada: es solo un recordatorio.")
+                        f"{nombre_mes(mes).split()[0].lower()}" for c, m, _, mes in _fijos))
+                    st.caption("Arriendo, servicios y cuotas de los dos meses anteriores (hay "
+                               "recibos que llegan cada dos meses), por su concepto. Si ya se "
+                               "pagó o se anotó con otro nombre, no pasa nada: es solo un recordatorio.")
 
         gastos_mes = gastos_que_cuentan(consulta(
             "gastos_caja", (("eq", "tipo_gasto", "MENSUAL"),
