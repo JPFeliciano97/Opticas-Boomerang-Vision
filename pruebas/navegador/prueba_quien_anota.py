@@ -136,6 +136,10 @@ async def main(url):
         ok("se guarda con quién lo anotó", len(g_nuevos) == 1 and g_nuevos[0].get("registrado_por") == usuario,
            str([g.get("registrado_por") for g in g_nuevos]))
 
+        ok("y la lista para corregir gastos dice quién lo anotó",
+           f"PARQUEADERO QUIEN" in await pg.inner_text("body")
+           and f"✍️ {usuario}" in await pg.inner_text("body"))
+
         print("\n== los movimientos de Caja ==")
         await pg.get_by_role("tab", name=re.compile("Resumen")).click()
         await quieta(pg)

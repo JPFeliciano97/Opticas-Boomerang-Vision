@@ -10273,7 +10273,8 @@ elif modulo == "💵 Caja":
                                  f"· {fecha_g} · {'📅 Mensual' if tipo_actual == 'MENSUAL' else '🗓️ Diario'}"
                                  + (f" · 🏷️ {cat_actual}" if hay_categoria else "")
                                  + (" · 🔗 pago a laboratorio"
-                                    if str(_gid) in _ids_pago_lab else ""))
+                                    if str(_gid) in _ids_pago_lab else "")
+                                 + (f" · ✍️ {g['registrado_por']}" if g.get("registrado_por") else ""))
 
                     if _gid is not None and st.session_state.get("gasto_editando") == _gid:
                         _editor_de_gasto(g, _enlazado)
