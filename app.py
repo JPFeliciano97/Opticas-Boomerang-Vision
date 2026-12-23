@@ -6840,16 +6840,21 @@ elif modulo == "🛍️ Óptica y Facturación":
         # escrito) y la pantalla elegida sube justo bajo los atajos.
         with st.container(key="bf_buscador"):
             st.markdown("### 🔍 Buscar una Factura")
-            st.caption("Por número, cédula o nombre. Al encontrarla, elige qué hacer con ella "
-                       "y se abre aquí debajo con la factura ya cargada.")
+            st.caption("Por número, cédula, nombre o celular. Al encontrarla, elige qué hacer "
+                       "con ella y se abre aquí debajo con la factura ya cargada.")
             _q_bf = _sanitizar_para_filtro_postgrest(
                 st.text_input("N° de factura, cédula o nombre", key="bf_q",
-                              placeholder="Ej: 5430, 1020304050 o PEREZ")).upper()
+                              placeholder="Ej: 5430, 1020304050, PEREZ o 3001234567")).upper()
             if _q_bf:
                 _conds_bf = filtro_busqueda_factura(_q_bf) + [
                     f"paciente_documento.eq.{_q_bf}", f"titular_doc.eq.{_q_bf}"]
                 if len(_q_bf) >= 3 and not _q_bf.isdigit():
                     _conds_bf.append(f"titular_nombre.ilike.*{_q_bf}*")
+                # Por el celular, que es lo que muchos dan primero (con o sin
+                # espacios; desde 7 cifras, para no confundirlo con un N°).
+                _tel_bf = solo_cifras(_q_bf)
+                if len(_tel_bf) >= 7 and _tel_bf == _q_bf.replace(" ", ""):
+                    _conds_bf.append(f"titular_tel.ilike.*{_tel_bf}*")
                 try:
                     # Con caché: se leía en cada clic mientras la factura
                     # encontrada estaba en pantalla.

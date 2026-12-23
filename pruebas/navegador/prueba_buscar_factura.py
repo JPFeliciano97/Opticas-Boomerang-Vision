@@ -45,7 +45,7 @@ def fabricar_base():
                                               (ANULADA, 100000, "ANULADA")]):
         db["ventas_facturacion"].append(dict(
             molde, numero_factura=num, titular_nombre="RAMIRO QUINTERO",
-            titular_doc="1099887766", paciente_documento="1099887766",
+            titular_doc="1099887766", paciente_documento="1099887766", titular_tel="3157778899",
             total=500000, abono=abono, saldo=500000 - abono, estado=estado,
             laboratorio="FALCON", estado_lab="Recibido en Óptica",
             fecha_venta=(HOY - datetime.timedelta(days=3 + i)).strftime("%Y-%m-%dT10:00:00-05:00")))
@@ -112,6 +112,11 @@ async def main(url):
         tarjeta = await pg.locator(f".st-key-bf_card_{ANULADA}").inner_text()
         ok("la anulada sale marcada y sin acciones",
            "ANULADA" in tarjeta and await pg.locator(f".st-key-bf_anular_{ANULADA}").count() == 0, tarjeta)
+
+        await buscar(pg, "315 777 8899")
+        ok("por el celular (con espacios) también salen",
+           all([await pg.locator(f".st-key-bf_card_{n}").count() == 1
+                for n in (CON_SALDO, PAGADA, ANULADA)]))
 
         print("\n== cada acción lleva a su pestaña ==")
         await buscar(pg, CON_SALDO)
