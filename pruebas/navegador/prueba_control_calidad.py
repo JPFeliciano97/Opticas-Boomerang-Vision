@@ -3,7 +3,10 @@ El formato de control de calidad se llena solo; lo único que se escribe
 es el lote.
 
   · El registro sanitario se anota una vez por laboratorio, en
-    Configuración › Laboratorios.
+    Configuración › Laboratorios, junto con su fabricante (con su
+    domicilio) y los nombres comerciales más usados de sus lentes.
+  · En la ventana del control, el fabricante del laboratorio ya viene
+    puesto y sus nombres comerciales salen para escoger.
   · En Control de Trabajos, cada tarjeta dice en una fila el laboratorio,
     el N° de orden y cómo va el control de calidad; el control se llena
     en su propia ventana: nombre comercial, fabricante, material, lote y
@@ -14,6 +17,9 @@ es el lote.
   · «No cumple» pide qué no cumple y devuelve el trabajo al laboratorio.
   · Sin el control aprobado no se entrega (Res. 4396 de 2008, 10.1 f):
     ni con el botón, ni con el estado a mano; aprobado, sí.
+  · Arriba se avisa de los lentes en la óptica que esperan su control,
+    con un botón para ver solo esos; Dirección Científica lo tiene en sus
+    pendientes. Al aprobarlo (o devolverlo) sale de la cuenta.
   · Dirección Científica cuenta entregadas con control y devueltas, y da
     los formatos del mes en un PDF.
 """
@@ -30,6 +36,8 @@ import openpyxl
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from nucleo.calidad import esperan_control  # noqa: E402
 from comun import (DATOS, app_corriendo, carpeta_salida, entrar, exige_navegador,  # noqa: E402
                    ok, quieta, terminar, texto_de_pdf)
 
@@ -42,7 +50,7 @@ REGISTRO = "INVIMA 2019DM-0012345"
 def base(carpeta):
     db = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
     for l in db["laboratorios"]:
-        l["registro_sanitario"] = None
+        l.update(registro_sanitario=None, fabricante=None, nombres_comerciales=[])
     for v in db["ventas_facturacion"]:
         if v["numero_factura"] in (BUENO, MALO):
             v.update(laboratorio="FALCON", numero_orden_lab="ORD-" + v["numero_factura"],
@@ -74,6 +82,17 @@ async def buscar(pg, num):
     await quieta(pg)
 
 
+def esperados(app):
+    """Los lentes que esperan su control, con la misma regla de la app."""
+    from nucleo.calidad import ultimo_por_factura
+    ventas = [v for v in app.tabla("ventas_facturacion") if v.get("estado") != "ANULADA"
+              and not str(v["numero_factura"]).startswith("MEN-")]
+    return esperan_control(ventas, ultimo_por_factura(app.tabla("control_calidad")))
+
+
+AVISO = re.compile(r"🔍\s*(\d+) lentes? en la óptica esperan? su control de calidad")
+
+
 async def main(url, app):
     async with async_playwright() as p:
         nav = await p.chromium.launch(executable_path=exige_navegador())
@@ -91,21 +110,69 @@ async def main(url, app):
         ok("dice qué laboratorio no tiene registro sanitario", "Sin registro sanitario" in await texto(pg))
         falcon = next(l for l in app.tabla("laboratorios") if l["nombre"] == "FALCON")["id"]
         tarjeta = pg.locator(f".st-key-tarjeta_lab_{falcon}")
-        await tarjeta.get_by_role("button", name=re.compile("Registro sanitario")).click()
+        await tarjeta.get_by_role("button", name=re.compile("Lentes y registro")).click()
         await pg.wait_for_timeout(400)
         caja = pg.locator(f".st-key-rs_lab_{falcon} input")
         await caja.fill(REGISTRO.lower())
         await caja.press("Tab")
         await quieta(pg)
+        # Su fabricante (uno a uno), el domicilio y los nombres comerciales.
+        await pg.locator(f".st-key-fab_lab_{falcon}").get_by_role("combobox").first.click()
+        await pg.get_by_role("option", name="ESSILOR", exact=True).click()
+        await quieta(pg)
+        dom = pg.locator(f".st-key-dom_lab_{falcon}_ESSILOR input")
+        await dom.fill("Calle Falsa 123, Bogotá")
+        await dom.press("Tab")
+        await quieta(pg)
+        for nombre in ("varilux comfort max", "crizal sapphire"):
+            caja_nc = pg.locator(f".st-key-nc_lab_{falcon} input")
+            await caja_nc.fill(nombre)
+            await caja_nc.press("Enter")
+            await quieta(pg)
         await pg.locator(f".st-key-btn_rs_{falcon} button").click()
         await quieta(pg)
         lab = next(l for l in app.tabla("laboratorios") if l["nombre"] == "FALCON")
         ok("queda guardado en el laboratorio", lab.get("registro_sanitario") == REGISTRO,
            str(lab.get("registro_sanitario")))
+        ok("con su fabricante y sus nombres comerciales", lab.get("fabricante") == "ESSILOR"
+           and lab.get("nombres_comerciales") == ["VARILUX COMFORT MAX", "CRIZAL SAPPHIRE"], str(lab))
+        conf = next((c for c in app.tabla("configuracion") if c.get("clave") == "fabricantes_lentes"), {})
+        ok("y el domicilio del fabricante, una vez para todos sus laboratorios",
+           json.loads(conf.get("valor") or "{}").get("ESSILOR") == "Calle Falsa 123, Bogotá", str(conf))
+        ok("la tarjeta lo dice", "Fabricante: ESSILOR" in await tarjeta.inner_text()
+           and "VARILUX COMFORT MAX" in await tarjeta.inner_text(), await tarjeta.inner_text())
+        ok("con rastro en el historial", any(
+            h.get("registro") == "FALCON" and h.get("campo") == "nombres_comerciales"
+            and h.get("despues") == "VARILUX COMFORT MAX, CRIZAL SAPPHIRE" for h in app.tabla("historial_cambios")))
 
-        print("\n== en Control de Trabajos: la fila y la ventana del control ==")
+        print("\n== los lentes que esperan su control ==")
+        esperan = esperados(app)
+        await lateral.get_by_role("button", name=re.compile("Dirección Científica")).click()
+        await quieta(pg)
+        t = await texto(pg)
+        ok(f"Dirección Científica lo tiene en sus pendientes ({len(esperan)})",
+           f"{len(esperan)} lentes en la óptica esperan el control de calidad" in t
+           and f"#{BUENO}" in t and f"#{MALO}" in t, t[:900])
         await lateral.get_by_role("button", name=re.compile("Control de Trabajos")).click()
         await quieta(pg)
+        t = await texto(pg)
+        m = AVISO.search(t)
+        ok(f"Control de Trabajos avisa cuántos esperan ({len(esperan)}) y cuáles",
+           bool(m) and int(m.group(1)) == len(esperan) and f"#{BUENO}" in t and f"#{MALO}" in t
+           and "no se entregan hasta aprobarlos" in t, t[:900])
+        await pg.locator(".st-key-cc_esperan_btn button").click()
+        await quieta(pg)
+        tarjetas = await pg.locator('[class*="st-key-cc_abrir_"]').count()
+        filtro = await pg.locator(".st-key-filtro_entrega_trab input").input_value()
+        ok("«Ver solo esos» deja solo esos, con el filtro puesto",
+           tarjetas == min(len(esperan), 15) and "Falta el control de calidad" in filtro,
+           f"{tarjetas} tarjetas, filtro «{filtro}»")
+        await pg.locator(".st-key-cc_esperan_btn button").click()
+        await quieta(pg)
+        filtro = await pg.locator(".st-key-filtro_entrega_trab input").input_value()
+        ok("y «Ver todos» lo quita", "Todas" in filtro, filtro)
+
+        print("\n== en Control de Trabajos: la fila y la ventana del control ==")
         await buscar(pg, BUENO)
         t = await texto(pg)
         abrir = pg.locator(f".st-key-cc_abrir_{BUENO} button").first
@@ -138,12 +205,15 @@ async def main(url, app):
            f"Fac N° {BUENO}" in tv and "FALCON" in tv and f"ORD-{BUENO}" in tv and REGISTRO in tv, tv[:500])
         ok("y lo que se pidió", "OD -2.00 -1.00 x 10° / OI -1.75 / ADD +2.00" in tv and "altura 18 MM" in tv, tv[:700])
 
-        # Lo del sobre, sin decidir todavía.
-        await ventana.locator(f".st-key-ccd_nc_{BUENO} input").fill("varilux comfort max")
-        await ventana.locator(f".st-key-ccd_nc_{BUENO} input").press("Tab")
-        await quieta(pg)
-        await ventana.locator(f".st-key-ccd_fab_{BUENO}").get_by_role("combobox").first.click()
-        await pg.get_by_role("option", name="ESSILOR", exact=True).click()
+        # Lo del sobre, sin decidir todavía: el fabricante del laboratorio
+        # ya viene puesto y sus nombres comerciales salen para escoger.
+        ok("el fabricante del laboratorio ya viene puesto",
+           await ventana.locator(f".st-key-ccd_fab_{BUENO} input").input_value() == "ESSILOR")
+        await ventana.locator(f".st-key-ccd_nc_{BUENO}").get_by_role("combobox").first.click()
+        opciones = await pg.get_by_role("option").all_inner_texts()
+        ok("sus nombres comerciales salen para escoger", opciones[:2] == ["VARILUX COMFORT MAX", "CRIZAL SAPPHIRE"],
+           str(opciones))
+        await pg.get_by_role("option", name="VARILUX COMFORT MAX", exact=True).click()
         await quieta(pg)
         await pg.get_by_role("dialog").locator(f".st-key-ccd_guardar_{BUENO} button").first.click()
         await quieta(pg)
@@ -193,6 +263,9 @@ async def main(url, app):
         ok("la tarjeta lo dice: cumple, con el lente y su lote", "Control: cumple" in t
            and "VARILUX COMFORT MAX · ESSILOR · lote L-2026-0457" in t, t[-700:])
         ok("y ya se puede entregar", not await pg.locator(f".st-key-avanzar_{BUENO} button").first.is_disabled())
+        m = AVISO.search(t)
+        ok("aprobado, sale de los que esperan", bool(m) and int(m.group(1)) == len(esperan) - 1
+           and f"#{BUENO}" not in t[m.start():t.find("\n", m.start())], t[:600])
 
         await pg.locator(f".st-key-cc_abrir_{BUENO} button").first.click()
         await quieta(pg)
@@ -239,6 +312,10 @@ async def main(url, app):
         print("\n== en Dirección Científica ==")
         await lateral.get_by_role("button", name=re.compile("Dirección Científica")).click()
         await quieta(pg)
+        _quedan = len(esperados(app))
+        ok(f"en sus pendientes ya no están los revisados (quedan {_quedan})",
+           (f"{_quedan} lente" in await texto(pg)) if _quedan else
+           "esperan el control de calidad" not in await texto(pg))
         cifras = await pg.locator('.st-key-cifras_disp [data-testid="stMetricValue"]').all_inner_texts()
         ok("cuenta las devueltas al laboratorio", cifras[-1:] == ["1"], str(cifras))
         # El listado y los formatos de las revisiones están en la pestaña de Calidad.

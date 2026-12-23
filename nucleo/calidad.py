@@ -12,6 +12,7 @@ Casi todo sale solo de lo que ya está guardado: la fórmula (Consultorio
 o factura), el laboratorio, la orden, el registro sanitario (uno por
 laboratorio, en Configuración). Lo único que se escribe es el lote.
 """
+import json
 import re
 from datetime import date
 
@@ -174,6 +175,38 @@ def entregados_sin_control(ventas, entregas, ultimos, desde=CONTROL_ANTES_DE_ENT
     return sorted(out)
 
 
+def esperan_control(trabajos, ultimos):
+    """
+    Las facturas cuyo lente ya llegó a la óptica y espera su control de
+    calidad aprobado: hasta entonces no se puede entregar. `ultimos`:
+    {factura: su último control}. Un lente devuelto al laboratorio
+    (último control «No cumple») que volvió a llegar también espera: el
+    que llegó es otro y hay que revisarlo.
+    """
+    return sorted(str(t.get("numero_factura")) for t in trabajos or ()
+                  if t.get("estado_lab") == "Recibido en Óptica"
+                  and problema_entregar(t, ultimos.get(str(t.get("numero_factura")))))
+
+
+def sin_registro_sanitario(ventas, ultimos, registro_de):
+    """
+    {laboratorio: cuántos trabajos} de las ventas con lentes de laboratorio
+    que en el formato saldrían con el registro sanitario «PENDIENTE»: ni
+    su control lo guardó, ni el laboratorio lo tiene anotado.
+    `registro_de(lab)` da el anotado para el laboratorio ('' si no hay).
+    """
+    out = {}
+    for v in ventas or ():
+        if not lleva_control(v):
+            continue
+        guardado = (ultimos.get(str(v.get("numero_factura"))) or {}).get("registro_sanitario")
+        if str(guardado or "").strip() or str(registro_de(v.get("laboratorio")) or "").strip():
+            continue
+        lab = str(v.get("laboratorio")).strip().upper()
+        out[lab] = out.get(lab, 0) + 1
+    return dict(sorted(out.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
 def formula_solicitada(venta):
     """'OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00', la de la factura."""
     partes = [f"OD {format_rx_ui(venta.get('rx_final_od') or '')}",
@@ -204,28 +237,57 @@ def lensometria_a_guardar(escrita, formula):
     return None if not texto or igual else texto
 
 
-def fila_formato(venta, control, registro_lab):
+def fechas_formato(venta, control=None, recibido=None, entregado=None):
     """
-    La fila de un trabajo en el formato. Fecha de ingreso: la de la venta;
-    de salida: la de entrega de la factura. La lensometría es, por
-    defecto, la misma fórmula solicitada; si se corrigió, la corregida.
-    Sin material guardado, el que dice la descripción de la factura.
+    (ingreso, salida) del lente en el formato, como 'dd/mm/aaaa' o ''.
+
+    Ingreso (Res. 4396 de 2008, numeral 8.2, literal c: la fecha en que el
+    insumo entra a la óptica): el día en que el trabajo pasó a «Recibido
+    en Óptica»; si no quedó anotado, el del control ya revisado (el lente
+    estaba en la mano); y en un trabajo que ya llegó pero es de antes del
+    historial de estados (20/12/2026), el de la venta. Si el lente no ha
+    llegado, ninguna.
+
+    Salida: el día en que se entregó; de antes del historial, la entrega
+    acordada de la factura. Sin entregar, ninguna.
+
+    `recibido` y `entregado`: los momentos del historial (datetime o
+    texto ISO), o None.
+    """
+    estado = str((venta or {}).get("estado_lab") or "")
+    c = control or {}
+    ingreso = dia(recibido) or (dia(c.get("fecha")) if c.get("resultado") else None)
+    if not ingreso and estado in ESTADOS_CON_LENTE:
+        ingreso = dia(venta.get("fecha_venta"))
+    salida = dia(entregado)
+    if salida:
+        salida = salida.strftime("%d/%m/%Y")
+    elif estado == "Entregado":
+        salida = formatear_entrega(venta.get("fecha_entrega"))
+        salida = salida[:10] if re.match(r"\d{2}/\d{2}/\d{4}", salida) else ""
+    return (ingreso.strftime("%d/%m/%Y") if ingreso else ""), (salida or "")
+
+
+def fila_formato(venta, control, registro_lab, recibido=None, entregado=None, fabricante_lab=""):
+    """
+    La fila de un trabajo en el formato. Las fechas, las de fechas_formato().
+    Sin fabricante en el control, el del laboratorio (van uno a uno).
+    La lensometría es, por defecto, la misma fórmula solicitada; si se
+    corrigió, la corregida. Sin material guardado, el que dice la
+    descripción de la factura.
     """
     c = control or {}
     aprobado = c.get("resultado") == CUMPLE
     formula = formula_solicitada(venta)
-    ingreso = dia(venta.get("fecha_venta"))
-    salida = formatear_entrega(venta.get("fecha_entrega"))
-    if re.match(r"\d{2}/\d{2}/\d{4}", salida):
-        salida = salida[:10]
+    ingreso, salida = fechas_formato(venta, c, recibido, entregado)
     return {
-        "Fecha ingreso": ingreso.strftime("%d/%m/%Y") if ingreso else "",
+        "Fecha ingreso": ingreso,
         "Fecha de salida": salida,
         "Factura": formatear_numero_factura_display(venta.get("numero_factura")),
         "Fórmula solicitada": formula,
         "Laboratorio": str(c.get("laboratorio") or venta.get("laboratorio") or "").upper(),
         "Nombre comercial": str(c.get("nombre_comercial") or ""),
-        "Fabricante": str(c.get("fabricante") or ""),
+        "Fabricante": str(c.get("fabricante") or fabricante_lab or "").upper(),
         "Registro sanitario": str(c.get("registro_sanitario") or registro_lab or "PENDIENTE"),
         "Lote": str(c.get("lote") or ""),
         "Lensometría": lensometria_de(c, formula),
@@ -360,6 +422,40 @@ def fabricantes_para_elegir(domicilios, controles=()):
     usados = {str(c.get("fabricante") or "").strip().upper() for c in controles or ()}
     return tuple(dict.fromkeys(
         [*FABRICANTES_SUGERIDOS, *sorted(k.upper() for k in (domicilios or {})), *sorted(usados - {""})]))
+
+
+def lista_de_nombres(valor):
+    """
+    Los nombres comerciales guardados de un laboratorio, como lista de
+    textos en mayúscula y sin repetir. La columna es una lista JSON; se
+    acepta también texto (una lista JSON escrita, o separada por comas o
+    renglones) para no fallar con lo que venga de un respaldo.
+    """
+    if isinstance(valor, str):
+        texto = valor.strip()
+        try:
+            valor = json.loads(texto) if texto.startswith("[") else re.split(r"[,\n;]", texto)
+        except ValueError:
+            valor = re.split(r"[,\n;]", texto)
+    if not isinstance(valor, (list, tuple)):
+        return []
+    return list(dict.fromkeys(n for n in (" ".join(str(x or "").split()).upper() for x in valor) if n))
+
+
+def nombres_comerciales_para(laboratorio, configurados, controles=()):
+    """
+    Los nombres comerciales para elegir en el control de un trabajo de ese
+    laboratorio: primero los anotados en Configuración, en su orden; luego
+    los que ya se usaron con ese laboratorio, el más usado primero.
+    """
+    lab = str(laboratorio or "").strip().upper()
+    usados = {}
+    for c in controles or ():
+        nc = " ".join(str(c.get("nombre_comercial") or "").split()).upper()
+        if nc and str(c.get("laboratorio") or "").strip().upper() == lab:
+            usados[nc] = usados.get(nc, 0) + 1
+    por_uso = [n for n, _ in sorted(usados.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return tuple(dict.fromkeys([*lista_de_nombres(configurados), *por_uso]))
 
 
 def fabricantes_sin_domicilio(filas, domicilios):

@@ -302,6 +302,23 @@ def pasos_del_trabajo(cambios):
     return out
 
 
+def ultima_llegada(cambios, paso="Recibido en Óptica"):
+    """
+    La ÚLTIMA vez (datetime) que el trabajo llegó a `paso`, o None.
+    pasos_del_trabajo() da la primera; un lente devuelto al laboratorio
+    vuelve a «Recibido en Óptica» con otro lente, y el que se revisa y se
+    entrega es ese: su ingreso es la última llegada.
+    """
+    momentos = []
+    for c in cambios or ():
+        if str(c.get("despues") or "").strip() == paso:
+            try:
+                momentos.append(datetime.fromisoformat(str(c.get("cuando")).replace("Z", "+00:00")))
+            except ValueError:
+                continue
+    return max(momentos) if momentos else None
+
+
 def dias_en_laboratorio(pasos):
     """Días entre «En Laboratorio» y «Recibido en Óptica», o None."""
     ida, vuelta = pasos.get("En Laboratorio"), pasos.get("Recibido en Óptica")

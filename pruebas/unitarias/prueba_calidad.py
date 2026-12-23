@@ -68,10 +68,26 @@ print("\n== la fila del formato ==")
 venta = {"numero_factura": "5612", "fecha_venta": "2026-12-02T10:00:00-05:00",
          "fecha_entrega": "2026-12-05 17:30", "rx_final_od": "-1.00 -0.50 x 180",
          "rx_final_oi": "-1.25", "adicion": "+2.00", "laboratorio": "falcon",
-         "descripcion": "LENTES POLY AR"}
+         "descripcion": "LENTES POLY AR", "estado_lab": "Entregado"}
 f = fila_formato(venta, None, "")
-ok("ingreso = venta, salida = entrega (sin la hora)", f["Fecha ingreso"] == "02/12/2026"
-   and f["Fecha de salida"] == "05/12/2026", str(f))
+ok("de antes del historial: ingreso = venta, salida = entrega acordada (sin la hora)",
+   f["Fecha ingreso"] == "02/12/2026" and f["Fecha de salida"] == "05/12/2026", str(f))
+
+print("\n== las fechas del formato (Res. 4396, 8.2 c: la de ingreso del lente) ==")
+from nucleo.calidad import fechas_formato  # noqa: E402
+ok("con el historial: el día que llegó y el día que se entregó, en hora de Colombia",
+   fechas_formato(venta, None, "2026-12-21T02:30:00+00:00", "2026-12-23T15:00:00+00:00")
+   == ("20/12/2026", "23/12/2026"))
+ok("sin el paso anotado, el día del control ya revisado",
+   fechas_formato(venta, {"resultado": CUMPLE, "fecha": "2026-12-22T11:00:00-05:00"})[0] == "22/12/2026")
+ok("un control sin revisar (solo el lote) no cuenta como llegada",
+   fechas_formato({**venta, "estado_lab": "En Laboratorio"},
+                  {"resultado": None, "lote": "L1", "fecha": "2026-12-22T11:00:00-05:00"}) == ("", ""))
+ok("en el laboratorio: ni ingreso ni salida (no la fecha de la venta ni la entrega acordada)",
+   fechas_formato({**venta, "estado_lab": "En Laboratorio"}) == ("", ""))
+ok("recibido sin entregar: el ingreso, sin salida",
+   fechas_formato({**venta, "estado_lab": "Recibido en Óptica"}, None, "2026-12-21T15:00:00+00:00")
+   == ("21/12/2026", ""))
 ok("la fórmula solicitada, con la adición", f["Fórmula solicitada"] == "OD -1.00 -0.50 x 180° / OI -1.25 / ADD +2.00")
 ok("sin registro sanitario anotado: PENDIENTE", f["Registro sanitario"] == "PENDIENTE")
 ok("la lensometría es, por defecto, la fórmula solicitada (aun sin aprobar)",
@@ -121,5 +137,57 @@ ultimos = {"F2": {"resultado": CUMPLE}}
 ok("solo el entregado sin control aprobado, desde que se lleva el control (ni el aprobado, ni "
    "uno de antes, ni uno sin laboratorio, ni uno sin entregar)",
    entregados_sin_control(ventas, entregas, ultimos) == ["F1"])
+
+print("\n== los lentes que esperan su control en la óptica ==")
+from nucleo.calidad import esperan_control  # noqa: E402
+trabajos = [{"numero_factura": 7, "laboratorio": "FALCON", "estado_lab": "Recibido en Óptica"},
+            {"numero_factura": 8, "laboratorio": "FALCON", "estado_lab": "Recibido en Óptica"},
+            {"numero_factura": 9, "laboratorio": "FALCON", "estado_lab": "Recibido en Óptica"},
+            {"numero_factura": 10, "laboratorio": "FALCON", "estado_lab": "En Laboratorio"},
+            {"numero_factura": 11, "laboratorio": "NO ASIGNADO", "estado_lab": "Recibido en Óptica"},
+            {"numero_factura": 12, "laboratorio": "FALCON", "estado_lab": "Entregado"}]
+ultimos = {"8": {"resultado": CUMPLE}, "9": {"resultado": NO_CUMPLE}}
+ok("esperan el que llegó sin revisar y el que volvió tras devolverlo (no el aprobado, ni el que "
+   "sigue en el laboratorio, ni uno sin laboratorio, ni uno ya entregado)",
+   esperan_control(trabajos, ultimos) == ["7", "9"])
+ok("sin trabajos, nada", esperan_control(None, {}) == [])
+
+print("\n== el fabricante y los nombres comerciales de cada laboratorio ==")
+from nucleo.calidad import lista_de_nombres, nombres_comerciales_para  # noqa: E402
+ok("la lista guardada: en mayúscula, sin espacios de más ni repetidos ni vacíos",
+   lista_de_nombres(["varilux  comfort", "Crizal", "VARILUX COMFORT", "", None]) == ["VARILUX COMFORT", "CRIZAL"])
+ok("también si viene como texto (JSON o separado por comas)",
+   lista_de_nombres('["hoyalux"]') == ["HOYALUX"] and lista_de_nombres("a, b\nc") == ["A", "B", "C"]
+   and lista_de_nombres(None) == [] and lista_de_nombres(7) == [])
+_usados = [{"laboratorio": "FALCON", "nombre_comercial": "eyezen"},
+           {"laboratorio": "falcon", "nombre_comercial": "Varilux"},
+           {"laboratorio": "FALCON", "nombre_comercial": "VARILUX"},
+           {"laboratorio": "QARZO", "nombre_comercial": "HOYALUX"},
+           {"laboratorio": "FALCON", "nombre_comercial": "crizal"},
+           {"laboratorio": "FALCON", "nombre_comercial": None}]
+ok("para escoger: los anotados primero y luego los usados con ESE laboratorio, el más usado primero",
+   nombres_comerciales_para("Falcon", ["CRIZAL", "transitions"], _usados)
+   == ("CRIZAL", "TRANSITIONS", "VARILUX", "EYEZEN"))
+ok("sin nada anotado ni usado, ninguno", nombres_comerciales_para("CERLENTS", [], _usados) == ())
+_v_fab = {"numero_factura": "1", "laboratorio": "FALCON", "rx_final_od": "-1.00", "rx_final_oi": "-1.00"}
+ok("en el formato, sin fabricante en el control, el del laboratorio",
+   fila_formato(_v_fab, None, "", fabricante_lab="ESSILOR")["Fabricante"] == "ESSILOR"
+   and fila_formato(_v_fab, {"fabricante": "HOYA"}, "", fabricante_lab="ESSILOR")["Fabricante"] == "HOYA")
+
+print("\n== los trabajos que saldrían con el registro sanitario PENDIENTE ==")
+from nucleo.calidad import sin_registro_sanitario  # noqa: E402
+_registros = {"FALCON": "INVIMA 1"}
+ventas = [{"numero_factura": 1, "laboratorio": "falcon"},
+          {"numero_factura": 2, "laboratorio": "QARZO"},
+          {"numero_factura": 3, "laboratorio": "QARZO "},
+          {"numero_factura": 4, "laboratorio": "GIRALENS"},
+          {"numero_factura": 5, "laboratorio": "GIRALENS"},
+          {"numero_factura": 6, "laboratorio": "CERLENTS"},
+          {"numero_factura": 7, "laboratorio": "NO ASIGNADO"}]
+ok("por laboratorio, el que más primero (ni el que lo tiene anotado, ni el que su control ya lo "
+   "guardó, ni uno sin laboratorio)",
+   list(sin_registro_sanitario(ventas, {"5": {"registro_sanitario": "INVIMA 9"}},
+                               lambda lab: _registros.get(str(lab).strip().upper(), "")).items())
+   == [("QARZO", 2), ("CERLENTS", 1), ("GIRALENS", 1)])
 
 terminar()
