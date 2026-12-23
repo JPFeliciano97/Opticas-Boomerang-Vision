@@ -7126,6 +7126,18 @@ elif modulo == "🛍️ Óptica y Facturación":
                             st.caption(f"🧾 La registró: {v['vendido_por']}")
                         if _anulada:
                             continue
+                        # Cómo va el trabajo: lo primero que pregunta el cliente
+                        # («¿ya están mis gafas?»).
+                        if not _menor:
+                            _est_bf = str(v.get("estado_lab") or "Pendiente de enviar")
+                            _ent_bf = formatear_entrega(v.get("fecha_entrega"))
+                            st.caption(
+                                {"Pendiente de enviar": "📝", "En Laboratorio": "🔬",
+                                 "Recibido en Óptica": "📦", ESTADO_LAB_ENTREGADO: "✅"}.get(_est_bf, "🔬")
+                                + f" {_est_bf}"
+                                + (f" · {str(v.get('laboratorio')).upper()}" if laboratorio_valido(v) else "")
+                                + (f" · entrega {_ent_bf}" if _ent_bf and _ent_bf != ENTREGA_PENDIENTE
+                                   and _est_bf != ESTADO_LAB_ENTREGADO else ""))
                         # Solo las acciones que se pueden hacer con ESTA factura.
                         _acciones = []
                         if _saldo_bf > 0:

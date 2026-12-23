@@ -120,6 +120,10 @@ async def main(url):
 
         print("\n== cada acción lleva a su pestaña ==")
         await buscar(pg, CON_SALDO)
+        _tarjeta = pg.locator(f".st-key-bf_card_{CON_SALDO}")
+        ok("el resultado dice cómo va el trabajo",
+           "📦 Recibido en Óptica · FALCON" in await _tarjeta.inner_text(),
+           (await _tarjeta.inner_text())[:300])
         await accion(pg, "cobrar", CON_SALDO)
         ok("Cobrar abre debajo «Recaudar Saldo», y solo esa", await panel_visible(pg) == ["cobrar"], str(await panel_visible(pg)))
         ok("con la factura y su saldo",
