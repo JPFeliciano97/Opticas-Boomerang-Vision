@@ -136,6 +136,11 @@ ok("un traspaso o una montura sola (sin pasar por el laboratorio) no lleva contr
    and problema_entregar({"estado_lab": "Pendiente de enviar", "laboratorio": None}, None) is None)
 ok("con laboratorio no falta nada de eso",
    not falta_laboratorio({"estado_lab": "Recibido en Óptica", "laboratorio": "FALCON"}))
+ok("un «0» (o algo sin letras) anotado como laboratorio cuenta como si faltara",
+   all(falta_laboratorio({"estado_lab": "Recibido en Óptica", "laboratorio": x})
+       for x in ("0", " 0 ", "00", "1", "-")))
+ok("un laboratorio de nombre corto pero con letras sí vale (J+N)",
+   not falta_laboratorio({"estado_lab": "Recibido en Óptica", "laboratorio": "J+N"}))
 
 print("\n== entregados sin el control (al cobrar no se frena) ==")
 from nucleo.calidad import entregados_sin_control  # noqa: E402
