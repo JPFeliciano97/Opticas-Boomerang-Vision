@@ -11,7 +11,8 @@ BLUE + …» (2). En Nueva Venta, con «Montura de Vitrina»:
   · tocar POLY BLUE cambia el lente sin tocar la montura;
   · cambiar a «Montura del Paciente» o «No aplica» cambia la descripción
     (antes se quedaba «LENTES + MONTURA REF.»), con el lente;
-  · lo escrito a mano de otra forma no se toca.
+  · lo escrito a mano de otra forma no se toca;
+  · Analítica dice los lentes más vendidos del mes.
 """
 import asyncio
 import json
@@ -101,6 +102,19 @@ async def main(url):
         await quieta(pg)
         ok("lo escrito a mano de otra forma no se toca",
            await desc.input_value() == "GAFAS DE SOL GRADUADAS", await desc.input_value())
+
+        await pg.get_by_role("button", name=re.compile("Analítica")).first.click()
+        await quieta(pg)
+        salir = pg.get_by_role("button", name=re.compile("Salir sin guardar"))
+        if await salir.count():
+            await salir.first.click()
+            await quieta(pg)
+        await pg.get_by_role("tab", name=re.compile("Ventas")).first.click()
+        await quieta(pg)
+        _linea = next((l for l in (await pg.inner_text("body")).replace("**", "").splitlines()
+                       if "Lentes más vendidos del mes" in l), "")
+        ok("Analítica dice los lentes más vendidos del mes",
+           "Lentes más vendidos del mes: BLUE (3) · POLY BLUE (2)" in _linea, _linea)
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)

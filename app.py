@@ -16289,6 +16289,19 @@ elif modulo == "📈 Analítica y Estadísticas":
                            f"({porcentaje(_vuelven / _total_v * 100, 0)}) y **{_total_v - _vuelven}** "
                            f"de clientes nuevos.")
 
+            # Los lentes que más se vendieron en el mes, leídos de la
+            # descripción («LENTES FOTOSENSIBLE BLUE + MONTURA…»).
+            if len(df_gafas) and "descripcion" in df_gafas.columns:
+                _tipos_mes = {}
+                for _d in df_gafas["descripcion"].fillna("").astype(str):
+                    _t = tipo_de_lente(_d)
+                    if _t:
+                        _tipos_mes[_t] = _tipos_mes.get(_t, 0) + 1
+                if _tipos_mes:
+                    _top_t = sorted(_tipos_mes.items(), key=lambda x: -x[1])[:5]
+                    st.caption("👓 Lentes más vendidos del mes: "
+                               + " · ".join(f"**{t}** ({n})" for t, n in _top_t))
+
             # Las monturas de la vitrina: cuántas ventas la llevan enlazada y
             # cuántas dicen «montura» sin enlazar (esas no bajaron del stock).
             if len(df_gafas) and "montura_codigo" in df_gafas.columns:
