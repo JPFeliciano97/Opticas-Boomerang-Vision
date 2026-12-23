@@ -143,6 +143,15 @@ async def main(url):
         ok("tienen la columna «Quién»", "Quién" in movs, movs[:200])
         ok("y dicen quién anotó la venta y el gasto", movs.count(usuario) >= 2, movs[:400])
 
+        print("\n== Analítica ==")
+        await pg.get_by_role("button", name=re.compile("Analítica")).first.click()
+        await quieta(pg)
+        await pg.get_by_role("tab", name=re.compile("Ventas")).first.click()
+        await quieta(pg)
+        cuerpo = await pg.inner_text("body")
+        ok("dice quién registró las ventas del mes", "Quién registró las ventas del mes" in cuerpo
+           and usuario in await tablas_visibles(pg), (await tablas_visibles(pg))[:300])
+
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
         ok("sin errores de javascript", not errores, str(errores[:2]))

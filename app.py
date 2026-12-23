@@ -15697,6 +15697,22 @@ elif modulo == "📈 Analítica y Estadísticas":
                       help=f"{len(df_menor)}{pl(len(df_menor), ' venta(s) menor(es)')} en el mes.")
             t3.metric("🧮 N° de facturas", f"{len(df_filtered)}")
 
+            # Quién registró las ventas del mes (se guarda desde la fase 43).
+            if "vendido_por" in df_filtered.columns and df_filtered["vendido_por"].notna().any():
+                _con_quien = df_filtered[df_filtered["vendido_por"].notna()]
+                _por_quien = (_con_quien.groupby("vendido_por")["total"]
+                              .agg(["count", "sum"]).sort_values("sum", ascending=False))
+                st.markdown("##### 🧾 Quién registró las ventas del mes")
+                st.dataframe(pd.DataFrame({
+                    "Quién": _por_quien.index,
+                    "Ventas": _por_quien["count"].astype(int).values,
+                    "Total": [f"${format_currency_co(int(x))}" for x in _por_quien["sum"]],
+                }), hide_index=True, width="content")
+                _sin_quien = int(df_filtered["vendido_por"].isna().sum())
+                if _sin_quien:
+                    st.caption(f"Sin contar {_sin_quien}{pl(_sin_quien, ' venta(s)')} del mes de "
+                               f"antes de que se guardara quién las registra.")
+
             st.divider()
 
         if True:
