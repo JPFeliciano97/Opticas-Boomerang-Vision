@@ -157,7 +157,7 @@ from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido
 from nucleo.historial import filas_de_historial
 from nucleo.buscar import armar_indice, buscar_parecidos, celular_limpio, solo_cifras
 from nucleo.frecuentes import (con_montura, con_tipo_de_lente, pagos_frecuentes,
-                                textos_frecuentes, tipo_de_lente)
+                                textos_frecuentes, tipo_de_lente, ventas_menores_frecuentes)
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
 from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
@@ -1244,6 +1244,18 @@ def _lentes_frecuentes_cacheados(desde):
     return textos_frecuentes([tipo_de_lente(f.get("descripcion")) for f in filas], n=8)
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def _menores_frecuentes_cacheados(desde):
+    """[(descripción, precio)] de lo que más se vende suelto desde `desde`
+    ('aaaa-mm-dd'): tornillos, spray, plaquetas..."""
+    filas = traer_todas_las_filas(
+        "ventas_facturacion",
+        filtros_fn=lambda q: (q.like("numero_factura", "MEN-%").neq("estado", "ANULADA")
+                              .gte("fecha_venta", desde)),
+        orden_col="fecha_venta", orden_desc=True, columnas="descripcion,total,fecha_venta")
+    return ventas_menores_frecuentes(filas, n=10)
+
+
 def _textos_frecuentes(campo):
     """Los de los últimos 12 meses; [] si no se pudieron leer."""
     try:
@@ -1351,7 +1363,8 @@ def celda_elegida(v):
 # en ella. (consulta() no está: va por la versión de la tabla.)
 _CACHES_DE_TABLA = {
     "ventas_facturacion": ("_ventas_activas_cacheadas", "_max_numero_factura_real",
-                           "_trabajos_cacheados", "_lentes_frecuentes_cacheados"),
+                           "_trabajos_cacheados", "_lentes_frecuentes_cacheados",
+                           "_menores_frecuentes_cacheados"),
     "gastos_caja": ("_gastos_cacheados",),
     "historias_clinicas": ("_indice_historias_cacheado", "_textos_frecuentes_cacheados"),
     "laboratorios": ("_catalogo_laboratorios",),
@@ -8286,6 +8299,33 @@ elif modulo == "🛍️ Óptica y Facturación":
                                        + (f" · ${format_currency_co(_cons_hoy[i][3])}"
                                           if _cons_hoy[i][3] else "")),
                 placeholder="Opcional — elige al paciente y el valor queda en su historia (RIPS)")
+
+        # Lo que se vende suelto siempre (tornillos, spray, plaquetas...),
+        # con su precio de siempre, a un toque. Sin lo que está en el
+        # inventario: eso se elige arriba, para que baje el stock.
+        try:
+            _frec_menor = _menores_frecuentes_cacheados(
+                (now_co() - timedelta(days=120)).strftime("%Y-%m-%d"))
+        except Exception as _e_fm:
+            _frec_menor = []
+            reportar_fallo("leer lo que más se vende suelto", _e_fm, aviso=False)
+        _desc_inv_m = {f"{str(q.get('marca') or '').upper()} {str(q.get('descripcion') or '').upper()}".strip()
+                       for q in _inv_menor}
+        _frec_menor = dict([(d, p) for d, p in _frec_menor if d not in _desc_inv_m][:6])
+
+        def _al_elegir_frecuente_menor():
+            _d = st.session_state.get("venta_menor_frecuente")
+            if _d in _frec_menor:
+                st.session_state.desc_menor_input = _d
+                if _frec_menor[_d]:
+                    st.session_state.valor_menor_input = _frec_menor[_d]
+            st.session_state.venta_menor_frecuente = None
+
+        if _frec_menor:
+            st.pills("⚡ Lo que más se vende suelto", list(_frec_menor), key="venta_menor_frecuente",
+                     on_change=_al_elegir_frecuente_menor,
+                     format_func=lambda d: (f"{d} · ${format_currency_co(_frec_menor[d])}"
+                                            if _frec_menor[d] else d))
 
         # El método de pago vive FUERA del form: dentro de un st.form, los
         # widgets no reaccionan hasta el submit, así que el campo de %

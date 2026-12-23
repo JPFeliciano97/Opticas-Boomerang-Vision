@@ -237,3 +237,42 @@ def con_montura(descripcion, marca, codigo):
     if not re.match(r"^LENTES?\b[^+]*\+ ?MONTURA\b", t):
         return None
     return _limpio(re.sub(r"\+ ?MONTURA\b[^+]*", nuevo + " ", t, count=1))
+
+
+# ---------------------------------------------------------------------
+# Lo que se vende suelto en Venta Menor
+# ---------------------------------------------------------------------
+_CANTIDAD_AL_FINAL = re.compile(r"^(.*?)\s+X(\d+)$")
+
+
+def ventas_menores_frecuentes(ventas, n=8, minimo=2, parecido=0.9):
+    """
+    [(descripción, precio)] de lo que más se vende suelto, para ponerlo de
+    un toque: tornillos, spray, cola de ratón, plaquetas... Se escribía a
+    mano cada vez, con su precio.
+
+    `ventas`: las ventas menores, las más recientes primero. El precio es
+    el que más se repite por unidad («TORNILLO x2» por $5.000 es $2.500 la
+    unidad); si empatan, el más reciente. Sin las consultas (tienen su
+    propio desplegable) ni lo que no tiene valor.
+    """
+    filas = []
+    for v in ventas or []:
+        d = " ".join(str(v.get("descripcion") or "").upper().split())
+        m = _CANTIDAD_AL_FINAL.match(d)
+        cant = int(m.group(2)) if m and int(m.group(2)) > 0 else 1
+        d = m.group(1) if m else d
+        try:
+            total = float(v.get("total") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if not d or total <= 0 or _sin_tildes(d).startswith("CONSULTA"):
+            continue
+        filas.append((d, int(round(total / cant))))
+    res = []
+    for t in textos_frecuentes([d for d, _ in filas], n=n, minimo=minimo, parecido=parecido):
+        kt = _sin_tildes(t)
+        precios = Counter(p for d, p in filas
+                          if SequenceMatcher(None, kt, _sin_tildes(d)).ratio() >= parecido)
+        res.append((t, precios.most_common(1)[0][0] if precios else 0))
+    return res
