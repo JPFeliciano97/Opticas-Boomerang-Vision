@@ -38,6 +38,10 @@ import sys
 # Python puro y volver a cargarlos cuesta milisegundos.
 for _mod_nucleo in [m for m in sys.modules if m == "nucleo" or m.startswith("nucleo.")]:
     del sys.modules[_mod_nucleo]
+# componentes.py NO se suelta: registra componentes de Streamlit, y eso se
+# hace una vez por proceso (soltarlo los registraría de nuevo en cada clic).
+# Por eso su interfaz no cambia de un despliegue a otro.
+from componentes import boton_whatsapp
 
 # Lo que app.py sabe hacer sin interfaz ni base de datos vive en
 # nucleo/. Se movio tal cual, sin cambiar una linea, y lo cubren las
@@ -13215,18 +13219,30 @@ elif modulo == "📅 CRM y Fidelización":
                         c1.caption("🛍️ Sin registro de compras en el sistema")
                     c2.markdown(f"📱 Cel: `{item['Celular'] or '—'}`")
                     if normalizar_texto_busqueda(item['Celular']) and item['Celular']:
-                        c3.link_button("💬 Enviar WhatsApp", get_whatsapp_link(item['Celular'], msg_final), width="stretch")
+                        # Un toque: abre WhatsApp y deja anotado que se le
+                        # escribió (antes eran dos: el enlace y «Ya le
+                        # escribí», y el segundo nunca se marcaba).
                         _fila_ct = _ult_control.get(str(item["Documento"]))
+                        _ya_ct = _hay_contactos and ya_escrito(_fila_ct, MOTIVO_CONTROL, hoy.date())
+                        with c3:
+                            _avisa_ct = boton_whatsapp(
+                                "Enviar WhatsApp", get_whatsapp_link(item['Celular'], msg_final),
+                                key=f"wa_anual_{item['Documento']}", hecho=_ya_ct,
+                                al_abrir=(functools.partial(_marcar_escrito, item["Documento"],
+                                                            MOTIVO_CONTROL, nombre_corto)
+                                          if _hay_contactos else None),
+                                ayuda="Abre WhatsApp con el mensaje y anota que se le escribió.")
                         if _hay_contactos:
-                            if ya_escrito(_fila_ct, MOTIVO_CONTROL, hoy.date()):
+                            if _ya_ct:
                                 c3.caption(_quien_escribio(_fila_ct))
                             else:
                                 if _fila_ct:
                                     c3.caption(f"Se le escribió el {dia_co(_fila_ct.get('cuando')):%d/%m/%Y}")
-                                c3.button("✅ Ya le escribí", width="stretch",
-                                          key=f"escrito_anual_{item['Documento']}",
-                                          on_click=_marcar_escrito,
-                                          args=(item["Documento"], MOTIVO_CONTROL, nombre_corto))
+                                if not _avisa_ct:
+                                    c3.button("✅ Ya le escribí", width="stretch",
+                                              key=f"escrito_anual_{item['Documento']}",
+                                              on_click=_marcar_escrito,
+                                              args=(item["Documento"], MOTIVO_CONTROL, nombre_corto))
                     else:
                         c3.button("💬 Enviar WhatsApp", disabled=True, width="stretch",
                                   key=f"wa_off_anual_{item['Documento']}", help="Sin celular registrado")
@@ -13272,18 +13288,25 @@ elif modulo == "📅 CRM y Fidelización":
                     c1.caption(f"{cuando_cumple(c['dias'])} ({c['nacimiento']:%d/%m}) · "
                                f"Cédula: {c['documento']}")
                     c2.markdown(f"📱 Cel: `{c['celular'] or '—'}`")
+                    _fila_cu = _ult_cumple.get(str(c["documento"])) if _hay_contactos else None
+                    _ya_cu = _hay_contactos and ya_escrito(_fila_cu, MOTIVO_CUMPLE, hoy.date())
+                    _avisa_cu = False
                     if c["celular"]:
-                        c3.link_button("🎁 Enviar Felicitación",
-                                       get_whatsapp_link(c["celular"], msg_cumple),
-                                       width="stretch")
+                        with c3:
+                            _avisa_cu = boton_whatsapp(
+                                "🎁 Enviar felicitación", get_whatsapp_link(c["celular"], msg_cumple),
+                                key=f"wa_cumple_{c['documento']}", hecho=_ya_cu,
+                                al_abrir=(functools.partial(_marcar_escrito, c["documento"],
+                                                            MOTIVO_CUMPLE, nombre_corto)
+                                          if _hay_contactos else None),
+                                ayuda="Abre WhatsApp con la felicitación y anota que se le escribió.")
                     else:
                         c3.button("🎁 Enviar Felicitación", disabled=True, width="stretch",
                                   key=f"wa_off_cumple_{c['documento']}", help="Sin celular registrado")
                     if _hay_contactos and c["celular"]:
-                        _fila_cu = _ult_cumple.get(str(c["documento"]))
-                        if ya_escrito(_fila_cu, MOTIVO_CUMPLE, hoy.date()):
+                        if _ya_cu:
                             c3.caption(_quien_escribio(_fila_cu))
-                        else:
+                        elif not _avisa_cu:
                             c3.button("✅ Ya le escribí", width="stretch",
                                       key=f"escrito_cumple_{c['documento']}",
                                       on_click=_marcar_escrito,
@@ -13357,20 +13380,28 @@ elif modulo == "📅 CRM y Fidelización":
                     pc2.markdown(f"Debe **${format_currency_co(c['saldo'])}**")
                     pc2.caption(f"de ${format_currency_co(c['total'])} · 📱 {_cel_c or '—'}")
                     if _cel_c:
-                        pc3.link_button("💬 Recordarle por WhatsApp",
-                                        get_whatsapp_link(_cel_c, _msg_c),
-                                        width="stretch")
-                        if _hay_contactos and c["documento"]:
-                            _fila_c = _ult_cobro.get(c["documento"])
-                            if ya_escrito(_fila_c, MOTIVO_COBRO, hoy.date()):
+                        _anota_c = _hay_contactos and bool(c["documento"])
+                        _fila_c = _ult_cobro.get(c["documento"]) if _anota_c else None
+                        _ya_c = _anota_c and ya_escrito(_fila_c, MOTIVO_COBRO, hoy.date())
+                        with pc3:
+                            _avisa_c = boton_whatsapp(
+                                "Recordarle por WhatsApp", get_whatsapp_link(_cel_c, _msg_c),
+                                key=f"wa_cobro_{c['numero_factura']}", hecho=_ya_c,
+                                al_abrir=(functools.partial(_marcar_escrito, c["documento"],
+                                                            MOTIVO_COBRO, _corto_c)
+                                          if _anota_c else None),
+                                ayuda="Abre WhatsApp con el recordatorio y anota que se le escribió.")
+                        if _anota_c:
+                            if _ya_c:
                                 pc3.caption(_quien_escribio(_fila_c))
                             else:
                                 if _fila_c:
                                     pc3.caption(f"Se le escribió el {dia_co(_fila_c.get('cuando')):%d/%m/%Y}")
-                                pc3.button("✅ Ya le escribí", width="stretch",
-                                           key=f"escrito_cobro_{c['numero_factura']}",
-                                           on_click=_marcar_escrito,
-                                           args=(c["documento"], MOTIVO_COBRO, _corto_c))
+                                if not _avisa_c:
+                                    pc3.button("✅ Ya le escribí", width="stretch",
+                                               key=f"escrito_cobro_{c['numero_factura']}",
+                                               on_click=_marcar_escrito,
+                                               args=(c["documento"], MOTIVO_COBRO, _corto_c))
                     else:
                         pc3.button("💬 Recordarle por WhatsApp", disabled=True,
                                    width="stretch",
