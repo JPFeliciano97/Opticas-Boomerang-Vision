@@ -143,4 +143,17 @@ ok("vuelven A (del cuaderno viejo) y E (de noviembre); B, dos el mismo día, no"
    vuelven_del_mes(_vs, "2026-12") == (2, 4), str(vuelven_del_mes(_vs, "2026-12")))
 ok("sin ventas del mes, (0, 0)", vuelven_del_mes(_vs, "2026-07") == (0, 0))
 
+print("\n== consultas que terminan en compra ==")
+from nucleo.crm import compraron_tras_consulta  # noqa: E402
+_hs = [{"paciente_documento": "A", "fecha": "2026-12-01T10:00:00-05:00"},
+       {"paciente_documento": "A", "fecha": "2026-12-03T10:00:00-05:00"},   # el mismo, una vez
+       {"paciente_documento": "B", "fecha": "2026-12-10T10:00:00-05:00"},
+       {"paciente_documento": "C", "fecha": "2026-12-12T10:00:00-05:00"},
+       {"paciente_documento": "D", "fecha": "2026-11-28T10:00:00-05:00"}]   # de otro mes
+_vs2 = [{"numero_factura": "1", "paciente_documento": "A", "fecha_venta": "2026-12-03T12:00:00-05:00"},
+        {"numero_factura": "2", "paciente_documento": "B", "fecha_venta": "2027-02-10T12:00:00-05:00"},  # muy tarde
+        {"numero_factura": "MEN-3", "paciente_documento": "C", "fecha_venta": "2026-12-12T12:00:00-05:00"}]
+ok("de 3 examinados en diciembre, compró 1 (A); B compró tarde y C solo una venta menor",
+   compraron_tras_consulta(_hs, _vs2, "2026-12") == (1, 3), str(compraron_tras_consulta(_hs, _vs2, "2026-12")))
+
 terminar()

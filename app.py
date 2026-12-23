@@ -162,7 +162,7 @@ from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
 from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
                         cumple_cerca, cumpleanos_del_mes, dia_co, por_cobrar,
                         resultado_control, texto_cumple, ultimo_contacto, vuelven_del_mes,
-                        ya_escrito)
+                        compraron_tras_consulta, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_nombre_laboratorio, trabajo_parado, LIMITE_PARADO,
@@ -15857,6 +15857,23 @@ elif modulo == "📈 Analítica y Estadísticas":
                            f"**{_vuelven}** {'es' if _vuelven == 1 else 'son'} de clientes que ya habían comprado "
                            f"({porcentaje(_vuelven / _total_v * 100, 0)}) y **{_total_v - _vuelven}** "
                            f"de clientes nuevos.")
+
+            # De los examinados del mes, cuántos compraron (hasta 30 días después).
+            try:
+                _ult_dia = calendar.monthrange(int(mes_sel[:4]), int(mes_sel[5:7]))[1]
+                _hist_mes = consulta("historias_clinicas",
+                                     (("gte", "fecha", f"{mes_sel}-01T00:00:00-05:00"),
+                                      ("lte", "fecha", f"{mes_sel}-{_ult_dia:02d}T23:59:59-05:00")),
+                                     columnas="paciente_documento,fecha", todas=True)
+                _compraron, _examinados = compraron_tras_consulta(_hist_mes, ventas_db, mes_sel)
+            except Exception as _e_conv:
+                _compraron = _examinados = 0
+                reportar_fallo("calcular cuántos examinados compraron", _e_conv, aviso=False)
+            if _examinados:
+                st.caption(f"🩺 De los **{_examinados}** {pl(_examinados, 'paciente(s) examinado(s)')} "
+                           f"en el mes, **{_compraron}** compraron gafas "
+                           f"({porcentaje(_compraron / _examinados * 100, 0)}), contando hasta "
+                           f"30 días después de la consulta.")
 
             # Las consultas cobradas: se cobran como venta menor «CONSULTA …».
             if len(df_menor) and "descripcion" in df_menor.columns:

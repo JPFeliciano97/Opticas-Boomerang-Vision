@@ -288,3 +288,30 @@ def vuelven_del_mes(ventas, mes):
     vuelven = sum(1 for doc, dia in del_mes if (dia - primera[doc]).days > 1)
     return vuelven, len(del_mes)
 
+
+def compraron_tras_consulta(historias, ventas, mes, dias=30):
+    """
+    (compraron, consultas): de los pacientes examinados en el mes 'AAAA-MM'
+    (una vez por paciente), cuántos compraron gafas entre dos días antes y
+    `dias` días después de su consulta. Sin ventas menores ni anuladas.
+    """
+    compras = {}
+    for v in ventas or []:
+        num = str(v.get("numero_factura") or "")
+        doc = str(v.get("paciente_documento") or "").strip()
+        if (not doc or num.startswith("MEN-")
+                or str(v.get("estado") or "").upper() == "ANULADA"):
+            continue
+        dia = dia_co(v.get("fecha_venta"))
+        if dia:
+            compras.setdefault(doc, []).append(dia)
+    examinados = {}
+    for h in historias or []:
+        doc = str(h.get("paciente_documento") or "").strip()
+        dia = dia_co(h.get("fecha"))
+        if doc and dia and dia.strftime("%Y-%m") == mes:
+            examinados[doc] = max(examinados.get(doc, dia), dia)
+    compraron = sum(1 for doc, dia in examinados.items()
+                    if any(-2 <= (c - dia).days <= dias for c in compras.get(doc, [])))
+    return compraron, len(examinados)
+

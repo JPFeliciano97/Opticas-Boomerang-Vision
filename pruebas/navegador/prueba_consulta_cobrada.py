@@ -132,6 +132,13 @@ async def main(url):
            _tot >= 2 and f"De las {_tot} ventas de gafas del mes, {_vu} " in _txt_an
            and f"y {_tot - _vu} de clientes nuevos" in _txt_an,
            [l for l in _txt_an.splitlines() if "clientes nuevos" in l][:1] or f"{_vu}/{_tot}")
+        from nucleo.crm import compraron_tras_consulta
+        _co, _ex = compraron_tras_consulta(datos_actuales()["historias_clinicas"],
+                                           datos_actuales()["ventas_facturacion"],
+                                           datetime.now(CO).strftime("%Y-%m"))
+        ok("dice cuántos examinados del mes compraron",
+           _ex >= 2 and f"De los {_ex} pacientes examinados en el mes, {_co} compraron gafas" in _txt_an,
+           [l for l in _txt_an.splitlines() if "examinados" in l][:1] or f"{_co}/{_ex}")
         ok("cuenta las consultas cobradas del mes",
            "Consultas cobradas en el mes: 1 cobro por $50.000" in
            (await pg.inner_text("body")).replace("**", ""),
