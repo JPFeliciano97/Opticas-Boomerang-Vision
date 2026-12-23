@@ -7123,6 +7123,29 @@ elif modulo == "🛍️ Óptica y Facturación":
                 _cumple_v = cumple_cerca(paciente.get("fecha_nacimiento"), now_co().date())
                 if _cumple_v:
                     st.info(f"🎂 {texto_cumple(*_cumple_v)}")
+                # ¿Debe algo de una compra anterior? Es el mejor momento para
+                # cobrárselo: está aquí. Solo facturas de la app: los saldos del
+                # cuaderno viejo (2.013) nunca se pusieron al día.
+                try:
+                    _con_saldo = [
+                        v for v in consulta("ventas_facturacion",
+                                            (("eq", "paciente_documento", paciente["documento"]),
+                                             ("gt", "saldo", 0)),
+                                            columnas="numero_factura,saldo,fecha_venta,estado,origen")
+                        if str(v.get("estado") or "").upper() != "ANULADA"
+                        and str(v.get("origen") or "ACTUAL").upper() != "LEGADO"]
+                except Exception as _e_sp:
+                    _con_saldo = []
+                    reportar_fallo("revisar si el paciente debe un saldo", _e_sp, aviso=False)
+                if _con_saldo:
+                    _tot_sp = sum(int(float(v.get("saldo") or 0)) for v in _con_saldo)
+                    st.warning(
+                        f"💰 **Tiene un saldo pendiente de ${format_currency_co(_tot_sp)}**: "
+                        + ", ".join(f"Fac #{formatear_numero_factura_display(v['numero_factura'])} "
+                                    f"(${format_currency_co(int(float(v.get('saldo') or 0)))}, "
+                                    f"{hora_co(v.get('fecha_venta'), '%d/%m/%Y')})"
+                                    for v in _con_saldo)
+                        + ". Aprovecha para cobrárselo en «🔍 Buscar Factura» › 💵 Cobrar saldo.")
 
                 # Completar la ficha mientras el paciente está delante. De
                 # 2.909 fichas, 208 no tienen celular y casi ninguna tiene

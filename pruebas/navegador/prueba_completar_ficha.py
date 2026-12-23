@@ -75,6 +75,12 @@ async def main(url):
         ok("y no sale ningún aviso", await aviso.count() == 0)
         _anios = __import__("datetime").date.today().year - 1980
         ok("dice que hoy cumple años", f"¡Hoy cumple {_anios} años!" in await pg.inner_text("body"))
+        # Debe dos saldos de facturas de la app (F2710 y 5423); los del
+        # cuaderno viejo no cuentan.
+        ok("avisa del saldo pendiente de compras anteriores, con las facturas",
+           "Tiene un saldo pendiente de $425.000" in await pg.inner_text("body")
+           and "Fac #F2710" in await pg.inner_text("body"),
+           [l for l in (await pg.inner_text("body")).splitlines() if "saldo pendiente" in l][:1])
         # Su última fórmula es de noviembre de 2023: se dice cuál y que es vieja.
         _cuerpo = await pg.inner_text("body")
         ok("dice qué fórmula sale en la factura (la de 2023)",
