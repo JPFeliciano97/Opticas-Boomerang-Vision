@@ -81,4 +81,20 @@ ok("se lee al menos el 65% de las formas distintas",
 ok("el catalogo no se quedo vacio ni a medias", len(formas) >= 300,
    f"{len(formas)} formas")
 
+print("\n== cuánto cambió frente a la anterior ==")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from nucleo.graduaciones import cambios_de_formula  # noqa: E402
+_ant = {"od": (-2.0, -1.0, 10), "oi": (-2.25, -0.75, 170), "adicion": 1.5}
+ok("igual: nada", cambios_de_formula(_ant, dict(_ant)) == [])
+ok("esfera, cilindro, eje y adición, con su signo",
+   cambios_de_formula(_ant, {"od": (-2.5, -1.0, 10), "oi": (-2.25, -1.0, 5), "adicion": 1.75})
+   == ["OD esfera −0.50", "OI cilindro −0.25", "OI eje 170° → 5°", "ADD +0.25"],
+   str(cambios_de_formula(_ant, {"od": (-2.5, -1.0, 10), "oi": (-2.25, -1.0, 5), "adicion": 1.75})))
+ok("el eje como ángulo: 175° y 0° son 5° de diferencia, no 175°",
+   cambios_de_formula({"od": (0, -1, 175)}, {"od": (0, -1, 0)}) == ["OD eje 175° → 0°"])
+ok("sin cilindro, el eje no cuenta",
+   cambios_de_formula({"od": (-1, 0, 10)}, {"od": (-1, 0, 90)}) == [])
+ok("un ojo sin graduación anterior no se compara",
+   cambios_de_formula({"od": None, "oi": (1, 0, 0)}, {"od": (-1, 0, 0), "oi": (1.5, 0, 0)}) == ["OI esfera +0.50"])
+
 terminar()

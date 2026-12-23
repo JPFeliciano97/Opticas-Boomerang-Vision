@@ -59,7 +59,7 @@ from nucleo.legado import (filtro_busqueda_factura,
                           telefonos_de,
                           valor_numerico_factura)
 from nucleo.graduaciones import (_rx_a_numeros,
-                                 build_rx_string,
+                                 build_rx_string, cambios_de_formula,
                                  dnp_de, dp_desde_dnp, falta_dnp,
                                  necesita_altura_focal, normalizar_altura_focal, problema_dnp,
                                  dnp_por_ojo,
@@ -6233,6 +6233,19 @@ if modulo == "👨‍⚕️ Consultorio":
             col_add1, _, _, _ = st.columns(4)
             with col_add1:
                 adicion = st.number_input("Adición", min_value=0.00, step=0.25, format="%.2f", key="add_input")
+            # Cuánto cambió frente a la graduación anterior (la que se cargó):
+            # para verlo de un vistazo y explicárselo al paciente.
+            _fa_cmp = st.session_state.get("formula_anterior_cargada")
+            if _fa_cmp:
+                _cambios_rx = cambios_de_formula(
+                    _fa_cmp,
+                    {"od": (esfera_od, cilindro_od, eje_od), "oi": (esfera_oi, cilindro_oi, eje_oi),
+                     "adicion": adicion})
+                _de_cuando = f" (del {fecha_corta(_fa_cmp['fecha'])})" if _fa_cmp.get("fecha") else ""
+                if _cambios_rx:
+                    st.info(f"📈 **Frente a la anterior{_de_cuando}:** " + " · ".join(_cambios_rx))
+                else:
+                    st.caption(f"= Igual que la anterior{_de_cuando}.")
             # La DP se anota como DNP, la de cada ojo. Una de 65 en un solo
             # ojo es la de los dos juntos, y así llega mal al laboratorio.
             for _ojo_dp, _v_dp in (("OD", dp_od), ("OI", dp_oi)):
