@@ -152,12 +152,20 @@ async def main(url):
            await recien.count() == 1 and "Le quedan $200.000" in await recien.inner_text(),
            (await recien.inner_text())[:200] if await recien.count() else "sin aviso")
         import urllib.parse as _up
-        _rec = recien.get_by_role("link", name=re.compile("Enviar el recibo por WhatsApp"))
+        _rec = recien.locator(f".st-key-wa_recibo_{CON_SALDO} a.wa")
         _msg = _up.unquote(await _rec.get_attribute("href") or "") if await _rec.count() else ""
         ok("y mandarle el recibo por WhatsApp",
            _msg.startswith("https://wa.me/573157778899") and "¡Hola Ramiro!" in _msg
            and "Recibimos tu pago de $100.000 a la factura N° 5430" in _msg
            and "Te queda un saldo de $200.000" in _msg, _msg)
+        if await _rec.count():
+            await _rec.click()
+            await pg.wait_for_timeout(1500)
+            await quieta(pg)
+        ok("que queda anotado (sale en su ficha)", any(
+            c.get("motivo") == f"RECIBO:{CON_SALDO}" and c.get("paciente_documento") == "1099887766"
+            for c in datos_actuales().get("contactos_crm", [])),
+           str(datos_actuales().get("contactos_crm", [])[-2:]))
         if await recien.count():
             await pg.get_by_role("button", name=re.compile("Reimprimir con el pago")).click()
             await quieta(pg)

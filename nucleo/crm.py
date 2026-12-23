@@ -324,6 +324,8 @@ _QUE_SE_LE_DIJO = {
     MOTIVO_COBRO: "💰 Recordatorio del saldo",
     "TRABAJO_LISTO": "📣 Sus gafas están listas",
     "TRABAJO_DEMORA": "⏳ Sus gafas se demoran",
+    "COMPRA": "🧾 Comprobante de la compra",
+    "RECIBO": "🧾 Recibo de un pago",
 }
 
 

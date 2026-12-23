@@ -2100,6 +2100,8 @@ def texto_listo(nombre, saldo, factura=""):
 
 # El aviso de que un trabajo atrasado todavía no llega del laboratorio.
 MOTIVO_DEMORA = "TRABAJO_DEMORA"
+# El comprobante de una venta y el recibo de un cobro de saldo.
+MOTIVO_COMPRA, MOTIVO_RECIBO = "COMPRA", "RECIBO"
 
 
 def texto_demora(nombre):
@@ -7259,12 +7261,18 @@ elif modulo == "🛍️ Óptica y Facturación":
                 # cuándo están sus gafas (Configuración › Plantillas).
                 _cel_uv = celular_limpio(ultima.get("tel"))
                 if len(_cel_uv) == 10:
-                    st.link_button(
-                        "📲 Enviar el comprobante por WhatsApp",
+                    # Anota que se le mandó (sale en su ficha).
+                    boton_whatsapp(
+                        "Enviar el comprobante por WhatsApp",
                         get_whatsapp_link(_cel_uv, texto_compra(
                             ultima.get("nombre"), ultima["numero_factura"], ultima.get("total"),
                             ultima.get("abono"), ultima.get("saldo"), ultima.get("entrega"))),
-                        width="stretch")
+                        key=f"wa_compra_{ultima['numero_factura']}",
+                        al_abrir=functools.partial(
+                            _anotar_aviso_listo, ultima.get("doc") or "", ultima["numero_factura"],
+                            str(ultima.get("nombre") or "").strip().split(" ")[0].capitalize(),
+                            MOTIVO_COMPRA),
+                        ayuda="Abre WhatsApp con el resumen de la compra y lo deja anotado.")
             st.divider()
 
         search_doc = st.text_input("🔍 Buscar paciente (cédula o nombre):", key="search_opt",
@@ -8269,6 +8277,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "falta_altura": _falta_altura,
                                 # Para el comprobante por WhatsApp.
                                 "nombre": titular_nombre, "tel": titular_tel,
+                                "doc": paciente.get("documento"),
                                 "total": tot_neto, "abono": abono_val, "saldo": sal_pend,
                                 "entrega": fecha_entrega,
                             }
@@ -8631,8 +8640,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                 _cel_cb = celular_limpio(_ult_cobro.get("tel"))
                 if len(_cel_cb) == 10:
                     _nom_cb = str(_ult_cobro.get("nombre") or "").strip().split(" ")[0].capitalize()
-                    st.link_button(
-                        "📲 Enviar el recibo por WhatsApp",
+                    boton_whatsapp(
+                        "Enviar el recibo por WhatsApp",
                         get_whatsapp_link(_cel_cb, " ".join((
                             f"¡Hola {_nom_cb}! Te saludamos de Boomerang Visión. Recibimos tu pago "
                             f"de ${format_currency_co(_ult_cobro['monto'])} a la factura N° "
@@ -8640,7 +8649,11 @@ elif modulo == "🛍️ Óptica y Facturación":
                             + (f"Te queda un saldo de ${format_currency_co(_ult_cobro['saldo'])}."
                                if _ult_cobro["saldo"] > 0 else "Tu factura quedó pagada.")
                             + " ¡Muchas gracias!").split())),
-                        width="stretch")
+                        key=f"wa_recibo_{_ult_cobro['numero']}",
+                        al_abrir=functools.partial(
+                            _anotar_aviso_listo, _ult_cobro.get("doc") or "", _ult_cobro["numero"],
+                            _nom_cb, MOTIVO_RECIBO),
+                        ayuda="Abre WhatsApp con el recibo del pago y lo deja anotado.")
         fac_search = st.text_input("Escribe el N° de Factura o Cédula a buscar:", key="fac_search_input").upper()
         if fac_search:
             # Cubre tanto factura corta ("2385") como formato legado completo
@@ -8783,7 +8796,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                                                          "monto": int(monto_rec), "saldo": int(nuevo_saldo),
                                                          # Para el recibo por WhatsApp.
                                                          "nombre": fac_pen.get("titular_nombre"),
-                                                         "tel": fac_pen.get("titular_tel")}
+                                                         "tel": fac_pen.get("titular_tel"),
+                                                         "doc": fac_pen.get("paciente_documento")}
                         st.session_state.trigger_clear_recaudo = True
                         limpiar_cache_datos()
                         st.rerun()

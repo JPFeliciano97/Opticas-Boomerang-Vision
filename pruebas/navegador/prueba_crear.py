@@ -158,7 +158,7 @@ async def main():
         # El comprobante para el cliente, por WhatsApp: lo que pagó, lo
         # que debe y cuándo están sus gafas.
         import urllib.parse as _up
-        _wa = pg.get_by_role("link", name=re.compile("Enviar el comprobante por WhatsApp"))
+        _wa = pg.locator("[class*=st-key-wa_compra_] a.wa")
         _msg = _up.unquote(await _wa.first.get_attribute("href") or "") if await _wa.count() else ""
         ok("ofrece mandarle el comprobante por WhatsApp",
            _msg.startswith("https://wa.me/57") and "Gracias por tu compra" in _msg
