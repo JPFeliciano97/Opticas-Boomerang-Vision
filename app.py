@@ -6762,6 +6762,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                             + (" · **ANULADA**" if _anulada
                                else (f" · saldo **${format_currency_co(_saldo_bf)}**" if _saldo_bf > 0
                                      else " · pagada")))
+                        # Quién la registró (desde la fase 43; las de antes no lo guardan).
+                        if v.get("vendido_por"):
+                            st.caption(f"🧾 La registró: {v['vendido_por']}")
                         if _anulada:
                             continue
                         # Solo las acciones que se pueden hacer con ESTA factura.

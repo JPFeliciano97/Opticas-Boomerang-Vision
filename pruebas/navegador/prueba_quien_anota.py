@@ -8,6 +8,7 @@ preguntar.
   · Una venta (aquí, una venta menor) guarda quién la registró.
   · Un gasto guarda quién lo anotó.
   · Los movimientos de Caja dicen «Quién» en cada fila; lo de antes, «—».
+  · Buscar Factura dice quién la registró.
 """
 import asyncio
 import json
@@ -96,6 +97,18 @@ async def main(url):
         nuevas = menores()[antes:]
         ok("se guarda con quién la registró", len(nuevas) == 1 and nuevas[0].get("vendido_por") == usuario,
            str([v.get("vendido_por") for v in nuevas]))
+
+        if nuevas:
+            await pg.get_by_role("tab", name=re.compile("Buscar Factura")).click()
+            await quieta(pg)
+            caja_bf = pg.locator(".st-key-bf_q input")
+            await caja_bf.fill(nuevas[0]["numero_factura"])
+            await caja_bf.press("Enter")
+            await quieta(pg)
+            tarjeta = pg.locator(f'.st-key-bf_card_{nuevas[0]["numero_factura"]}')
+            ok("Buscar Factura dice quién la registró",
+               await tarjeta.count() == 1 and f"La registró: {usuario}" in await tarjeta.inner_text(),
+               (await tarjeta.inner_text())[:200] if await tarjeta.count() else "sin tarjeta")
 
         print("\n== un gasto ==")
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
