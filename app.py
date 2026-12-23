@@ -16516,6 +16516,42 @@ elif modulo == "📈 Analítica y Estadísticas":
                            f"pagos que se hicieron después, así que figuran pendientes "
                            f"aunque se hayan cobrado.")
 
+            # Qué días de la semana se vende más (para los turnos y las
+            # promociones): el promedio por día en los últimos 4 meses, con
+            # las ventas menores. Promedio y no total: no todos los días de la
+            # semana caen el mismo número de veces en el periodo.
+            _desde_dias = (hoy_an - pd.Timedelta(days=119)).replace(
+                hour=0, minute=0, second=0, microsecond=0)
+            _df_dias = df_dash[(df_dash['fecha_venta'] >= _desde_dias)
+                               & (df_dash['fecha_venta'] <= hoy_an)]
+            if len(_df_dias) >= 20:
+                _NOMBRES_DIA = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes",
+                                "Sábado", "Domingo"]
+                _n_de_cada = pd.Series(pd.date_range(_desde_dias.date(), hoy_an.date())
+                                       .dayofweek).value_counts()
+                _por_dia = _df_dias.groupby(_df_dias['fecha_venta'].dt.dayofweek).agg(
+                    ventas=('total', 'size'), monto=('total', 'sum'))
+                df_dias = pd.DataFrame([{
+                    "Día": _NOMBRES_DIA[d],
+                    "Ventas por día": round(float(_por_dia['ventas'].get(d, 0)) / max(1, int(_n_de_cada.get(d, 1))), 1),
+                    "Facturado por día": round(float(_por_dia['monto'].get(d, 0)) / max(1, int(_n_de_cada.get(d, 1)))),
+                } for d in range(7)])
+                st.markdown("### 📅 Qué días se vende más")
+                chart_dias = alt.Chart(df_dias).mark_bar(size=28, color="#2a78d6").encode(
+                    x=alt.X("Día:N", sort=_NOMBRES_DIA, title=None, axis=alt.Axis(labelAngle=0)),
+                    y=alt.Y("Ventas por día:Q", title="Ventas en promedio"),
+                    tooltip=[alt.Tooltip("Día:N"), alt.Tooltip("Ventas por día:Q", format=".1f"),
+                             alt.Tooltip("Facturado por día:Q", format=",.0f")],
+                ).properties(height=220)
+                grafica(chart_dias)
+                _mejor = df_dias.loc[df_dias["Ventas por día"].idxmax()]
+                _peor = df_dias.loc[df_dias["Ventas por día"].idxmin()]
+                st.caption(f"Últimos 4 meses, con las ventas menores. El día con más ventas es el "
+                           f"**{str(_mejor['Día']).lower()}** "
+                           f"({str(_mejor['Ventas por día']).replace('.', ',')} en promedio) y el de "
+                           f"menos, el **{str(_peor['Día']).lower()}** "
+                           f"({str(_peor['Ventas por día']).replace('.', ',')}).")
+
             st.divider()
             # =============================================================
             # FASE C -- cartera y mezcla de venta
