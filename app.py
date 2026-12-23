@@ -5323,6 +5323,7 @@ if "trigger_clear_venta_menor" in st.session_state and st.session_state.trigger_
     # El form se vacía solo con clear_on_submit; el selector vive fuera de
     # él, así que se quedaría con el producto de la venta anterior.
     st.session_state.venta_menor_prod_sel = None
+    st.session_state.venta_menor_consulta = None
     # El form ya no se vacía solo (clear_on_submit): antes de guardar hay
     # un paso de confirmación, y «Corregir» tiene que volver con lo escrito.
     # Se vacía aquí, después de guardar de verdad.
@@ -8041,6 +8042,42 @@ elif modulo == "🛍️ Óptica y Facturación":
                                "inventario. La venta se registra igual, pero "
                                "el stock no bajará de cero.")
 
+        # ¿Es el cobro de una consulta? Las consultas que se pagan se cobran
+        # aquí («CONSULTA …»), pero la historia se quedaba con 0 y el RIPS
+        # las reportaba como gratis. Eligiendo al paciente de hoy, el valor
+        # queda también en su historia.
+        _cons_hoy = {}
+        if columna_existe("historias_clinicas", "valor_consulta"):
+            try:
+                _h_hoy = consulta("historias_clinicas",
+                                  (("gte", "fecha", f"{now_co():%Y-%m-%d}T00:00:00-05:00"),),
+                                  columnas="id_consulta,paciente_documento,fecha,valor_consulta")
+                _h_hoy = [h for h in _h_hoy if not int(float(h.get("valor_consulta") or 0))]
+                _docs_hoy = tuple({str(h.get("paciente_documento") or "") for h in _h_hoy} - {""})
+                _nom_hoy = ({p["documento"]: str(p.get("nombre_completo") or "").upper()
+                             for p in consulta("pacientes", (("in", "documento", _docs_hoy),),
+                                               columnas="documento,nombre_completo")}
+                            if _docs_hoy else {})
+                _cons_hoy = {h["id_consulta"]: (str(h.get("paciente_documento") or ""),
+                                                _nom_hoy.get(str(h.get("paciente_documento") or ""), "")
+                                                or str(h.get("paciente_documento") or ""),
+                                                hora_co(h.get("fecha")))
+                             for h in _h_hoy if h.get("id_consulta") is not None}
+            except Exception as _e_ch:
+                reportar_fallo("leer las consultas de hoy", _e_ch, aviso=False)
+
+        def _al_elegir_consulta():
+            _c = _cons_hoy.get(st.session_state.get("venta_menor_consulta"))
+            if _c:
+                st.session_state.desc_menor_input = f"CONSULTA {_c[1]}"
+
+        if _cons_hoy:
+            st.selectbox(
+                "🩺 ¿Es el cobro de una consulta de hoy?", list(_cons_hoy), index=None,
+                key="venta_menor_consulta", on_change=_al_elegir_consulta,
+                format_func=lambda i: f"{_cons_hoy[i][1]} · {_cons_hoy[i][2]}",
+                placeholder="Opcional — elige al paciente y el valor queda en su historia (RIPS)")
+
         # El método de pago vive FUERA del form: dentro de un st.form, los
         # widgets no reaccionan hasta el submit, así que el campo de %
         # recargo no podría aparecer/desaparecer según lo que se elija aquí.
@@ -8121,7 +8158,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                 desc_final = desc_menor if cantidad_menor == 1 else f"{desc_menor} x{int(cantidad_menor)}"
                 supabase.table("ventas_facturacion").insert({
                     "numero_factura": num_menor,
-                    "paciente_documento": "",
+                    # Si es el cobro de una consulta, de quién.
+                    "paciente_documento": (_cons_hoy.get(st.session_state.get("venta_menor_consulta"))
+                                           or ("",))[0],
                     "titular_nombre": "VENTA MENOR",
                     "titular_doc": "", "titular_tel": "",
                     "descripcion": desc_final,
@@ -8139,6 +8178,18 @@ elif modulo == "🛍️ Óptica y Facturación":
                 }).execute()
                 _msg_menor = (f"Venta menor registrada: {desc_final} — "
                               f"${format_currency_co(total_menor)}")
+                # El cobro de una consulta: el valor, también en su historia.
+                _id_cons = st.session_state.get("venta_menor_consulta")
+                if _id_cons in _cons_hoy:
+                    try:
+                        _cambio_vc = {"valor_consulta": int(total_menor)}
+                        supabase.table("historias_clinicas").update(
+                            {**_cambio_vc, **sello_auditoria()}).eq("id_consulta", _id_cons).execute()
+                        anotar_cambios("historias_clinicas", _id_cons, {"valor_consulta": 0}, _cambio_vc)
+                        _msg_menor += " · anotado en su historia (RIPS)"
+                    except Exception as _e_vc:
+                        reportar_fallo("anotar el valor de la consulta en la historia. La venta "
+                                       "sí quedó; el valor se puede corregir en el RIPS del mes", _e_vc)
                 if _idx_pm is not None:
                     _prod_pm = _inv_menor[_idx_pm]
                     _cod_pm = str(_prod_pm.get("codigo") or "")

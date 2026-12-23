@@ -1,0 +1,97 @@
+"""
+El cobro de una consulta, por Venta Menor, queda también en la historia.
+
+Las consultas que se pagan se cobraban como venta menor («CONSULTA …»),
+pero la historia se quedaba con valor_consulta 0 y el RIPS las reportaba
+como gratis (81 de 81 en tres meses). Ahora, eligiendo al paciente de hoy:
+
+  · la descripción se pone sola («CONSULTA ANA TORRES»);
+  · la venta menor queda a su nombre (documento);
+  · y el valor queda en su historia, con su rastro en el historial.
+"""
+import asyncio
+import json
+import pathlib
+import re
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+
+from playwright.async_api import async_playwright
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
+from comun import DATOS, app_corriendo, datos_actuales, entrar, exige_navegador, ok, quieta, terminar  # noqa: E402
+
+CO = timezone(timedelta(hours=-5))
+DOC, ID = "1000000002", 97001
+
+
+def fabricar_base():
+    db = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
+    for h in db["historias_clinicas"]:
+        h.setdefault("valor_consulta", 0)
+    db["historias_clinicas"].append({
+        "id_consulta": ID, "paciente_documento": DOC, "valor_consulta": 0,
+        "fecha": datetime.now(CO).replace(hour=9, minute=30).isoformat(),
+        "rx_final_od": "-1.00", "rx_final_oi": "-1.00", "motivo_consulta": "CONTROL"})
+    db["historial_cambios"] = []
+    ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-cons-")) / "db.json"
+    ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
+    return ruta
+
+
+async def main(url):
+    async with async_playwright() as p:
+        nav = await p.chromium.launch(executable_path=exige_navegador())
+        pg = await nav.new_page(viewport={"width": 1450, "height": 1400})
+        errores = []
+        pg.on("pageerror", lambda e: errores.append(str(e)))
+        await entrar(pg, url)
+        await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
+        await quieta(pg)
+        await pg.get_by_role("tab", name=re.compile("Venta Menor")).click()
+        await quieta(pg)
+
+        sel = pg.locator(".st-key-venta_menor_consulta")
+        ok("ofrece elegir la consulta de hoy", await sel.count() == 1)
+        await sel.get_by_role("combobox").click()
+        await pg.wait_for_timeout(500)
+        await pg.get_by_role("option", name=re.compile("ANA TORRES")).first.click()
+        await quieta(pg)
+        desc = pg.get_by_label("Descripción del artículo").locator("visible=true").first
+        ok("la descripción se pone sola", await desc.input_value() == "CONSULTA ANA TORRES",
+           await desc.input_value())
+        valor = pg.get_by_label("Valor unitario ($)").locator("visible=true").first
+        await valor.fill("50000")
+        await valor.press("Tab")
+        await pg.get_by_role("button", name=re.compile("Registrar Venta")).click()
+        await quieta(pg)
+        await pg.locator(".st-key-confirmar_venta_menor").get_by_role(
+            "button", name=re.compile("Sí, registrar")).click()
+        await quieta(pg)
+        await quieta(pg)
+
+        menor = [v for v in datos_actuales()["ventas_facturacion"]
+                 if str(v.get("numero_factura", "")).startswith("MEN-")
+                 and v.get("descripcion") == "CONSULTA ANA TORRES"]
+        ok("la venta menor queda a nombre de la paciente",
+           len(menor) == 1 and menor[0].get("paciente_documento") == DOC and int(menor[0]["total"]) == 50000,
+           str([(v.get("paciente_documento"), v.get("total")) for v in menor]))
+        h = next(x for x in datos_actuales()["historias_clinicas"] if x.get("id_consulta") == ID)
+        ok("y el valor queda en su historia (para el RIPS)", h.get("valor_consulta") == 50000,
+           repr(h.get("valor_consulta")))
+        ok("con su rastro en el historial", any(
+            c.get("tabla") == "historias_clinicas" and str(c.get("registro")) == str(ID)
+            and c.get("campo") == "valor_consulta" for c in datos_actuales().get("historial_cambios", [])))
+        ok("ya pagada, deja de ofrecerse", await pg.locator(".st-key-venta_menor_consulta").count() == 0)
+
+        ok("ningún error de Streamlit en pantalla",
+           await pg.locator('[data-testid="stException"]').count() == 0)
+        ok("sin errores de javascript", not errores, str(errores[:2]))
+        await nav.close()
+    terminar()
+
+
+if __name__ == "__main__":
+    with app_corriendo(fabricar_base()) as app:
+        asyncio.run(main(app.url))
