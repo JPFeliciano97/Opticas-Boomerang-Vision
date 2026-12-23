@@ -117,7 +117,8 @@ from nucleo.registros import (AREAS_OPTICA, AYUDA_CLASIFICACION, CLASIFICACIONES
                               es_serio, estado_equipo, estado_queja, filas_saneamiento,
                               problema_capacitacion, problema_cierre, problema_evento,
                               problema_queja, problema_saneamiento, ultimo_saneamiento,
-                              vence_queja)
+                              vence_queja, preparacion_visita, OK as PREP_OK,
+                              ATENCION as PREP_ATENCION)
 from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
                             RESUMEN_TOLERANCIAS, control_abierto, en_el_periodo,
                             fabricantes_para_elegir, fabricantes_sin_domicilio, fila_formato,
@@ -15766,8 +15767,9 @@ elif modulo == "⚕️ Dirección Científica":
         # siguiente. Se avisa de TODOS los meses con consultas y sin RIPS
         # generado: antes solo se miraba el mes anterior, y los que se
         # quedaron atrás dejaban de aparecer aunque se siguieran debiendo.
+        _sin_rips_dc = []
         if _hay_rips_dc and tabla_existe("rips_reportados"):
-            _sin_rips = meses_sin_rips(
+            _sin_rips = _sin_rips_dc = meses_sin_rips(
                 {dia(h["fecha"]).strftime("%Y-%m") for h in _consultas_dc if dia(h.get("fecha"))},
                 {r.get("periodo") for r in _registros_dc("rips_reportados")}, _hoy_dc)
             if _sin_rips:
@@ -15791,6 +15793,25 @@ elif modulo == "⚕️ Dirección Científica":
             _pend_dc.append(("error" if date.fromisoformat(_vence_v) < _hoy_dc else "warning",
                              f"🏥 La inscripción en el REPS vence el "
                              f"{date.fromisoformat(_vence_v):%d/%m/%Y}."))
+        # ¿Lista para la visita? Lo que la Secretaría de Salud revisa y la
+        # app lleva, punto por punto, con lo que ya está en orden también:
+        # los pendientes de abajo dicen qué falta; esto, cuánto falta.
+        if _hay_reg_dc:
+            _prep_dc = preparacion_visita(
+                _hoy_dc, datos_direccion_cientifica(), _equipos_dc, _mant_dc, _san_dc, _cap_dc,
+                _quejas_dc, _tv_dc, _sin_rips_dc, _sin_cc_dc, _sin_lab_dc, list(_sin_rs_dc))
+            _n_ok_dc = sum(1 for _, _e, *_ in _prep_dc if _e == PREP_OK)
+            with st.container(key="visita_dc"):
+                with st.expander(f"🏁 **¿Lista para la visita de la Secretaría de Salud?** · "
+                                 f"{_n_ok_dc} de {len(_prep_dc)} en orden"):
+                    st.progress(_n_ok_dc / len(_prep_dc))
+                    st.caption("Lo que se revisa de la Resolución 4396 de 2008 y la app lleva. "
+                               "Sale solo de lo que está registrado.")
+                    for _nom_p, _est_p, _det_p, _donde_p in _prep_dc:
+                        _ic_p = "✅" if _est_p == PREP_OK else "⚠️" if _est_p == PREP_ATENCION else "❌"
+                        st.markdown(f"{_ic_p} **{_nom_p}** · {_det_p}"
+                                    + (f"  \n<small>→ {_donde_p}</small>" if _donde_p and _est_p != PREP_OK
+                                       else ""), unsafe_allow_html=True)
         if _pend_dc:
             with st.container(key="pendientes_dc"):
                 st.markdown(f"**📌 {len(_pend_dc)}{pl(len(_pend_dc), ' pendiente(s)')}**")

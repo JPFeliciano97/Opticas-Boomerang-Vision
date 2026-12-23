@@ -295,3 +295,146 @@ def problema_capacitacion(c):
     if not str(c.get("asistentes") or "").strip():
         return "Anota quiénes asistieron."
     return None
+
+
+# ---------------------------------------------------------------- ¿lista para la visita?
+OK, ATENCION, FALTA = "ok", "atencion", "falta"
+DIAS_AVISO_REPS = 60
+
+
+def preparacion_visita(hoy, datos_dc, equipos, mantenimientos, saneamiento, capacitaciones,
+                       quejas, eventos, meses_rips_pendientes=(), entregados_sin_control=(),
+                       sin_laboratorio=(), labs_sin_registro=None):
+    """
+    Lo que la Secretaría de Salud revisa de la Resolución 4396 de 2008 y
+    lleva la app, punto por punto: [(punto, estado, qué hay, dónde se
+    arregla)], con estado OK, ATENCION (está, pero algo vence pronto) o
+    FALTA. Todo sale de lo que ya está registrado: no se pregunta nada.
+    """
+    puntos = []
+
+    def punto(nombre, estado, detalle, donde=""):
+        puntos.append((nombre, estado, detalle, donde))
+
+    # 1. Quién responde y la inscripción en el REPS.
+    d = datos_dc or {}
+    vence = None
+    try:
+        vence = date.fromisoformat(d["reps_vence"]) if d.get("reps_vence") else None
+    except ValueError:
+        vence = None
+    # El director y su tarjeta tienen valores por defecto en la app; el
+    # código de habilitación no (no se escribe en el código).
+    donde_dc = "🏥 Establecimiento › Datos"
+    reps = "Inscripción en el REPS"
+    if not d.get("codigo_reps"):
+        punto(reps, FALTA, "Falta el código de habilitación.", donde_dc)
+    elif not vence:
+        punto(reps, ATENCION, "Falta anotar cuándo vence la inscripción.", donde_dc)
+    elif vence < hoy:
+        punto(reps, FALTA, f"La inscripción venció el {vence:%d/%m/%Y}.", donde_dc)
+    elif (vence - hoy).days <= DIAS_AVISO_REPS:
+        punto(reps, ATENCION, f"La inscripción vence el {vence:%d/%m/%Y}.", donde_dc)
+    else:
+        punto(reps, OK, f"Vigente hasta el {vence:%d/%m/%Y}.")
+
+    # 2 y 3. Los equipos y su calibración.
+    activos = [e for e in equipos or [] if e.get("activo", True) is not False]
+    faltan = equipos_minimos_faltantes(activos)
+    donde_eq = "🏥 Establecimiento › Equipos"
+    if faltan:
+        punto("Los 8 equipos mínimos", FALTA,
+              f"Falta{'n' if len(faltan) != 1 else ''} {len(faltan)} de "
+              f"{len(EQUIPOS_MINIMOS_OPTICA)} por anotar.", donde_eq)
+    else:
+        punto("Los 8 equipos mínimos", OK, "Están todos anotados.")
+    if not activos:
+        punto("Calibración y mantenimiento", FALTA, "Primero hay que anotar los equipos.", donde_eq)
+    else:
+        estados = [estado_equipo(e, mantenimientos, hoy)[0] for e in activos]
+        malos = sum(1 for s in estados if s in ("vencido", "sin registro"))
+        pronto = sum(1 for s in estados if s == "por vencer")
+        if malos:
+            punto("Calibración y mantenimiento", FALTA,
+                  f"{malos} equipo{'s' if malos != 1 else ''} vencido{'s' if malos != 1 else ''} "
+                  f"o sin registro.", donde_eq)
+        elif pronto:
+            punto("Calibración y mantenimiento", ATENCION,
+                  f"{pronto} equipo{'s' if pronto != 1 else ''} por vencer.", donde_eq)
+        else:
+            punto("Calibración y mantenimiento", OK, f"Los {len(activos)} equipos al día.")
+
+    # 4 y 5. Limpieza y control de plagas.
+    donde_san = "🏥 Establecimiento › Limpieza y plagas"
+    ult = ultimo_saneamiento(saneamiento, LIMPIEZA)
+    if not ult:
+        punto("Limpieza y desinfección", FALTA, "No hay ninguna registrada.", donde_san)
+    elif (hoy - ult).days > DIAS_AVISO_LIMPIEZA:
+        punto("Limpieza y desinfección", ATENCION, f"La última fue el {ult:%d/%m/%Y}.", donde_san)
+    else:
+        punto("Limpieza y desinfección", OK, f"La última fue el {ult:%d/%m/%Y}.")
+    ult = ultimo_saneamiento(saneamiento, PLAGAS)
+    if not ult:
+        punto("Control de plagas", FALTA, "No hay el certificado del centro comercial.", donde_san)
+    elif sumar_meses(ult, MESES_CONTROL_PLAGAS) < hoy:
+        punto("Control de plagas", FALTA, f"La última fumigación anotada fue el {ult:%d/%m/%Y}.", donde_san)
+    else:
+        punto("Control de plagas", OK, f"Fumigación del {ult:%d/%m/%Y}.")
+
+    # 6. Capacitación del personal, en el último año.
+    recientes = [c for c in capacitaciones or [] if dia(c.get("fecha")) and (hoy - dia(c.get("fecha"))).days <= 365]
+    if recientes:
+        punto("Capacitación del personal", OK,
+              f"{len(recientes)} en el último año.")
+    else:
+        punto("Capacitación del personal", FALTA, "Ninguna registrada en el último año.",
+              "🏥 Establecimiento › Capacitación")
+
+    # 7. Quejas respondidas a tiempo.
+    vencidas = [q for q in quejas or [] if estado_queja(q, hoy) == "vencida"]
+    if vencidas:
+        punto("Quejas y reclamos", FALTA,
+              f"{len(vencidas)} sin responder a tiempo.", "🗣️ Quejas")
+    else:
+        punto("Quejas y reclamos", OK,
+              "Ninguna pendiente." if quejas else "Ninguna recibida; el registro está listo.")
+
+    # 8. Tecnovigilancia: eventos reportados al INVIMA.
+    avisos_tv = [aviso_reporte(e, hoy) for e in eventos or []]
+    sin_reportar = [a for a in avisos_tv if a and "sin reportar" in a]
+    en_plazo = [a for a in avisos_tv if a and "sin reportar" not in a]
+    if sin_reportar:
+        punto("Tecnovigilancia", FALTA,
+              f"{len(sin_reportar)} evento{'s' if len(sin_reportar) != 1 else ''} sin reportar "
+              f"al INVIMA a tiempo.", "⚠️ Tecnovigilancia")
+    elif en_plazo:
+        punto("Tecnovigilancia", ATENCION,
+              f"{len(en_plazo)} por reportar al INVIMA (aún en plazo).", "⚠️ Tecnovigilancia")
+    else:
+        punto("Tecnovigilancia", OK,
+              "Todo reportado." if eventos else "Ningún evento; el registro está listo.")
+
+    # 9. RIPS de cada mes.
+    if meses_rips_pendientes:
+        n = len(meses_rips_pendientes)
+        punto("RIPS", FALTA, f"Falta{'n' if n != 1 else ''} {n} mes{'es' if n != 1 else ''}.", "📤 Reportes")
+    else:
+        punto("RIPS", OK, "Generados todos los meses con consultas.")
+
+    # 10. Control de calidad de los lentes.
+    n_sc, n_sl = len(entregados_sin_control or ()), len(sin_laboratorio or ())
+    if n_sc or n_sl:
+        partes = ([f"{n_sc} entregado{'s' if n_sc != 1 else ''} sin control"] if n_sc else []) + \
+                 ([f"{n_sl} sin laboratorio anotado"] if n_sl else [])
+        punto("Control de calidad de los lentes", FALTA, "; ".join(partes) + ".",
+              "🔬 Calidad y 🔬 Control de Trabajos")
+    else:
+        punto("Control de calidad de los lentes", OK, "Cada lente entregado con su control.")
+
+    # 11. Registro sanitario de los insumos (los lentes).
+    if labs_sin_registro:
+        punto("Registro sanitario de los lentes", FALTA,
+              f"Sin anotar: {', '.join(labs_sin_registro)}.", "⚙️ Configuración › Laboratorios")
+    else:
+        punto("Registro sanitario de los lentes", OK, "Anotado en todos los laboratorios con trabajos.")
+    return puntos

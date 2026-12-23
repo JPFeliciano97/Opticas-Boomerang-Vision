@@ -1,5 +1,6 @@
 """
-Dirección Científica › los registros a mano (fase 35).
+Dirección Científica › los registros a mano (fase 35), y el «¿Lista para
+la visita?» del Tablero, que cuenta los puntos en orden.
 
   · Tecnovigilancia: con el número de factura se llenan solos el
     paciente, el laboratorio, el registro sanitario y el lote; uno serio
@@ -90,6 +91,11 @@ async def main(url, app):
            "Faltan 8 de los 8 equipos que toda óptica debe tener" in t
            and "No hay ninguna limpieza y desinfección registrada" in t
            and "No hay ninguna fumigación registrada" in t, t[:1500])
+        visita = pg.locator(".st-key-visita_dc")
+        m_v = re.search(r"(\d+) de 11 en orden", await visita.inner_text())
+        ok("¿lista para la visita?: once puntos, y con nada registrado faltan la mayoría",
+           bool(m_v) and int(m_v.group(1)) <= 5, await visita.inner_text())
+        n_antes = int(m_v.group(1)) if m_v else 0
 
         print("== tecnovigilancia ==")
         await pg.get_by_role("tab", name=re.compile("Tecnovigilancia")).click()
@@ -271,6 +277,18 @@ async def main(url, app):
         ok("y del equipo dado de baja que falta", "Faltan 1 de los 8 equipos" in t)
         ok("ya no pide la limpieza ni las plagas", "limpieza" not in t.lower() and "plagas" not in t, t)
         ok("la queja cerrada ya no está", "Garantía" not in t)
+        visita = pg.locator(".st-key-visita_dc")
+        await visita.get_by_text(re.compile("Lista para la visita")).first.click()
+        await quieta(pg)
+        tv = await visita.inner_text()
+        m_v = re.search(r"(\d+) de 11 en orden", tv)
+        # +3 (limpieza, plagas, capacitación) y −1 (el evento serio por reportar).
+        ok("con la limpieza, las plagas y la capacitación registradas, hay más puntos en orden",
+           bool(m_v) and int(m_v.group(1)) == n_antes + 2, f"antes {n_antes} · " + tv[:900])
+        ok("cada punto dice cómo está: la limpieza al día, el evento serio por reportar en plazo",
+           "✅ Limpieza y desinfección" in tv and "✅ Capacitación del personal" in tv
+           and "⚠️ Tecnovigilancia · 1 por reportar al INVIMA (aún en plazo)" in tv
+           and "→ ⚠️ Tecnovigilancia" in tv, tv[:1500])
 
         await pg.get_by_role("tab", name=re.compile("Tecnovigilancia")).click()
         await quieta(pg)
