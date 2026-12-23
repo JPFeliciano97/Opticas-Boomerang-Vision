@@ -124,6 +124,19 @@ ok("aprobado, sí", problema_entregar(con_lab, {"resultado": CUMPLE}) is None)
 ok("sin laboratorio (una montura sola, una venta menor), no aplica",
    all(problema_entregar({"laboratorio": x}, None) is None for x in (None, "", "NO ASIGNADO", "nan")))
 
+print("\n== en el laboratorio sin decir cuál: no se escapa del control ==")
+from nucleo.calidad import falta_laboratorio  # noqa: E402
+for _est in ("En Laboratorio", "Recibido en Óptica"):
+    ok(f"«{_est}» sin laboratorio: falta el laboratorio y no se entrega sin el control",
+       falta_laboratorio({"estado_lab": _est, "laboratorio": None})
+       and "laboratorio" in (problema_entregar({"estado_lab": _est, "laboratorio": "NO ASIGNADO"}, None) or ""))
+ok("aprobado, ya se entrega", problema_entregar({"estado_lab": "Recibido en Óptica"}, {"resultado": CUMPLE}) is None)
+ok("un traspaso o una montura sola (sin pasar por el laboratorio) no lleva control",
+   not falta_laboratorio({"estado_lab": "Pendiente de enviar"})
+   and problema_entregar({"estado_lab": "Pendiente de enviar", "laboratorio": None}, None) is None)
+ok("con laboratorio no falta nada de eso",
+   not falta_laboratorio({"estado_lab": "Recibido en Óptica", "laboratorio": "FALCON"}))
+
 print("\n== entregados sin el control (al cobrar no se frena) ==")
 from nucleo.calidad import entregados_sin_control  # noqa: E402
 ventas = [{"numero_factura": "F1", "laboratorio": "FALCON", "estado_lab": "Entregado"},
@@ -147,9 +160,9 @@ trabajos = [{"numero_factura": 7, "laboratorio": "FALCON", "estado_lab": "Recibi
             {"numero_factura": 11, "laboratorio": "NO ASIGNADO", "estado_lab": "Recibido en Óptica"},
             {"numero_factura": 12, "laboratorio": "FALCON", "estado_lab": "Entregado"}]
 ultimos = {"8": {"resultado": CUMPLE}, "9": {"resultado": NO_CUMPLE}}
-ok("esperan el que llegó sin revisar y el que volvió tras devolverlo (no el aprobado, ni el que "
-   "sigue en el laboratorio, ni uno sin laboratorio, ni uno ya entregado)",
-   esperan_control(trabajos, ultimos) == ["7", "9"])
+ok("esperan el que llegó sin revisar, el que volvió tras devolverlo y el recibido sin el "
+   "laboratorio anotado (no el aprobado, ni el que sigue en el laboratorio, ni uno ya entregado)",
+   esperan_control(trabajos, ultimos) == ["11", "7", "9"])
 ok("sin trabajos, nada", esperan_control(None, {}) == [])
 
 print("\n== el fabricante y los nombres comerciales de cada laboratorio ==")
@@ -183,9 +196,10 @@ ventas = [{"numero_factura": 1, "laboratorio": "falcon"},
           {"numero_factura": 4, "laboratorio": "GIRALENS"},
           {"numero_factura": 5, "laboratorio": "GIRALENS"},
           {"numero_factura": 6, "laboratorio": "CERLENTS"},
-          {"numero_factura": 7, "laboratorio": "NO ASIGNADO"}]
+          {"numero_factura": 7, "laboratorio": "NO ASIGNADO"},
+          {"numero_factura": 8, "laboratorio": None, "estado_lab": "Recibido en Óptica"}]
 ok("por laboratorio, el que más primero (ni el que lo tiene anotado, ni el que su control ya lo "
-   "guardó, ni uno sin laboratorio)",
+   "guardó, ni uno sin laboratorio aunque esté recibido)",
    list(sin_registro_sanitario(ventas, {"5": {"registro_sanitario": "INVIMA 9"}},
                                lambda lab: _registros.get(str(lab).strip().upper(), "")).items())
    == [("QARZO", 2), ("CERLENTS", 1), ("GIRALENS", 1)])

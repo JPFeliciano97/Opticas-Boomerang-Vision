@@ -17,6 +17,9 @@ es el lote.
   · «No cumple» pide qué no cumple y devuelve el trabajo al laboratorio.
   · Sin el control aprobado no se entrega (Res. 4396 de 2008, 10.1 f):
     ni con el botón, ni con el estado a mano; aprobado, sí.
+  · Un trabajo en el laboratorio o recibido sin decir de cuál no se
+    escapa del control: el botón dice que falta el laboratorio, no se
+    entrega, no se deja guardar así a mano y Dirección Científica lo avisa.
   · Arriba se avisa de los lentes en la óptica que esperan su control,
     con un botón para ver solo esos; Dirección Científica lo tiene en sus
     pendientes. Al aprobarlo (o devolverlo) sale de la cuenta.
@@ -44,6 +47,7 @@ from comun import (DATOS, app_corriendo, carpeta_salida, entrar, exige_navegador
 CO = timezone(timedelta(hours=-5))
 HOY = datetime.now(CO).date()
 BUENO, MALO = "F2702", "F2706"
+SIN_LAB = "F2710"   # en la base de prueba: «Recibido en Óptica» sin laboratorio
 REGISTRO = "INVIMA 2019DM-0012345"
 
 
@@ -153,6 +157,9 @@ async def main(url, app):
         ok(f"Dirección Científica lo tiene en sus pendientes ({len(esperan)})",
            f"{len(esperan)} lentes en la óptica esperan el control de calidad" in t
            and f"#{BUENO}" in t and f"#{MALO}" in t, t[:900])
+        _linea_sl = next((l for l in t.splitlines() if "sin decir de qué laboratorio" in l), "")
+        ok("y los trabajos en el laboratorio o recibidos sin decir de cuál", f"#{SIN_LAB}" in _linea_sl,
+           _linea_sl or t[t.find("pendiente"):][:1500])
         await lateral.get_by_role("button", name=re.compile("Control de Trabajos")).click()
         await quieta(pg)
         t = await texto(pg)
@@ -171,6 +178,48 @@ async def main(url, app):
         await quieta(pg)
         filtro = await pg.locator(".st-key-filtro_entrega_trab input").input_value()
         ok("y «Ver todos» lo quita", "Todas" in filtro, filtro)
+
+        print("\n== recibido sin decir de qué laboratorio ==")
+        await buscar(pg, SIN_LAB)
+        b_sl = pg.locator(f".st-key-cc_abrir_{SIN_LAB} button").first
+        ok("el botón del control dice que falta el laboratorio",
+           "Falta el laboratorio" in await b_sl.inner_text() and await b_sl.is_disabled(), await b_sl.inner_text())
+        ok("y no se puede entregar", await pg.locator(f".st-key-avanzar_{SIN_LAB} button").first.is_disabled()
+           and "Falta anotar a qué laboratorio se envió" in await texto(pg))
+        # A mano, tampoco se puede dejar en el laboratorio sin decir cuál.
+        await pg.get_by_role("button", name=re.compile("Más datos")).first.click()
+        await pg.wait_for_timeout(400)
+        await pg.locator(f".st-key-est_{SIN_LAB}").get_by_role("combobox").first.click()
+        await pg.get_by_role("option", name="En Laboratorio", exact=True).click()
+        await quieta(pg)
+        await pg.locator(f".st-key-btn_est_{SIN_LAB} button").click()
+        await quieta(pg)
+        await buscar(pg, "")
+        v_sl = next(v for v in app.tabla("ventas_facturacion") if v["numero_factura"] == SIN_LAB)
+        ok("ni a mano: pide elegir el laboratorio y no cambia nada",
+           v_sl.get("estado_lab") == "Recibido en Óptica"
+           and "elige a qué laboratorio se envió" in (await pg.inner_text("body")).lower(), v_sl.get("estado_lab"))
+        await buscar(pg, SIN_LAB)
+        # Elegido el laboratorio (y el estado de vuelta como estaba), ya se
+        # puede hacer el control.
+        await pg.get_by_role("button", name=re.compile("Más datos")).first.click()
+        await pg.wait_for_timeout(400)
+        await pg.locator(f".st-key-est_{SIN_LAB}").get_by_role("combobox").first.click()
+        await pg.get_by_role("option", name="Recibido en Óptica", exact=True).click()
+        await quieta(pg)
+        await pg.keyboard.press("Escape")
+        await pg.locator(f".st-key-lab_{SIN_LAB}").get_by_role("combobox").first.click()
+        await pg.get_by_role("option", name="FALCON", exact=True).click()
+        await quieta(pg)
+        await pg.locator(f".st-key-btn_est_{SIN_LAB} button").click()
+        await quieta(pg)
+        v_sl = next(v for v in app.tabla("ventas_facturacion") if v["numero_factura"] == SIN_LAB)
+        await buscar(pg, SIN_LAB)
+        b_sl = pg.locator(f".st-key-cc_abrir_{SIN_LAB} button").first
+        ok("con el laboratorio elegido, el control ya se puede hacer",
+           v_sl.get("laboratorio") == "FALCON" and "Hacer el control de calidad" in await b_sl.inner_text()
+           and await b_sl.is_enabled(), str(v_sl.get("laboratorio")))
+        await buscar(pg, "")
 
         print("\n== en Control de Trabajos: la fila y la ventana del control ==")
         await buscar(pg, BUENO)

@@ -125,6 +125,7 @@ from nucleo.calidad import (CUMPLE, MATERIALES, NO_CUMPLE, PUNTOS_VERIFICADOS,
                             sin_registro_sanitario, lista_de_nombres, nombres_comerciales_para,
                             fuera_de_tolerancia,
                             lleva_control, problema_entregar, ESTADOS_CON_LENTE,
+                            falta_laboratorio, ESTADOS_DEL_LABORATORIO,
                             indicadores as indicadores_calidad, lensometria_a_guardar,
                             lensometria_de, material_de_descripcion, problema_aprobar,
                             problema_control, ultimo_por_factura)
@@ -11427,6 +11428,12 @@ elif modulo == "🔬 Control de Trabajos":
                         elif _res_t == NO_CUMPLE and est_act == "En Laboratorio":
                             _txt_cc, _tipo_cc, _apagado_cc = "↩️ Devuelto al laboratorio", "secondary", True
                             _ayuda_cc = f"No cumplió: {_cc_t.get('motivo') or ''}"
+                        elif falta_laboratorio(t):
+                            # Sin saber de qué laboratorio viene no hay registro
+                            # sanitario ni formato: primero se anota cuál.
+                            _txt_cc, _tipo_cc, _apagado_cc = "⚠️ Falta el laboratorio", "secondary", True
+                            _ayuda_cc = ("Elige aquí al lado a qué laboratorio se envió y guarda: el "
+                                         "control de calidad y su formato lo necesitan.")
                         elif est_act not in ESTADOS_CON_LENTE:
                             _txt_cc, _tipo_cc, _apagado_cc = "⏳ Control: al llegar el lente", "secondary", True
                             _ayuda_cc = "Se hace cuando el trabajo llega a la óptica."
@@ -11507,6 +11514,10 @@ elif modulo == "🔬 Control de Trabajos":
                                                                else nuevo_lab_sel), _cc_t)
                                 if _prob_ent_g:
                                     raise ValueError(_prob_ent_g[0].lower() + _prob_ent_g[1:])
+                                if nuevo_est in ESTADOS_DEL_LABORATORIO and nuevo_lab_sel == "NO ASIGNADO":
+                                    raise ValueError(f"elige a qué laboratorio se envió: un trabajo "
+                                                     f"«{nuevo_est}» tiene que decirlo (el control de "
+                                                     f"calidad y su formato lo necesitan)")
                                 if _venta_cambio:
                                     _upd_trab = {
                                         "estado_lab": nuevo_est,
@@ -15623,14 +15634,17 @@ elif modulo == "⚕️ Dirección Científica":
                      if p.get("Entregado")}, _cc_ultimo_dc) if _hay_cc_dc else []
     # Los lentes que ya llegaron y esperan su control para poder entregarse.
     # Los de hoy, sin importar el mes que se mire: son trabajo por hacer.
-    _esperan_dc = []
+    _esperan_dc, _sin_lab_dc = [], []
     if _hay_cc_dc:
         try:
-            _esperan_dc = sorted(esperan_control(consulta(
+            _en_lab_dc = consulta(
                 "ventas_facturacion",
-                (("eq", "estado_lab", "Recibido en Óptica"), ("neq", "estado", "ANULADA")),
-                columnas="numero_factura,laboratorio,estado_lab", todas=True), _cc_ultimo_dc),
-                key=valor_numerico_factura)
+                (("in", "estado_lab", ESTADOS_DEL_LABORATORIO), ("neq", "estado", "ANULADA")),
+                columnas="numero_factura,laboratorio,estado_lab", todas=True)
+            _esperan_dc = sorted(esperan_control(_en_lab_dc, _cc_ultimo_dc), key=valor_numerico_factura)
+            # En el laboratorio o recibidos sin decir de cuál.
+            _sin_lab_dc = sorted((str(v["numero_factura"]) for v in _en_lab_dc if falta_laboratorio(v)),
+                                 key=valor_numerico_factura)
         except Exception as _e_esp_dc:
             reportar_fallo("leer los lentes recibidos", _e_esp_dc)
     # Las revisiones hechas en el mes. Un control sin resultado es solo el
@@ -15695,6 +15709,14 @@ elif modulo == "⚕️ Dirección Científica":
                              + ", ".join(f"#{formatear_numero_factura_display(f)}" for f in _sin_cc_dc[:8])
                              + ("…" if len(_sin_cc_dc) > 8 else "")
                              + ". Se completa en 🔬 Calidad, en el mes de su venta: el lote y «Aprobado»."))
+        if _sin_lab_dc:
+            _pend_dc.append(("warning",
+                             f"🔬 {len(_sin_lab_dc)}{pl(len(_sin_lab_dc), ' trabajo(s)')} en el laboratorio "
+                             "o ya en la óptica sin decir de qué laboratorio: "
+                             + ", ".join(f"#{formatear_numero_factura_display(f)}" for f in _sin_lab_dc[:8])
+                             + ("…" if len(_sin_lab_dc) > 8 else "")
+                             + ". Sin él no hay registro sanitario ni formato: se elige en su tarjeta "
+                               "de 🔬 Control de Trabajos."))
         if _esperan_dc:
             _pend_dc.append(("warning",
                              f"🔍 {len(_esperan_dc)}{pl(len(_esperan_dc), ' lente(s) en la óptica espera(n)')} "

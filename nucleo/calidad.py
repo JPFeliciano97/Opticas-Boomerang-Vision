@@ -133,12 +133,29 @@ def problema_aprobar(estado_lab, lote):
     return None
 
 
-def lleva_control(venta):
-    """¿La venta lleva lentes de un laboratorio? Solo esas pasan por el
-    control de calidad antes de entregarse (una montura sola o una venta
-    menor, no)."""
+# Los pasos en que el trabajo está en un laboratorio o volvió de él.
+ESTADOS_DEL_LABORATORIO = ("En Laboratorio", "Recibido en Óptica")
+
+
+def laboratorio_valido(venta):
+    """¿La venta tiene anotado un laboratorio de verdad?"""
     lab = str((venta or {}).get("laboratorio") or "").strip().upper()
     return bool(lab) and lab not in ("NO ASIGNADO", "NAN", "NONE")
+
+
+def falta_laboratorio(venta):
+    """¿Está en el laboratorio (o volvió de él) sin decir cuál? Así se
+    escapaba del control de calidad, que dependía de tener laboratorio."""
+    return (str((venta or {}).get("estado_lab") or "") in ESTADOS_DEL_LABORATORIO
+            and not laboratorio_valido(venta))
+
+
+def lleva_control(venta):
+    """¿La venta lleva lentes de un laboratorio? Solo esas pasan por el
+    control de calidad antes de entregarse (una montura sola, un traspaso
+    de los lentes del paciente o una venta menor, no). Cuenta también la
+    que está en el laboratorio o volvió de él aunque no diga cuál."""
+    return laboratorio_valido(venta) or falta_laboratorio(venta)
 
 
 def problema_entregar(venta, control):
@@ -150,6 +167,9 @@ def problema_entregar(venta, control):
     """
     if not lleva_control(venta) or (control or {}).get("resultado") == CUMPLE:
         return None
+    if falta_laboratorio(venta):
+        return ("Falta anotar a qué laboratorio se envió y el control de calidad del lente: "
+                "se entrega cuando esté aprobado (✅ Cumple)")
     return "Falta el control de calidad del lente: se entrega cuando esté aprobado (✅ Cumple)"
 
 
@@ -197,7 +217,7 @@ def sin_registro_sanitario(ventas, ultimos, registro_de):
     """
     out = {}
     for v in ventas or ():
-        if not lleva_control(v):
+        if not laboratorio_valido(v):
             continue
         guardado = (ultimos.get(str(v.get("numero_factura"))) or {}).get("registro_sanitario")
         if str(guardado or "").strip() or str(registro_de(v.get("laboratorio")) or "").strip():
