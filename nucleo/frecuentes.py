@@ -190,9 +190,10 @@ motivos_frecuentes = textos_frecuentes
 # El tipo de lente en la descripción de la venta
 # ---------------------------------------------------------------------
 # La descripción sale sola al elegir la montura («LENTES + MONTURA KRYSTAL
-# REF. KNM28») y casi siempre se le escribía a mano el lente: «LENTES BLUE
-# + MONTURA…», «LENTES FOTOSENSIBLE BLUE + …». Con esto el lente se pone de
-# un toque y la montura se puede elegir antes o después sin pisarlo.
+# REF. KNM28») y casi siempre se le escribe a mano el lente: «LENTES BLUE
+# + MONTURA…», «LENTES FOTOSENSIBLE BLUE + …». Con esto la montura se puede
+# elegir antes o después sin borrar el lente escrito, y Analítica puede
+# contar los lentes que más se venden.
 
 _CABEZA_LENTE = re.compile(r"^(LENTES?)\b(.*?)(\s*\bEN MONTURA\b.*)?$")
 
@@ -207,18 +208,6 @@ def tipo_de_lente(descripcion):
     cabeza = _limpio(descripcion).split("+", 1)[0].strip()
     m = _CABEZA_LENTE.match(cabeza)
     return m.group(2).strip() if m else ""
-
-
-def con_tipo_de_lente(descripcion, tipo):
-    """La descripción con ese lente: cambia el que dijera, o lo pone, sin
-    tocar lo demás (la montura, «+ KIT», «EN MONTURA DEL PACIENTE»)."""
-    t, tipo = _limpio(descripcion), _limpio(tipo)
-    cabeza, sep, cola = t.partition("+")
-    m = _CABEZA_LENTE.match(cabeza.strip())
-    if not m:
-        return f"LENTES {tipo} + {t}" if t else f"LENTES {tipo}"
-    nueva = f"LENTES {tipo}{m.group(3) or ''}"
-    return f"{nueva} + {cola.strip()}" if sep else nueva
 
 
 def con_montura(descripcion, marca, codigo):

@@ -1,14 +1,13 @@
 """
-Nueva Venta: los lentes más vendidos, a un toque en la descripción.
+Nueva Venta: la descripción, escrita a mano, se respeta.
 
 Se fabrican ventas recientes «LENTES BLUE + MONTURA…» (3) y «LENTES POLY
 BLUE + …» (2). En Nueva Venta, con «Montura de Vitrina»:
 
-  · salen BLUE y POLY BLUE debajo de la descripción;
-  · al tocar BLUE la descripción queda «LENTES BLUE + MONTURA REF.»;
-  · al elegir después la montura, el lente se conserva
+  · se escribe el lente a mano («LENTES BLUE + MONTURA REF.») y al elegir
+    después la montura, el lente se conserva
     («LENTES BLUE + MONTURA KRYSTAL REF. KNM28»);
-  · tocar POLY BLUE cambia el lente sin tocar la montura;
+  · no salen botones de lentes: se escribe a mano;
   · cambiar a «Montura del Paciente» o «No aplica» cambia la descripción
     (antes se quedaba «LENTES + MONTURA REF.»), con el lente;
   · lo escrito a mano de otra forma no se toca;
@@ -38,7 +37,7 @@ def fabricar_base():
     for v in db["ventas_facturacion"]:
         if v["numero_factura"] in desc:
             v["descripcion"] = desc[v["numero_factura"]]
-    ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-lentes-")) / "db.json"
+    ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-descripcion-")) / "db.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
     return ruta
 
@@ -57,17 +56,12 @@ async def main(url):
         await caja.press("Tab")
         await quieta(pg)
 
-        lentes = pg.locator(".st-key-tipo_lente_sel")
-        opciones = await lentes.get_by_role("radio").all_inner_texts()
-        ok("salen los lentes más vendidos, el más vendido primero",
-           [o.strip() for o in opciones] == ["BLUE", "POLY BLUE"], str(opciones))
+        ok("no salen botones de lentes: se escribe a mano",
+           await pg.locator(".st-key-tipo_lente_sel").count() == 0)
         desc = pg.get_by_label("Descripción final:", exact=True)
-        await lentes.get_by_role("radio", name="BLUE", exact=True).click()
+        await desc.fill("LENTES BLUE + MONTURA REF.")
+        await desc.press("Tab")
         await quieta(pg)
-        ok("al tocar uno queda en la descripción",
-           await desc.input_value() == "LENTES BLUE + MONTURA REF.", await desc.input_value())
-        ok("y ese deja de ofrecerse",
-           [o.strip() for o in await lentes.get_by_role("radio").all_inner_texts()] == ["POLY BLUE"])
 
         await pg.get_by_role("combobox", name=re.compile("Montura de la vitrina")).click()
         await pg.get_by_role("option", name=re.compile(r"^KNM28 ·")).click()
@@ -75,11 +69,9 @@ async def main(url):
         ok("elegir la montura después conserva el lente",
            await desc.input_value() == "LENTES BLUE + MONTURA KRYSTAL REF. KNM28", await desc.input_value())
 
-        await lentes.get_by_role("radio", name="POLY BLUE", exact=True).click()
+        await desc.fill("LENTES POLY BLUE + MONTURA KRYSTAL REF. KNM28")
+        await desc.press("Tab")
         await quieta(pg)
-        ok("y cambiar el lente no toca la montura",
-           await desc.input_value() == "LENTES POLY BLUE + MONTURA KRYSTAL REF. KNM28",
-           await desc.input_value())
 
         print("\n== de dónde sale la montura ==")
         origen = pg.locator(".st-key-origen_montura_sel")

@@ -1,8 +1,9 @@
 """
-El tipo de lente en la descripción de la venta, a un toque.
+El tipo de lente en la descripción de la venta.
 
-Se pone o se cambia sin tocar la montura ni lo demás, y elegir la montura
-después no borra el lente. Lo escrito a mano de otra forma no se pisa.
+Se lee de la descripción (para Analítica), elegir la montura después no
+borra el lente escrito, y cambiar de dónde sale la montura cambia la
+descripción con su lente. Lo escrito a mano de otra forma no se pisa.
 """
 import pathlib
 import sys
@@ -13,23 +14,11 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.frecuentes import (SERVICIO_OTRO, con_montura, con_tipo_de_lente,  # noqa: E402
+from nucleo.frecuentes import (SERVICIO_OTRO, con_montura,  # noqa: E402
                                descripcion_para_origen, textos_frecuentes, tipo_de_lente)
 
 M = "LENTES + MONTURA KRYSTAL REF. KNM28"
-print("== poner el lente ==")
-ok("en la de la app", con_tipo_de_lente(M, "blue") == "LENTES BLUE + MONTURA KRYSTAL REF. KNM28",
-   con_tipo_de_lente(M, "blue"))
-ok("cambia el que tuviera", con_tipo_de_lente("LENTES PROMO AR + MONTURA REF.", "FOTOSENSIBLE BLUE")
-   == "LENTES FOTOSENSIBLE BLUE + MONTURA REF.")
-ok("sin tocar lo de después", con_tipo_de_lente("LENTES AR + MONTURA X REF. 1 + KIT", "BLUE")
-   == "LENTES BLUE + MONTURA X REF. 1 + KIT")
-ok("en montura del paciente", con_tipo_de_lente("LENTES EN MONTURA DEL PACIENTE", "BLUE")
-   == "LENTES BLUE EN MONTURA DEL PACIENTE")
-ok("vacía", con_tipo_de_lente("", "BLUE") == "LENTES BLUE")
-ok("de otra forma, lo antepone", con_tipo_de_lente("MONTURA FLEX", "BLUE") == "LENTES BLUE + MONTURA FLEX")
-
-print("\n== leer el lente ==")
+print("== leer el lente ==")
 ok("«LENTES FOTOSENSIBLE BLUE + …» -> FOTOSENSIBLE BLUE",
    tipo_de_lente("Lentes  fotosensible blue + MONTURA REF.") == "FOTOSENSIBLE BLUE")
 ok("sin lente, ''", tipo_de_lente(M) == "" and tipo_de_lente("TRASPASO MONTURA") == "")
