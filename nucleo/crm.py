@@ -335,3 +335,51 @@ def texto_contacto(motivo):
     tipo, _, factura = str(motivo or "").partition(":")
     texto = _QUE_SE_LE_DIJO.get(tipo, str(motivo or "").strip() or "Mensaje")
     return f"{texto} (factura {factura})" if factura else texto
+
+
+# ---------------------------------------------------------------------
+# Seguimiento de la adaptación a las gafas nuevas
+# ---------------------------------------------------------------------
+MOTIVO_ADAPTACION = "ADAPTACION"
+_QUE_SE_LE_DIJO[MOTIVO_ADAPTACION] = "👓 Seguimiento de la adaptación"
+
+
+def lleva_adicion(venta):
+    """¿Progresivos o bifocales? Son los que más cuesta adaptarse."""
+    desc = str((venta or {}).get("descripcion") or "").upper()
+    return bool(str((venta or {}).get("adicion") or "").strip()
+                or "PROGRES" in desc or "BIFOCAL" in desc)
+
+
+def para_seguimiento(ventas, entregas, hoy, desde=7, hasta=21):
+    """
+    Las gafas entregadas hace entre `desde` y `hasta` días, para preguntar
+    cómo se ha adaptado el paciente: a la semana ya se sabe si algo
+    molesta, y todavía se puede ajustar o reclamar al laboratorio.
+
+    `entregas`: {factura: fecha en que se entregó} (del historial de
+    cambios); si no está, cuenta la fecha de entrega acordada. Sin las
+    ventas menores ni las del cuaderno viejo. Primero los progresivos y
+    bifocales, y dentro de cada grupo lo entregado hace más tiempo.
+    """
+    out = []
+    for v in ventas or ():
+        fac = str(v.get("numero_factura") or "")
+        if (not fac or fac.startswith("MEN-") or v.get("estado_lab") != "Entregado"
+                or str(v.get("estado") or "").upper() == "ANULADA"
+                or str(v.get("origen") or "").upper() == "LEGADO"):
+            continue
+        cuando = entregas.get(fac)
+        if cuando is None:
+            try:
+                cuando = date.fromisoformat(str(v.get("fecha_entrega") or "")[:10])
+            except ValueError:
+                continue
+        dias = (hoy - cuando).days
+        if desde <= dias <= hasta:
+            out.append({"numero_factura": fac, "documento": str(v.get("paciente_documento") or ""),
+                        "nombre": str(v.get("titular_nombre") or "").strip(),
+                        "celular": str(v.get("titular_tel") or "").strip(),
+                        "descripcion": str(v.get("descripcion") or "").strip(),
+                        "dias": dias, "adicion": lleva_adicion(v)})
+    return sorted(out, key=lambda x: (not x["adicion"], -x["dias"]))
