@@ -34,6 +34,11 @@ def fabricar_base():
         "id_consulta": ID, "paciente_documento": DOC, "valor_consulta": 0,
         "fecha": datetime.now(CO).replace(hour=9, minute=30).isoformat(),
         "rx_final_od": "-1.00", "rx_final_oi": "-1.00", "motivo_consulta": "CONTROL"})
+    # Otra, con el valor que ya anotó el doctor (40.000), sin cobrar todavía.
+    db["historias_clinicas"].append({
+        "id_consulta": ID + 1, "paciente_documento": "1000000004", "valor_consulta": 40000,
+        "fecha": datetime.now(CO).replace(hour=10, minute=15).isoformat(),
+        "rx_final_od": "-0.50", "rx_final_oi": "-0.50", "motivo_consulta": "CONTROL"})
     db["historial_cambios"] = []
     ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-cons-")) / "db.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
@@ -83,7 +88,23 @@ async def main(url):
         ok("con su rastro en el historial", any(
             c.get("tabla") == "historias_clinicas" and str(c.get("registro")) == str(ID)
             and c.get("campo") == "valor_consulta" for c in datos_actuales().get("historial_cambios", [])))
-        ok("ya pagada, deja de ofrecerse", await pg.locator(".st-key-venta_menor_consulta").count() == 0)
+        opciones_txt = ""
+        if await sel.count():
+            await sel.get_by_role("combobox").click()
+            await pg.wait_for_timeout(500)
+            opciones_txt = " | ".join(await pg.get_by_role("option").all_inner_texts())
+            await pg.keyboard.press("Escape")
+        ok("ya pagada, deja de ofrecerse", "ANA TORRES" not in opciones_txt, opciones_txt)
+        ok("la que tiene el valor anotado por el doctor sale con su precio",
+           "$40.000" in opciones_txt, opciones_txt)
+        if "$40.000" in opciones_txt:
+            await sel.get_by_role("combobox").click()
+            await pg.wait_for_timeout(500)
+            await pg.get_by_role("option", name=re.compile(r"\$40\.000")).first.click()
+            await quieta(pg)
+            ok("y al elegirla pone ese precio",
+               await pg.get_by_label("Valor unitario ($)").locator("visible=true").first.input_value() == "40000",
+               await pg.get_by_label("Valor unitario ($)").locator("visible=true").first.input_value())
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
