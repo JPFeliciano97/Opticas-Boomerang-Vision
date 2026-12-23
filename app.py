@@ -59,7 +59,7 @@ from nucleo.legado import (filtro_busqueda_factura,
                           telefonos_de,
                           valor_numerico_factura)
 from nucleo.graduaciones import (_rx_a_numeros,
-                                 build_rx_string,
+                                 build_rx_string, cambios_de_formula,
                                  dnp_de, dp_desde_dnp, falta_dnp,
                                  necesita_altura_focal, normalizar_altura_focal, problema_dnp,
                                  dnp_por_ojo,
@@ -107,7 +107,7 @@ from nucleo.formato import (ENTREGA_PENDIENTE,
                             sumar_dias_habiles)
 from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            CATEGORIA_NO_CONTABLE, cambios_de_gasto, fecha_co,
-                           fila_devolucion, gastos_que_cuentan,
+                           fijos_sin_pagar, fila_devolucion, gastos_que_cuentan,
                            gastos_vigentes, metodo_de_devolucion,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
@@ -156,12 +156,15 @@ from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.buscar import armar_indice, buscar_parecidos, celular_limpio, solo_cifras
-from nucleo.frecuentes import pagos_frecuentes
+from nucleo.frecuentes import (con_montura, descripcion_para_origen, pagos_frecuentes,
+                                textos_frecuentes, tipo_de_lente, ventas_menores_frecuentes)
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
+from nucleo.crm import texto_contacto
 from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
                         cumple_cerca, cumpleanos_del_mes, dia_co, por_cobrar,
-                        resultado_control, texto_cumple, ultimo_contacto, ya_escrito)
+                        resultado_control, texto_cumple, ultimo_contacto, vuelven_del_mes,
+                        compraron_tras_consulta, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_nombre_laboratorio, trabajo_parado, LIMITE_PARADO,
@@ -169,6 +172,10 @@ from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              texto_avanzar)
 # Los dos filtros de Control de Trabajos que no son un estado.
 TRAB_POR_ENTREGAR, TRAB_TODOS = "Por entregar", "Todos"
+# Filtros de «Filtrar por entrega» a los que se llega también desde la
+# barra lateral.
+FILTRO_ATRASADAS, FILTRO_HOY = "🔴 Atrasadas", "📅 Se entregan hoy"
+FILTRO_SIN_AVISAR = "📣 Listas sin avisar"
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -1217,6 +1224,41 @@ def _indice_historias_cacheado():
         columnas="paciente_documento,nombre_legado,celular_legado,fecha")
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def _textos_frecuentes_cacheados(desde, campo):
+    """Lo más escrito en `campo` de la historia (motivo_consulta u
+    observaciones) desde `desde` ('aaaa-mm-dd'), en las historias hechas en
+    la app (las del cuaderno viejo traen la EPS en el motivo). Se vacía al
+    guardar una historia."""
+    filas = traer_todas_las_filas(
+        "historias_clinicas",
+        filtros_fn=lambda q: q.eq("origen", "ACTUAL").gte("fecha", desde),
+        columnas=campo)
+    return textos_frecuentes([f.get(campo) for f in filas])
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _menores_frecuentes_cacheados(desde):
+    """[(descripción, precio)] de lo que más se vende suelto desde `desde`
+    ('aaaa-mm-dd'): tornillos, spray, plaquetas..."""
+    filas = traer_todas_las_filas(
+        "ventas_facturacion",
+        filtros_fn=lambda q: (q.like("numero_factura", "MEN-%").neq("estado", "ANULADA")
+                              .gte("fecha_venta", desde)),
+        orden_col="fecha_venta", orden_desc=True, columnas="descripcion,total,fecha_venta")
+    return ventas_menores_frecuentes(filas, n=10)
+
+
+def _textos_frecuentes(campo):
+    """Los de los últimos 12 meses; [] si no se pudieron leer."""
+    try:
+        return _textos_frecuentes_cacheados(
+            (now_co() - timedelta(days=365)).strftime("%Y-%m-%d"), campo)
+    except Exception as e:
+        reportar_fallo(f"leer lo más escrito en {campo}", e, aviso=False)
+        return []
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def _gastos_cacheados():
     """Todos los gastos, con 10 minutos de caché. Mismo motivo que arriba:
@@ -1314,9 +1356,9 @@ def celda_elegida(v):
 # en ella. (consulta() no está: va por la versión de la tabla.)
 _CACHES_DE_TABLA = {
     "ventas_facturacion": ("_ventas_activas_cacheadas", "_max_numero_factura_real",
-                           "_trabajos_cacheados"),
+                           "_trabajos_cacheados", "_menores_frecuentes_cacheados"),
     "gastos_caja": ("_gastos_cacheados",),
-    "historias_clinicas": ("_indice_historias_cacheado",),
+    "historias_clinicas": ("_indice_historias_cacheado", "_textos_frecuentes_cacheados"),
     "laboratorios": ("_catalogo_laboratorios",),
     "inventario": ("query_cached",),
     "usuarios_app": ("_filas_usuarios",),
@@ -1998,15 +2040,96 @@ def _usar_documento_en_venta(documento):
 
 
 MOTIVO_LISTO = "TRABAJO_LISTO"
+# El mensaje de «tus gafas están listas». [SALDO] se cambia por un
+# recordatorio del saldo si debe algo, o se quita si no.
+TPL_LISTO_DEFECTO = ("¡Hola [NOMBRE]! Te saludamos de Boomerang Visión. Tus gafas ya están "
+                     "listas para recoger en la óptica.[SALDO] ¡Te esperamos!")
 
 
-def _anotar_aviso_listo(documento, numero_factura, nombre):
-    """on_click del WhatsApp de «tus gafas están listas»: deja anotado en
-    contactos_crm que se le avisó (motivo TRABAJO_LISTO:<factura>)."""
+# El comprobante que se le manda al cliente al terminar la venta: lo que
+# pagó, lo que debe y cuándo están sus gafas. [SALDO] y [ENTREGA] se
+# arman solos (ver texto_compra).
+TPL_COMPRA_DEFECTO = ("¡Hola [NOMBRE]! Gracias por tu compra en Boomerang Visión. Factura "
+                      "N° [FACTURA]: total [TOTAL], abonaste [ABONO].[SALDO] [ENTREGA] "
+                      "¡Gracias por confiar en nosotros!")
+
+
+def _plantilla_wa(clave, defecto):
+    """Una plantilla de WhatsApp (Configuración › Plantillas), o la de siempre."""
+    if clave not in st.session_state:
+        try:
+            _f = consulta("configuracion", (("eq", "clave", clave),), columnas="clave,valor")
+        except Exception:
+            _f = []
+        st.session_state[clave] = (_f[0].get("valor") if _f and _f[0].get("valor") else defecto)
+    return st.session_state[clave]
+
+
+def _plantilla_listo():
+    """La plantilla de «listas» (Configuración › Plantillas), o la de siempre."""
+    return _plantilla_wa("tpl_listo", TPL_LISTO_DEFECTO)
+
+
+def texto_compra(nombre, factura, total, abono, saldo, entrega):
+    """El comprobante de una venta para el cliente, con su plantilla."""
+    _ent = entrega_a_fecha(entrega)
+    if _ent:
+        # «28/12/2026 10:00 a. m.» -> «el 28/12/2026 a las 10:00 a. m.»
+        _fecha, _, _hora = formatear_entrega(entrega).partition(" ")
+        _e = (f"Tus gafas estarán listas el {_fecha}" + (f" a las {_hora}" if _hora else ""))
+        _e += "" if _e.endswith(".") else "."
+    else:
+        _e = "Te avisamos cuando tus gafas estén listas."
+    _s = (f" Queda un saldo de ${format_currency_co(saldo)}." if saldo and saldo > 0 else "")
+    _t = (_plantilla_wa("tpl_compra", TPL_COMPRA_DEFECTO)
+          .replace("[NOMBRE]", str(nombre or "").strip().split(" ")[0].capitalize())
+          .replace("[FACTURA]", formatear_numero_factura_display(factura))
+          .replace("[TOTAL]", f"${format_currency_co(total)}")
+          .replace("[ABONO]", f"${format_currency_co(abono)}")
+          .replace("[SALDO]", _s).replace("[ENTREGA]", _e))
+    return " ".join(_t.split())
+
+
+def texto_listo(nombre, saldo, factura=""):
+    """El mensaje de «listas» para un trabajo, con [NOMBRE], [SALDO] y [FACTURA]."""
+    _s = (f" Recuerda el saldo pendiente: ${format_currency_co(saldo)}." if saldo and saldo > 0 else "")
+    _t = (_plantilla_listo().replace("[NOMBRE]", nombre).replace("[SALDO]", _s)
+          .replace("[FACTURA]", formatear_numero_factura_display(factura) if factura else ""))
+    return " ".join(_t.split())
+
+
+# El aviso de que un trabajo atrasado todavía no llega del laboratorio.
+MOTIVO_DEMORA = "TRABAJO_DEMORA"
+# El comprobante de una venta y el recibo de un cobro de saldo.
+MOTIVO_COMPRA, MOTIVO_RECIBO = "COMPRA", "RECIBO"
+
+
+def texto_demora(nombre):
+    """El mensaje para avisar que las gafas se están demorando."""
+    return (f"¡Hola {nombre}! Te saludamos de Boomerang Visión. Tus gafas se están "
+            f"demorando un poco más de lo acordado en el laboratorio. Te avisamos apenas "
+            f"lleguen a la óptica. ¡Gracias por tu paciencia!")
+
+
+def _celular_de_trabajo(t):
+    """El celular para WhatsApp de un trabajo (57 + 10 cifras), o ''."""
+    cel = str(t.get("titular_tel") or "").strip()
+    if not solo_cifras(cel) and t.get("paciente_documento"):
+        _p = consulta("pacientes", (("eq", "documento", str(t.get("paciente_documento"))),),
+                      columnas="celular")
+        cel = str(_p[0].get("celular") or "") if _p else ""
+    c = celular_limpio(cel)
+    return f"57{c}" if len(c) == 10 else ""
+
+
+def _anotar_aviso_listo(documento, numero_factura, nombre, motivo=MOTIVO_LISTO):
+    """on_click del WhatsApp de «tus gafas están listas» (o «se están
+    demorando»): deja anotado en contactos_crm que se le avisó (motivo
+    TRABAJO_LISTO:<factura> o TRABAJO_DEMORA:<factura>)."""
     try:
         supabase.table("contactos_crm").insert({
             "paciente_documento": str(documento),
-            "motivo": f"{MOTIVO_LISTO}:{numero_factura}",
+            "motivo": f"{motivo}:{numero_factura}",
             "cuando": now_co().isoformat(),
             "quien": st.session_state.get("user_info", {}).get("nombre", "Desconocido"),
         }).execute()
@@ -2024,6 +2147,48 @@ def _facturar_recien_atendido(documento):
     st.session_state.pop("consulta_recien_guardada", None)
     _limpiar_busquedas_historial()
     st.session_state.current_module = "🛍️ Óptica y Facturación"
+
+
+def _cobrar_desde_trabajos(numero):
+    """on_click de «Cobrar y entregar» (Control de Trabajos): abre Recaudar
+    Saldo con esa factura ya buscada. Al cobrar, se marca entregada."""
+    ss = st.session_state
+    ss.fac_search_input = numero
+    ss.bf_accion = "cobrar"
+    ss.tabs_facturacion = TAB_BUSCAR
+    _limpiar_busquedas_historial()
+    ss.current_module = "🛍️ Óptica y Facturación"
+
+
+def _poner_motivo():
+    """on_change de los motivos frecuentes: lo elegido va al «Motivo de
+    Consulta», que se puede seguir editando."""
+    ss = st.session_state
+    if ss.get("mot_frecuente"):
+        ss.mot_input = ss.mot_frecuente
+    ss.mot_frecuente = None
+
+
+def _al_cambiar_origen_montura():
+    """on_change de «Selecciona la montura» (Nueva Venta): la descripción
+    sigue a la montura (vitrina, del paciente, no aplica), con el lente que
+    ya dijera. Lo escrito a mano de otra forma no se toca."""
+    ss = st.session_state
+    _nueva = descripcion_para_origen(ss.get("desc_producto_input"), ss.get("origen_montura_sel"))
+    if _nueva:
+        ss.desc_producto_input = _nueva
+
+
+def _agregar_observacion():
+    """on_change de las observaciones frecuentes: se añade a lo escrito
+    (puede ir después de un diagnóstico), sin repetirla."""
+    ss = st.session_state
+    elegida = ss.get("obs_frecuente")
+    if elegida:
+        actual = str(ss.get("obs_input") or "").strip()
+        if elegida not in actual.upper():
+            ss.obs_input = f"{actual.rstrip(' .')}. {elegida}" if actual else elegida
+    ss.obs_frecuente = None
 
 
 def _cargar_detalle_historial(doc_sel, nombre_sel):
@@ -2851,6 +3016,27 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
                     origen.append(o)
                 if origen:
                     st.caption("Origen: " + " · ".join(origen))
+
+    # Los mensajes que se le han mandado por WhatsApp desde la app (gafas
+    # listas, demora, saldo, control anual, cumpleaños), con quién y
+    # cuándo: así se sabe qué se le dijo antes de volver a escribirle.
+    if doc_sel and tabla_existe("contactos_crm"):
+        try:
+            _msgs_p = consulta("contactos_crm", (("eq", "paciente_documento", str(doc_sel)),),
+                               orden=("cuando", True))
+        except Exception as _e_msgs:
+            _msgs_p = []
+            reportar_fallo("leer los mensajes enviados al paciente", _e_msgs, aviso=False)
+        if _msgs_p:
+            st.markdown(f"##### 💬 {len(_msgs_p)}{pl(len(_msgs_p), ' mensaje(s)')} "
+                        f"{'enviado' if len(_msgs_p) == 1 else 'enviados'}")
+            for _m in _msgs_p[:8]:
+                _d_m = dia_co(_m.get("cuando"))
+                st.caption(f"{_d_m:%d/%m/%Y} · {texto_contacto(_m.get('motivo'))}"
+                           + (f" · {str(_m['quien']).split()[0]}" if _m.get("quien") else "")
+                           if _d_m else texto_contacto(_m.get("motivo")))
+            if len(_msgs_p) > 8:
+                st.caption(f"Y {len(_msgs_p) - 8} más antiguos.")
 
     # Las filas apartadas por venir a nombre de otra persona. Se
     # muestran, pero fuera de la lista de trabajos y con su nombre por
@@ -4033,6 +4219,46 @@ def anotar_movimiento(codigo, delta, resultante, motivo, factura=None):
             f"No se pudo anotar el movimiento de inventario de {codigo} "
             f"({motivo}). El stock sí quedó actualizado, pero ese cambio "
             "no aparecerá en el historial de movimientos", e)
+
+
+def monturas_en_vitrina():
+    """Las monturas activas con stock, por marca y código: las que se pueden
+    vender de la vitrina."""
+    lista = [q for q in (query_cached("inventario") or [])
+             if str(q.get("categoria") or "").strip().lower() == "montura"
+             and str(q.get("estado") or "ACTIVO").upper() != "DESCONTINUADO"
+             and cantidad_inv(q.get("cantidad")) > 0]
+    lista.sort(key=lambda q: (str(q.get("marca") or ""), str(q.get("codigo") or "")))
+    return lista
+
+
+def enlazar_montura(numero_factura, codigo):
+    """
+    Descuenta del inventario la montura que se vendió con una factura ya
+    hecha (la que no se eligió al facturar), con su estuche si esa factura
+    no lo sacó ya y quedan. Devuelve un texto con lo que pasó.
+    """
+    _ok, _nueva, _aviso = mover_inventario(codigo, -1, "Venta de gafas", factura=numero_factura)
+    partes = [f"montura {codigo} descontada del inventario" if _ok else
+              f"⚠️ la montura {codigo} no se pudo descontar"]
+    if _aviso:
+        partes.append(_aviso)
+    _ya_estuche = False
+    if tabla_existe("movimientos_inventario"):
+        try:
+            _ya_estuche = bool(supabase.table("movimientos_inventario").select("id_movimiento")
+                               .eq("numero_factura", numero_factura)
+                               .eq("codigo", ESTUCHE_GENERICO).limit(1).execute().data)
+        except Exception:
+            _ya_estuche = True   # en la duda, no se saca otro
+    _est = next((q for q in (query_cached("inventario") or [])
+                 if str(q.get("codigo") or "").upper() == ESTUCHE_GENERICO), None)
+    if not _ya_estuche and _est and cantidad_inv(_est.get("cantidad")) > 0:
+        _ok_es, _, _ = mover_inventario(ESTUCHE_GENERICO, -1, "Venta de gafas",
+                                        factura=numero_factura)
+        if _ok_es:
+            partes.append("y su estuche")
+    return " ".join(partes)
 
 
 def _revertir_movimientos_de(numero_factura, montura_codigo=None):
@@ -5323,6 +5549,7 @@ if "trigger_clear_venta_menor" in st.session_state and st.session_state.trigger_
     # El form se vacía solo con clear_on_submit; el selector vive fuera de
     # él, así que se quedaría con el producto de la venta anterior.
     st.session_state.venta_menor_prod_sel = None
+    st.session_state.venta_menor_consulta = None
     # El form ya no se vacía solo (clear_on_submit): antes de guardar hay
     # un paso de confirmación, y «Corregir» tiene que volver con lo escrito.
     # Se vacía aquí, después de guardar de verdad.
@@ -5557,6 +5784,19 @@ def _cambiar_modulo(nuevo_modulo):
 with st.sidebar:
     st.markdown(get_sidebar_logo_html(), unsafe_allow_html=True)
     st.caption(f"👤 Sesión activa: **{st.session_state.user_info['nombre']}**")
+    # Cómo va el día, a la vista desde cualquier pantalla (solo admin):
+    # cuántas ventas y por cuánto. Con caché: se relee solo si entra una venta.
+    if user_rol == "admin":
+        try:
+            _hoy_sb = now_co().strftime("%Y-%m-%d")
+            _v_hoy = [v for v in consulta(
+                "ventas_facturacion", (("gte", "fecha_venta", f"{_hoy_sb}T00:00:00-05:00"),),
+                columnas="total,estado")
+                if str(v.get("estado") or "").upper() != "ANULADA"]
+            st.caption(f"📊 Hoy: **{len(_v_hoy)}** {pl(len(_v_hoy), 'venta(s)')} · "
+                       f"**${format_currency_co(sum(int(float(v.get('total') or 0)) for v in _v_hoy))}**")
+        except Exception as _e_hoy:
+            reportar_fallo("contar las ventas de hoy", _e_hoy, aviso=False)
     if st.button("🚪 Cerrar Sesión", width="stretch"):
         st.session_state.user_info = None
         if "auth_token" in st.query_params: del st.query_params["auth_token"]
@@ -5589,6 +5829,32 @@ with st.sidebar:
                 _cambiar_modulo(m)
                 
     st.markdown("---")
+    # Lo de los trabajos que pide algo hoy, a un toque: abre Control de
+    # Trabajos ya filtrado. Solo lo que hay (si no hay nada, no sale).
+    if user_rol in ["admin", "asesor_limitado"]:
+        try:
+            _act_sb = [t for t in _trabajos_cacheados(TRAB_POR_ENTREGAR, "")
+                       if str(t.get("estado_lab") or "") != ESTADO_LAB_ENTREGADO]
+            _ent_sb = [estado_entrega(t.get("fecha_entrega"))[0] for t in _act_sb]
+            _rec_sb = [str(t.get("numero_factura")) for t in _act_sb
+                       if t.get("estado_lab") == TRAB_RECIBIDO]
+            _n_sin_av = 0
+            if _rec_sb and tabla_existe("contactos_crm"):
+                _avis_sb = {str(c.get("motivo") or "").split(":", 1)[-1] for c in consulta(
+                    "contactos_crm", (("like", "motivo", f"{MOTIVO_LISTO}:%"),),
+                    columnas="motivo", todas=True)}
+                _n_sin_av = sum(1 for n in _rec_sb if n not in _avis_sb)
+            _n_hoy, _n_atr = _ent_sb.count("hoy"), _ent_sb.count("atrasado")
+            for _i_sb, (_n_sb, _txt_sb, _filtro_sb) in enumerate((
+                    (_n_sin_av, f"📣 {_n_sin_av} {'lista' if _n_sin_av == 1 else 'listas'} sin avisar",
+                     FILTRO_SIN_AVISAR),
+                    (_n_hoy, f"📅 {_n_hoy} se {'entrega' if _n_hoy == 1 else 'entregan'} hoy", FILTRO_HOY),
+                    (_n_atr, f"🔴 {_n_atr} {'atrasada' if _n_atr == 1 else 'atrasadas'}", FILTRO_ATRASADAS))):
+                if _n_sb and st.button(_txt_sb, key=f"sb_trab_{_i_sb}", type="tertiary"):
+                    st.session_state.filtro_entrega_trab = _filtro_sb
+                    _cambiar_modulo("🔬 Control de Trabajos")
+        except Exception as _e_sbt:
+            reportar_fallo("contar los trabajos de hoy", _e_sbt, aviso=False)
     # Alerta de stock crítico (productos en 0)
     if user_rol in ["admin", "asesor_limitado"]:
         try:
@@ -6161,6 +6427,13 @@ if modulo == "👨‍⚕️ Consultorio":
 
         col_mot, col_ctrl = st.columns([2, 1])
         motivo = col_mot.text_input("Motivo de Consulta", key="mot_input")
+        # Lo que más se escribe, a un toque (se tecleaba cada vez, y salía
+        # «PERMENENTES», «CONTRO»...). Solo con el campo vacío.
+        if not str(st.session_state.get("mot_input") or "").strip():
+            _mot_frec = _textos_frecuentes("motivo_consulta")
+            if _mot_frec:
+                col_mot.pills("Motivos frecuentes", _mot_frec, key="mot_frecuente",
+                              on_change=_poner_motivo, label_visibility="collapsed")
         # Opciones a un toque en vez de texto libre: tecleado a mano salía
         # «6 MSES», «11 MESE S». Se puede escribir otra cosa igual.
         _ctrl_actual = st.session_state.get("ctrl_input")
@@ -6220,6 +6493,19 @@ if modulo == "👨‍⚕️ Consultorio":
             col_add1, _, _, _ = st.columns(4)
             with col_add1:
                 adicion = st.number_input("Adición", min_value=0.00, step=0.25, format="%.2f", key="add_input")
+            # Cuánto cambió frente a la graduación anterior (la que se cargó):
+            # para verlo de un vistazo y explicárselo al paciente.
+            _fa_cmp = st.session_state.get("formula_anterior_cargada")
+            if _fa_cmp:
+                _cambios_rx = cambios_de_formula(
+                    _fa_cmp,
+                    {"od": (esfera_od, cilindro_od, eje_od), "oi": (esfera_oi, cilindro_oi, eje_oi),
+                     "adicion": adicion})
+                _de_cuando = f" (del {fecha_corta(_fa_cmp['fecha'])})" if _fa_cmp.get("fecha") else ""
+                if _cambios_rx:
+                    st.info(f"📈 **Frente a la anterior{_de_cuando}:** " + " · ".join(_cambios_rx))
+                else:
+                    st.caption(f"= Igual que la anterior{_de_cuando}.")
             # La DP se anota como DNP, la de cada ojo. Una de 65 en un solo
             # ojo es la de los dos juntos, y así llega mal al laboratorio.
             for _ojo_dp, _v_dp in (("OD", dp_od), ("OI", dp_oi)):
@@ -6282,11 +6568,20 @@ if modulo == "👨‍⚕️ Consultorio":
         # anota aquí, y si no, se puede corregir en el RIPS del mes.
         valor_consulta = 0
         if _hay_f33_hc and columna_existe("historias_clinicas", "valor_consulta"):
-            vc1, _ = st.columns([1, 2])
+            vc1, vc2 = st.columns([1, 2], vertical_alignment="bottom")
             valor_consulta = int(vc1.number_input(
                 "Valor que pagó por la consulta", min_value=0, step=5000, key="valor_cons_input",
                 help="0 si es gratis porque compra las gafas.") or 0)
+            if valor_consulta:
+                vc2.caption("💵 Se cobra en Óptica y Facturación › Venta Menor: ahí sale "
+                            "sola en «¿Es el cobro de una consulta de hoy?», con este precio.")
         obs = st.text_area("Observaciones Clínicas", height=100, key="obs_input")
+        # Las recomendaciones de siempre, a un toque: se añaden a lo escrito.
+        _obs_frec = [o for o in _textos_frecuentes("observaciones")
+                     if o not in str(st.session_state.get("obs_input") or "").upper()]
+        if _obs_frec:
+            st.pills("Observaciones frecuentes", _obs_frec, key="obs_frecuente",
+                     on_change=_agregar_observacion, label_visibility="collapsed")
 
         # Lentes de contacto. Va plegado porque se usa en pocos pacientes,
         # pero con el titulo a la vista para que se sepa que esta. Es solo
@@ -6810,16 +7105,21 @@ elif modulo == "🛍️ Óptica y Facturación":
         # escrito) y la pantalla elegida sube justo bajo los atajos.
         with st.container(key="bf_buscador"):
             st.markdown("### 🔍 Buscar una Factura")
-            st.caption("Por número, cédula o nombre. Al encontrarla, elige qué hacer con ella "
-                       "y se abre aquí debajo con la factura ya cargada.")
+            st.caption("Por número, cédula, nombre o celular. Al encontrarla, elige qué hacer "
+                       "con ella y se abre aquí debajo con la factura ya cargada.")
             _q_bf = _sanitizar_para_filtro_postgrest(
                 st.text_input("N° de factura, cédula o nombre", key="bf_q",
-                              placeholder="Ej: 5430, 1020304050 o PEREZ")).upper()
+                              placeholder="Ej: 5430, 1020304050, PEREZ o 3001234567")).upper()
             if _q_bf:
                 _conds_bf = filtro_busqueda_factura(_q_bf) + [
                     f"paciente_documento.eq.{_q_bf}", f"titular_doc.eq.{_q_bf}"]
                 if len(_q_bf) >= 3 and not _q_bf.isdigit():
                     _conds_bf.append(f"titular_nombre.ilike.*{_q_bf}*")
+                # Por el celular, que es lo que muchos dan primero (con o sin
+                # espacios; desde 7 cifras, para no confundirlo con un N°).
+                _tel_bf = solo_cifras(_q_bf)
+                if len(_tel_bf) >= 7 and _tel_bf == _q_bf.replace(" ", ""):
+                    _conds_bf.append(f"titular_tel.ilike.*{_tel_bf}*")
                 try:
                     # Con caché: se leía en cada clic mientras la factura
                     # encontrada estaba en pantalla.
@@ -6850,6 +7150,18 @@ elif modulo == "🛍️ Óptica y Facturación":
                             st.caption(f"🧾 La registró: {v['vendido_por']}")
                         if _anulada:
                             continue
+                        # Cómo va el trabajo: lo primero que pregunta el cliente
+                        # («¿ya están mis gafas?»).
+                        if not _menor:
+                            _est_bf = str(v.get("estado_lab") or "Pendiente de enviar")
+                            _ent_bf = formatear_entrega(v.get("fecha_entrega"))
+                            st.caption(
+                                {"Pendiente de enviar": "📝", "En Laboratorio": "🔬",
+                                 "Recibido en Óptica": "📦", ESTADO_LAB_ENTREGADO: "✅"}.get(_est_bf, "🔬")
+                                + f" {_est_bf}"
+                                + (f" · {str(v.get('laboratorio')).upper()}" if laboratorio_valido(v) else "")
+                                + (f" · entrega {_ent_bf}" if _ent_bf and _ent_bf != ENTREGA_PENDIENTE
+                                   and _est_bf != ESTADO_LAB_ENTREGADO else ""))
                         # Solo las acciones que se pueden hacer con ESTA factura.
                         _acciones = []
                         if _saldo_bf > 0:
@@ -6945,6 +7257,22 @@ elif modulo == "🛍️ Óptica y Facturación":
                 st.caption("El mismo documento en los dos casos: las dos copias "
                            "—la del cliente y la de la óptica— y la orden de "
                            "laboratorio, tal cual salen por la impresora.")
+                # El comprobante por WhatsApp: lo que pagó, lo que debe y
+                # cuándo están sus gafas (Configuración › Plantillas).
+                _cel_uv = celular_limpio(ultima.get("tel"))
+                if len(_cel_uv) == 10:
+                    # Anota que se le mandó (sale en su ficha).
+                    boton_whatsapp(
+                        "Enviar el comprobante por WhatsApp",
+                        get_whatsapp_link(_cel_uv, texto_compra(
+                            ultima.get("nombre"), ultima["numero_factura"], ultima.get("total"),
+                            ultima.get("abono"), ultima.get("saldo"), ultima.get("entrega"))),
+                        key=f"wa_compra_{ultima['numero_factura']}",
+                        al_abrir=functools.partial(
+                            _anotar_aviso_listo, ultima.get("doc") or "", ultima["numero_factura"],
+                            str(ultima.get("nombre") or "").strip().split(" ")[0].capitalize(),
+                            MOTIVO_COMPRA),
+                        ayuda="Abre WhatsApp con el resumen de la compra y lo deja anotado.")
             st.divider()
 
         search_doc = st.text_input("🔍 Buscar paciente (cédula o nombre):", key="search_opt",
@@ -7419,10 +7747,13 @@ elif modulo == "🛍️ Óptica y Facturación":
                 tipo_gafas = st.selectbox("Formato de Impresión:", ["Lejos", "Cerca", "Adición (Bifocal/Progresivo)", "Dos Pares"])
                 
                 st.markdown("##### Montura y Descripción")
-                origen_montura = st.pills("Selecciona la montura:", ["Montura de Vitrina", "Montura del Paciente", "No aplica"], default="Montura de Vitrina")
+                origen_montura = st.pills("Selecciona la montura:", ["Montura de Vitrina", "Montura del Paciente", "No aplica"],
+                                          default="Montura de Vitrina", key="origen_montura_sel",
+                                          on_change=_al_cambiar_origen_montura)
                 
                 desc_sug = "LENTES EN MONTURA DEL PACIENTE"
                 selected_frame_code = None
+                _hay_vitrina = False
                 
                 if origen_montura == "Montura de Vitrina":
                     # Antes había que teclear el código exacto. Con códigos
@@ -7439,6 +7770,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                         and cantidad_inv(q.get("cantidad")) > 0]
                     _monturas_vitrina.sort(key=lambda q: (str(q.get("marca") or ""),
                                                           str(q.get("codigo") or "")))
+                    _hay_vitrina = bool(_monturas_vitrina)
                     def _al_elegir_montura():
                         """
                         Escribe la descripción de la factura al elegir la
@@ -7468,12 +7800,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                         if _i >= len(_lista):
                             return
                         _m = _lista[_i]
-                        _actual = str(st.session_state.get("desc_producto_input") or "").strip()
-                        if _actual and not _actual.startswith("LENTES + MONTURA"):
-                            return
-                        st.session_state.desc_producto_input = (
-                            f"LENTES + MONTURA {str(_m.get('marca') or '').upper()} "
-                            f"REF. {_m.get('codigo','')}")
+                        # Conserva el lente que ya se hubiera puesto
+                        # («LENTES BLUE + MONTURA…») y lo que siga («+ KIT»).
+                        _nueva_d = con_montura(st.session_state.get("desc_producto_input"),
+                                               _m.get("marca") or "", _m.get("codigo", ""))
+                        if _nueva_d:
+                            st.session_state.desc_producto_input = _nueva_d
 
                     if not _monturas_vitrina:
                         st.warning("⚠️ No hay monturas con stock en el inventario. "
@@ -7715,6 +8047,21 @@ elif modulo == "🛍️ Óptica y Facturación":
                     st.warning("👓 **Recuerda tomar la altura focal**: esta fórmula lleva "
                                "adición. Si no la anotas ahora, se puede poner después en "
                                "🔬 Control de Trabajos, antes de enviarla al laboratorio.")
+                # «Montura de Vitrina» viene marcada de entrada, y facturar sin
+                # elegirla deja la montura vendida en el stock: de las ventas de
+                # gafas de oct-dic de 2026, 78 de 111 decían «MONTURA» en la
+                # descripción sin ninguna montura enlazada. Tampoco frena la
+                # caja (puede ser una montura que no está en el inventario),
+                # pero se dice. Si la descripción ya dice que es del paciente,
+                # el stock queda bien y no hay nada que avisar.
+                if (origen_montura == "Montura de Vitrina" and not selected_frame_code
+                        and _hay_vitrina
+                        and not re.search(r"PROPIA|PACIENTE|EN USO|TRASPASO", desc_producto)):
+                    st.warning("🕶️ **No elegiste la montura de la vitrina**: así no se "
+                               "descuenta del inventario. Búscala arriba en «🔍 Montura de "
+                               "la vitrina». Si es del paciente, marca «Montura del "
+                               "Paciente»; si no está en el inventario, regístrala en "
+                               "📦 Inventario.")
 
                 col_btn1, col_btn2 = st.columns([1, 1])
                 # Sin origen de Rx no se factura: ver el aviso de arriba.
@@ -7928,6 +8275,11 @@ elif modulo == "🛍️ Óptica y Facturación":
                             st.session_state.ultima_venta_pdfs = {
                                 "numero_factura": num_factura, "pdf_bytes": pdf_bytes,
                                 "falta_altura": _falta_altura,
+                                # Para el comprobante por WhatsApp.
+                                "nombre": titular_nombre, "tel": titular_tel,
+                                "doc": paciente.get("documento"),
+                                "total": tot_neto, "abono": abono_val, "saldo": sal_pend,
+                                "entrega": fecha_entrega,
                             }
                             st.session_state.trigger_clear_venta_busqueda = True
                             st.session_state.trigger_clear_factura = True
@@ -8015,6 +8367,83 @@ elif modulo == "🛍️ Óptica y Facturación":
                                "inventario. La venta se registra igual, pero "
                                "el stock no bajará de cero.")
 
+        # ¿Es el cobro de una consulta? Las consultas que se pagan se cobran
+        # aquí («CONSULTA …»), pero la historia se quedaba con 0 y el RIPS
+        # las reportaba como gratis. Eligiendo al paciente de hoy, el valor
+        # queda también en su historia.
+        _cons_hoy = {}
+        if columna_existe("historias_clinicas", "valor_consulta"):
+            try:
+                _h_hoy = consulta("historias_clinicas",
+                                  (("gte", "fecha", f"{now_co():%Y-%m-%d}T00:00:00-05:00"),),
+                                  columnas="id_consulta,paciente_documento,fecha,valor_consulta")
+                # Las que aún no se cobraron: sin valor, o con el valor que
+                # anotó el doctor pero sin una venta menor a su nombre hoy.
+                _cobrados_hoy = {str(v.get("paciente_documento") or "") for v in consulta(
+                    "ventas_facturacion",
+                    (("like", "numero_factura", "MEN-%"),
+                     ("gte", "fecha_venta", f"{now_co():%Y-%m-%d}T00:00:00-05:00")),
+                    columnas="paciente_documento,numero_factura")}
+                _h_hoy = [h for h in _h_hoy
+                          if not int(float(h.get("valor_consulta") or 0))
+                          or str(h.get("paciente_documento") or "") not in _cobrados_hoy]
+                _docs_hoy = tuple({str(h.get("paciente_documento") or "") for h in _h_hoy} - {""})
+                _nom_hoy = ({p["documento"]: str(p.get("nombre_completo") or "").upper()
+                             for p in consulta("pacientes", (("in", "documento", _docs_hoy),),
+                                               columnas="documento,nombre_completo")}
+                            if _docs_hoy else {})
+                _cons_hoy = {h["id_consulta"]: (str(h.get("paciente_documento") or ""),
+                                                _nom_hoy.get(str(h.get("paciente_documento") or ""), "")
+                                                or str(h.get("paciente_documento") or ""),
+                                                hora_co(h.get("fecha")),
+                                                int(float(h.get("valor_consulta") or 0)))
+                             for h in _h_hoy if h.get("id_consulta") is not None}
+            except Exception as _e_ch:
+                reportar_fallo("leer las consultas de hoy", _e_ch, aviso=False)
+
+        def _al_elegir_consulta():
+            _c = _cons_hoy.get(st.session_state.get("venta_menor_consulta"))
+            if _c:
+                st.session_state.desc_menor_input = f"CONSULTA {_c[1]}"
+                if _c[3]:   # el valor que anotó el doctor
+                    st.session_state.valor_menor_input = _c[3]
+
+        if _cons_hoy:
+            st.selectbox(
+                "🩺 ¿Es el cobro de una consulta de hoy?", list(_cons_hoy), index=None,
+                key="venta_menor_consulta", on_change=_al_elegir_consulta,
+                format_func=lambda i: (f"{_cons_hoy[i][1]} · {_cons_hoy[i][2]}"
+                                       + (f" · ${format_currency_co(_cons_hoy[i][3])}"
+                                          if _cons_hoy[i][3] else "")),
+                placeholder="Opcional — elige al paciente y el valor queda en su historia (RIPS)")
+
+        # Lo que se vende suelto siempre (tornillos, spray, plaquetas...),
+        # con su precio de siempre, a un toque. Sin lo que está en el
+        # inventario: eso se elige arriba, para que baje el stock.
+        try:
+            _frec_menor = _menores_frecuentes_cacheados(
+                (now_co() - timedelta(days=120)).strftime("%Y-%m-%d"))
+        except Exception as _e_fm:
+            _frec_menor = []
+            reportar_fallo("leer lo que más se vende suelto", _e_fm, aviso=False)
+        _desc_inv_m = {f"{str(q.get('marca') or '').upper()} {str(q.get('descripcion') or '').upper()}".strip()
+                       for q in _inv_menor}
+        _frec_menor = dict([(d, p) for d, p in _frec_menor if d not in _desc_inv_m][:6])
+
+        def _al_elegir_frecuente_menor():
+            _d = st.session_state.get("venta_menor_frecuente")
+            if _d in _frec_menor:
+                st.session_state.desc_menor_input = _d
+                if _frec_menor[_d]:
+                    st.session_state.valor_menor_input = _frec_menor[_d]
+            st.session_state.venta_menor_frecuente = None
+
+        if _frec_menor:
+            st.pills("⚡ Lo que más se vende suelto", list(_frec_menor), key="venta_menor_frecuente",
+                     on_change=_al_elegir_frecuente_menor,
+                     format_func=lambda d: (f"{d} · ${format_currency_co(_frec_menor[d])}"
+                                            if _frec_menor[d] else d))
+
         # El método de pago vive FUERA del form: dentro de un st.form, los
         # widgets no reaccionan hasta el submit, así que el campo de %
         # recargo no podría aparecer/desaparecer según lo que se elija aquí.
@@ -8095,7 +8524,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                 desc_final = desc_menor if cantidad_menor == 1 else f"{desc_menor} x{int(cantidad_menor)}"
                 supabase.table("ventas_facturacion").insert({
                     "numero_factura": num_menor,
-                    "paciente_documento": "",
+                    # Si es el cobro de una consulta, de quién.
+                    "paciente_documento": (_cons_hoy.get(st.session_state.get("venta_menor_consulta"))
+                                           or ("",))[0],
                     "titular_nombre": "VENTA MENOR",
                     "titular_doc": "", "titular_tel": "",
                     "descripcion": desc_final,
@@ -8113,6 +8544,19 @@ elif modulo == "🛍️ Óptica y Facturación":
                 }).execute()
                 _msg_menor = (f"Venta menor registrada: {desc_final} — "
                               f"${format_currency_co(total_menor)}")
+                # El cobro de una consulta: el valor, también en su historia.
+                _id_cons = st.session_state.get("venta_menor_consulta")
+                if _id_cons in _cons_hoy:
+                    try:
+                        _cambio_vc = {"valor_consulta": int(total_menor)}
+                        supabase.table("historias_clinicas").update(
+                            {**_cambio_vc, **sello_auditoria()}).eq("id_consulta", _id_cons).execute()
+                        anotar_cambios("historias_clinicas", _id_cons,
+                                       {"valor_consulta": _cons_hoy[_id_cons][3]}, _cambio_vc)
+                        _msg_menor += " · anotado en su historia (RIPS)"
+                    except Exception as _e_vc:
+                        reportar_fallo("anotar el valor de la consulta en la historia. La venta "
+                                       "sí quedó; el valor se puede corregir en el RIPS del mes", _e_vc)
                 if _idx_pm is not None:
                     _prod_pm = _inv_menor[_idx_pm]
                     _cod_pm = str(_prod_pm.get("codigo") or "")
@@ -8164,13 +8608,52 @@ elif modulo == "🛍️ Óptica y Facturación":
                 with st.container(border=True):
                     vc1, vc2, vc3 = st.columns([1, 3, 1])
                     vc1.markdown(f"**🕐 {hora}**")
-                    vc2.markdown(vm.get("descripcion", ""))
+                    vc2.markdown(vm.get("descripcion", "")
+                                 + (f"  \n<small>✍️ {vm['vendido_por']}</small>" if vm.get("vendido_por") else ""),
+                                 unsafe_allow_html=True)
                     vc3.markdown(f"**${format_currency_co(vm.get('total', 0))}** · {vm.get('metodo_pago','')}")
         else:
             st.info("Todavía no hay ventas menores registradas hoy.")
 
     with tab_recaudo:
         st.markdown("### 💵 Recaudar Saldo y Cambiar Estado a Entregado")
+        # Recién cobrado: el comprobante para el cliente es la factura
+        # reimpresa, que ya trae el abono y el saldo nuevos.
+        _ult_cobro = st.session_state.get("ultimo_cobro")
+        if _ult_cobro:
+            with st.container(border=True, key="cobro_recien"):
+                _uc1, _uc2, _uc3 = st.columns([5, 3, 1], vertical_alignment="center")
+                _uc1.markdown(
+                    f"✅ Cobro de **${format_currency_co(_ult_cobro['monto'])}** a la factura "
+                    f"**#{formatear_numero_factura_display(_ult_cobro['numero'])}**. "
+                    + (f"Le quedan **${format_currency_co(_ult_cobro['saldo'])}**."
+                       if _ult_cobro["saldo"] > 0 else "Quedó **pagada**."))
+                _uc2.button("🖨️ Reimprimir con el pago", type="primary", width="stretch",
+                            key="reimprimir_cobro", on_click=_ir_a_factura,
+                            args=("reimprimir", _ult_cobro["numero"]),
+                            help="La factura reimpresa trae el abono y el saldo de ahora: "
+                                 "sirve de comprobante para el cliente.")
+                if _uc3.button("✕", key="cerrar_cobro_recien", help="Cerrar este aviso"):
+                    st.session_state.pop("ultimo_cobro", None)
+                    st.rerun()
+                # El recibo del pago, por WhatsApp.
+                _cel_cb = celular_limpio(_ult_cobro.get("tel"))
+                if len(_cel_cb) == 10:
+                    _nom_cb = str(_ult_cobro.get("nombre") or "").strip().split(" ")[0].capitalize()
+                    boton_whatsapp(
+                        "Enviar el recibo por WhatsApp",
+                        get_whatsapp_link(_cel_cb, " ".join((
+                            f"¡Hola {_nom_cb}! Te saludamos de Boomerang Visión. Recibimos tu pago "
+                            f"de ${format_currency_co(_ult_cobro['monto'])} a la factura N° "
+                            f"{formatear_numero_factura_display(_ult_cobro['numero'])}. "
+                            + (f"Te queda un saldo de ${format_currency_co(_ult_cobro['saldo'])}."
+                               if _ult_cobro["saldo"] > 0 else "Tu factura quedó pagada.")
+                            + " ¡Muchas gracias!").split())),
+                        key=f"wa_recibo_{_ult_cobro['numero']}",
+                        al_abrir=functools.partial(
+                            _anotar_aviso_listo, _ult_cobro.get("doc") or "", _ult_cobro["numero"],
+                            _nom_cb, MOTIVO_RECIBO),
+                        ayuda="Abre WhatsApp con el recibo del pago y lo deja anotado.")
         fac_search = st.text_input("Escribe el N° de Factura o Cédula a buscar:", key="fac_search_input").upper()
         if fac_search:
             # Cubre tanto factura corta ("2385") como formato legado completo
@@ -8309,6 +8792,12 @@ elif modulo == "🛍️ Óptica y Facturación":
                         }).execute()
                         
                         st.session_state.global_toast = f"Pago registrado. Nuevo saldo: ${format_currency_co(nuevo_saldo)} | Estado: {nuevo_est_recaudo}"
+                        st.session_state.ultimo_cobro = {"numero": fac_pen["numero_factura"],
+                                                         "monto": int(monto_rec), "saldo": int(nuevo_saldo),
+                                                         # Para el recibo por WhatsApp.
+                                                         "nombre": fac_pen.get("titular_nombre"),
+                                                         "tel": fac_pen.get("titular_tel"),
+                                                         "doc": fac_pen.get("paciente_documento")}
                         st.session_state.trigger_clear_recaudo = True
                         limpiar_cache_datos()
                         st.rerun()
@@ -8773,6 +9262,31 @@ elif modulo == "🛍️ Óptica y Facturación":
                                               index=METODOS_PAGO_VENTA.index(venta_e.get("metodo_pago", "EFECTIVO")) if venta_e.get("metodo_pago") in METODOS_PAGO_VENTA else 0,
                                               disabled=not _dinero_e)
 
+                    # La montura de la vitrina que no se eligió al facturar
+                    # (pasaba en la mayoría de las ventas): enlazarla aquí la
+                    # descuenta del inventario. Ya enlazada no se cambia
+                    # aquí: para devolverla está Anular.
+                    e_montura = None
+                    if venta_e.get("montura_codigo"):
+                        st.caption(f"🕶️ Montura de la vitrina: **{venta_e['montura_codigo']}** "
+                                   f"(se descontó del inventario al facturar).")
+                    else:
+                        _mv_e = monturas_en_vitrina()
+                        if _mv_e:
+                            _i_mv_e = st.selectbox(
+                                "🕶️ Montura de la vitrina (si salió de la vitrina y no se eligió)",
+                                range(len(_mv_e)), index=None,
+                                format_func=lambda i: (
+                                    f"{_mv_e[i].get('codigo','')} · "
+                                    f"{str(_mv_e[i].get('marca') or '').upper()} · "
+                                    f"{str(_mv_e[i].get('descripcion') or '')[:40]} · "
+                                    f"stock {cantidad_inv(_mv_e[i].get('cantidad'))}"),
+                                placeholder="Sin montura de la vitrina",
+                                key=f"e_montura_{venta_e['numero_factura']}",
+                                help="Al guardar se descuenta del inventario (con su estuche).")
+                            if _i_mv_e is not None:
+                                e_montura = str(_mv_e[_i_mv_e].get("codigo") or "") or None
+
                     fe3, fe4, fe5 = st.columns(3)
                     e_total = fe3.number_input("Total ($)", min_value=0, step=1000, value=int(venta_e.get("total") or 0),
                                                disabled=not _dinero_e)
@@ -8975,11 +9489,25 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "titular_nombre": e_pac_nombre, "titular_doc": e_pac_doc, "titular_tel": e_pac_tel,
                                 "paciente_documento": e_pac_doc if e_pac_doc else venta_e.get("paciente_documento"),
                             }
+                            if e_montura:
+                                _upd_fac["montura_codigo"] = e_montura
+                                # «… MONTURA REF.» sin la referencia: se completa.
+                                if re.search(r"REF\.?\s*$", e_desc):
+                                    _upd_fac["descripcion"] = f"{e_desc.rstrip()} {e_montura}"
                             supabase.table("ventas_facturacion").update({
                                 **_upd_fac, **sello_auditoria(),
                             }).eq("numero_factura", venta_e["numero_factura"]).execute()
                             anotar_cambios("ventas_facturacion", venta_e["numero_factura"],
                                            venta_e, _upd_fac)
+                            _msg_mont = ""
+                            if e_montura:
+                                try:
+                                    _txt_mont = enlazar_montura(venta_e["numero_factura"], e_montura)
+                                    _msg_mont = f" {_txt_mont[:1].upper()}{_txt_mont[1:]}."
+                                except Exception as _e_mont:
+                                    reportar_fallo(f"descontar la montura {e_montura} del inventario. "
+                                                   "La factura sí quedó enlazada; cuadra el stock "
+                                                   "en 📦 Inventario", _e_mont)
                             # Se intenta vincular/actualizar la ficha del paciente
                             # correspondiente al documento FINAL (sea el original sin
                             # cambios, o uno recién asignado a una venta que antes no
@@ -9059,7 +9587,7 @@ elif modulo == "🛍️ Óptica y Facturación":
 
                             st.session_state.global_toast = (
                                 f"Factura #{formatear_numero_factura_display(venta_e['numero_factura'])} actualizada."
-                                + _msg_hc
+                                + _msg_mont + _msg_hc
                                 + (f" {msg_doc}" if msg_doc else "")
                             )
                             st.session_state.editar_factura_sel = None
@@ -10260,7 +10788,8 @@ elif modulo == "💵 Caja":
                                  f"· {fecha_g} · {'📅 Mensual' if tipo_actual == 'MENSUAL' else '🗓️ Diario'}"
                                  + (f" · 🏷️ {cat_actual}" if hay_categoria else "")
                                  + (" · 🔗 pago a laboratorio"
-                                    if str(_gid) in _ids_pago_lab else ""))
+                                    if str(_gid) in _ids_pago_lab else "")
+                                 + (f" · ✍️ {g['registrado_por']}" if g.get("registrado_por") else ""))
 
                     if _gid is not None and st.session_state.get("gasto_editando") == _gid:
                         _editor_de_gasto(g, _enlazado)
@@ -10343,6 +10872,36 @@ elif modulo == "💵 Caja":
         anio_gm, mes_num_gm = int(mes_sel_gm[:4]), int(mes_sel_gm[5:7])
         ultimo_dia = calendar.monthrange(anio_gm, mes_num_gm)[1]
         fin_mes = f"{mes_sel_gm}-{ultimo_dia:02d}T23:59:59-05:00"
+
+        # Del mes en curso: los pagos fijos de los dos meses anteriores
+        # (arriendo, servicios, cuotas; dos, por los recibos que llegan cada
+        # dos meses) que este mes todavía no aparecen.
+        if mes_sel_gm == hoy_gm.strftime("%Y-%m"):
+            _mes_ant = (hoy_gm.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+            _ult_ant = calendar.monthrange(int(_mes_ant[:4]), int(_mes_ant[5:7]))[1]
+            _mes_ant2 = (hoy_gm.replace(day=1) - timedelta(days=1)).replace(day=1) - timedelta(days=1)
+            try:
+                _cols_fij = "descripcion,monto,categoria_gasto,estado,fecha_gasto"
+                _fijos = fijos_sin_pagar(
+                    consulta("gastos_caja", (("gte", "fecha_gasto", f"{_mes_ant2:%Y-%m}-01T00:00:00-05:00"),
+                                             ("lte", "fecha_gasto", f"{_mes_ant}-{_ult_ant:02d}T23:59:59-05:00")),
+                             columnas=_cols_fij, todas=True),
+                    consulta("gastos_caja", (("gte", "fecha_gasto", inicio_mes),
+                                             ("lte", "fecha_gasto", fin_mes)),
+                             columnas=_cols_fij, todas=True))
+            except Exception as _e_fij:
+                _fijos = []
+                reportar_fallo("revisar los pagos fijos del mes", _e_fij, aviso=False)
+            if _fijos:
+                with st.container(border=True, key="fijos_sin_pagar"):
+                    st.markdown(f"**📌 Pagos fijos que todavía no aparecen en "
+                                f"{nombre_mes(mes_sel_gm).split()[0].lower()}:**")
+                    st.markdown("\n".join(
+                        f"- {c.capitalize()} · ${format_currency_co(m)} en "
+                        f"{nombre_mes(mes).split()[0].lower()}" for c, m, _, mes in _fijos))
+                    st.caption("Arriendo, servicios y cuotas de los dos meses anteriores (hay "
+                               "recibos que llegan cada dos meses), por su concepto. Si ya se "
+                               "pagó o se anotó con otro nombre, no pasa nada: es solo un recordatorio.")
 
         gastos_mes = gastos_que_cuentan(consulta(
             "gastos_caja", (("eq", "tipo_gasto", "MENSUAL"),
@@ -10516,8 +11075,8 @@ elif modulo == "📦 Inventario":
             return "color: #b0413c; font-weight: 600;"
         return ""
 
-    tab_catalogo, tab_ingreso, tab_movs = st.tabs(
-        ["📋 Catálogo y Stock", "➕ Registrar Producto", "📜 Movimientos"])
+    tab_catalogo, tab_ingreso, tab_conteo, tab_movs = st.tabs(
+        ["📋 Catálogo y Stock", "➕ Registrar Producto", "🧮 Conteo", "📜 Movimientos"])
 
     # -----------------------------------------------------------------
     # LA FICHA DEL PRODUCTO
@@ -11202,6 +11761,125 @@ elif modulo == "📦 Inventario":
                                 st.error(f"Error: {e}")
 
     # -----------------------------------------------------------------
+    # CONTEO
+    # -----------------------------------------------------------------
+    # Cuadrar el stock con lo que hay de verdad, de una vez. Antes había que
+    # abrir cada producto y ajustarlo uno por uno; y en la base real, la
+    # mayoría de las monturas vendidas entre octubre y diciembre de 2026 no
+    # se descontaron (no se eligió la montura al facturar), así que la
+    # vitrina tiene menos de lo que dice el sistema. Primero se cuenta,
+    # después se revisan las diferencias, y solo entonces se ajusta: cada
+    # diferencia queda como un movimiento «Conteo físico», con quién.
+    with tab_conteo:
+        _ult_c = configuracion_json("inventario_ultimo_conteo")
+        st.caption("Cuenta lo que hay en la vitrina y anota solo lo que no cuadre: cada "
+                   "casilla trae lo que dice el sistema. Antes de ajustar se enseñan las "
+                   "diferencias.")
+        if _ult_c.get("fecha"):
+            st.caption(f"🗓️ Último conteo: {fecha_corta(_ult_c['fecha'])}"
+                       + (f" · {_ult_c['categoria']}" if _ult_c.get("categoria") else "")
+                       + (f" · por {_ult_c['quien']}" if _ult_c.get("quien") else "")
+                       + f" · {_ult_c.get('revisados', 0)} revisados, "
+                       f"{_ult_c.get('ajustados', 0)} ajustados.")
+        _cats_c = sorted({str(p.get("categoria") or "").strip() for p in _inv_activo
+                          if p.get("categoria")}, key=lambda c: (c.lower() != "montura", c))
+        if not _cats_c:
+            st.info("No hay productos activos para contar.")
+        else:
+            # Sin elegir no se dibuja nada: son decenas de casillas, y el
+            # módulo entero se vuelve a dibujar con cada clic.
+            _cat_c = st.pills("¿Qué vas a contar?", _cats_c, default=None,
+                              key="conteo_categoria")
+        if _cats_c and not _cat_c:
+            st.caption("Elige qué vas a contar para ver la lista.")
+        elif _cats_c:
+            _ver_c = st.session_state.get("conteo_ver", 0)
+            _prods_c = sorted([p for p in _inv_activo
+                               if str(p.get("categoria") or "").strip() == _cat_c],
+                              key=lambda p: (str(p.get("marca") or "").upper(),
+                                             str(p.get("codigo") or "")))
+            with st.form(f"form_conteo_{_ver_c}_{_cat_c}"):
+                _contados = {}
+                for p in _prods_c:
+                    _cod_c = str(p.get("codigo") or "")
+                    cc1, cc2 = st.columns([4, 1], vertical_alignment="center")
+                    cc1.markdown(f"**{_esc(_cod_c)}** · {_esc(str(p.get('marca') or '').upper())} · "
+                                 f"{_esc(str(p.get('descripcion') or '')[:40])}  \n"
+                                 f":gray[En el sistema: {cantidad_inv(p.get('cantidad'))}]")
+                    _contados[_cod_c] = cc2.number_input(
+                        f"Contadas {_cod_c}", min_value=0, step=1,
+                        value=cantidad_inv(p.get("cantidad")),
+                        key=f"conteo_{_ver_c}_{_cod_c}", label_visibility="collapsed")
+                _revisar = st.form_submit_button("🔎 Revisar diferencias", type="primary",
+                                                 width="stretch")
+            if _revisar:
+                st.session_state.conteo_pendiente = {
+                    "categoria": _cat_c, "revisados": len(_prods_c),
+                    "dif": {c: (cantidad_inv(p.get("cantidad")), int(_contados[c]))
+                            for p in _prods_c for c in [str(p.get("codigo") or "")]
+                            if int(_contados[c]) != cantidad_inv(p.get("cantidad"))}}
+            _pend_c = st.session_state.get("conteo_pendiente")
+            if _pend_c and _pend_c.get("categoria") == _cat_c:
+                _dif = _pend_c["dif"]
+                with st.container(border=True, key="conteo_diferencias"):
+                    if not _dif:
+                        st.success(f"✅ Todo cuadra: los {_pend_c['revisados']} productos tienen "
+                                   f"lo que dice el sistema.")
+                    else:
+                        _menos = sum(s - c for s, c in _dif.values() if c < s)
+                        _mas = sum(c - s for s, c in _dif.values() if c > s)
+                        st.markdown(f"**{len(_dif)}{pl(len(_dif), ' producto(s)')} no "
+                                    f"{'cuadra' if len(_dif) == 1 else 'cuadran'}**"
+                                    + (f" · faltan {_menos}" if _menos else "")
+                                    + (f" · sobran {_mas}" if _mas else ""))
+                        st.dataframe(pd.DataFrame([
+                            {"Código": c, "En el sistema": s, "Contadas": n, "Diferencia": n - s}
+                            for c, (s, n) in _dif.items()]), hide_index=True, width="stretch")
+                        if _menos and _cat_c.lower() == "montura":
+                            st.caption("Si falta una montura que se vendió, mejor enlázala a su "
+                                       "factura en 🛍️ Facturación › ✏️ Editar Reciente: así queda "
+                                       "a quién se le vendió (y Anular la devuelve).")
+                    _alto_c = any(abs(n - s) >= UMBRAL_AJUSTE_ALTO for s, n in _dif.values())
+                    _conf_c = (st.checkbox(f"Confirmo las diferencias de {UMBRAL_AJUSTE_ALTO} o más "
+                                           f"unidades", key=f"conteo_conf_{_ver_c}")
+                               if _alto_c else True)
+                    cb1, cb2 = st.columns(2)
+                    if cb1.button(f"✅ Ajustar {len(_dif)}{pl(len(_dif), ' producto(s)')}"
+                                  if _dif else "✅ Anotar el conteo",
+                                  type="primary", width="stretch", disabled=not _conf_c,
+                                  key="conteo_ajustar"):
+                        _ajustados, _fallos_c = 0, []
+                        for _c, (_s, _n) in _dif.items():
+                            _ok_c, _, _av_c = mover_inventario(_c, _n - _s, "Conteo físico")
+                            if _ok_c:
+                                _ajustados += 1
+                            else:
+                                _fallos_c.append(f"{_c} ({_av_c})")
+                        try:
+                            supabase.table("configuracion").upsert({
+                                "clave": "inventario_ultimo_conteo",
+                                "valor": json.dumps({
+                                    "fecha": now_co().isoformat(), "categoria": _cat_c,
+                                    "quien": (st.session_state.get("user_info") or {}).get("nombre", ""),
+                                    "revisados": _pend_c["revisados"], "ajustados": _ajustados},
+                                    ensure_ascii=False)}).execute()
+                        except Exception as _e_uc:
+                            reportar_fallo("anotar la fecha del conteo", _e_uc, aviso=False)
+                        if _fallos_c:
+                            st.session_state.global_toast_icon = "⚠️"
+                        st.session_state.global_toast = (
+                            f"Conteo de {_cat_c.lower()}: {_pend_c['revisados']} revisados, "
+                            f"{_ajustados} ajustados"
+                            + (f". No se pudieron ajustar: {', '.join(_fallos_c)}" if _fallos_c else "."))
+                        st.session_state.conteo_pendiente = None
+                        st.session_state.conteo_ver = _ver_c + 1
+                        limpiar_cache_datos()
+                        st.rerun()
+                    if cb2.button("Cancelar", width="stretch", key="conteo_cancelar"):
+                        st.session_state.conteo_pendiente = None
+                        st.rerun()
+
+    # -----------------------------------------------------------------
     # MOVIMIENTOS
     # -----------------------------------------------------------------
     with tab_movs:
@@ -11317,9 +11995,9 @@ elif modulo == "🔬 Control de Trabajos":
         # primero en la lista porque Streamlit toma la primera opción
         # como la de arranque.
         FILTRO_FALTA_CC = "🔍 Falta el control de calidad"
-        FILTROS_ENTREGA = ["Todas", "🔴 Atrasadas", "📅 Se entregan hoy",
+        FILTROS_ENTREGA = ["Todas", FILTRO_ATRASADAS, FILTRO_HOY,
                            "Próximos 7 días", "Sin fecha acordada", "⏳ Parados",
-                           FILTRO_FALTA_CC]
+                           FILTRO_FALTA_CC, FILTRO_SIN_AVISAR]
         filtro_entrega = col_b3.selectbox("Filtrar por entrega:", FILTROS_ENTREGA,
                                           key="filtro_entrega_trab")
         orden_trab = col_b4.selectbox(
@@ -11365,6 +12043,22 @@ elif modulo == "🔬 Control de Trabajos":
                     key=valor_numerico_factura)
             except Exception as _e_esp:
                 reportar_fallo("leer los controles de los lentes recibidos", _e_esp)
+        # Las que ya llegaron y nadie le ha avisado al cliente (el botón de
+        # WhatsApp de la tarjeta lo anota). Una lectura, con caché.
+        _sin_avisar = set()
+        if filtro_entrega == FILTRO_SIN_AVISAR:
+            _avisadas = set()
+            if tabla_existe("contactos_crm"):
+                try:
+                    _avisadas = {str(c.get("motivo") or "").split(":", 1)[-1]
+                                 for c in consulta("contactos_crm",
+                                                   (("like", "motivo", f"{MOTIVO_LISTO}:%"),),
+                                                   columnas="motivo", todas=True)}
+                except Exception as _e_sa:
+                    reportar_fallo("leer a quién ya se le avisó que su trabajo está listo", _e_sa)
+            _sin_avisar = {str(t.get("numero_factura")) for t in _activos_lote
+                           if t.get("estado_lab") == TRAB_RECIBIDO
+                           and str(t.get("numero_factura")) not in _avisadas}
         # Se ordena en Python por el valor numérico real de la factura
         # (no por fecha_venta como texto, que puede tener inconsistencias
         # de formato entre facturas nuevas y migradas). Como TRABAJOS.xlsx
@@ -11383,6 +12077,8 @@ elif modulo == "🔬 Control de Trabajos":
                     return False
                 if filtro_entrega == FILTRO_FALTA_CC:
                     return str(t.get("numero_factura")) in _ids_esperan
+                if filtro_entrega == FILTRO_SIN_AVISAR:
+                    return str(t.get("numero_factura")) in _sin_avisar
                 if filtro_entrega.endswith("Parados"):
                     return t.get("numero_factura") in _ids_parados
                 _e, _ = estado_entrega(t.get("fecha_entrega"))
@@ -11788,10 +12484,20 @@ elif modulo == "🔬 Control de Trabajos":
         _avisados_listos = {}
         _recibidos_pag = [str(t.get("numero_factura")) for t in trabajos
                           if str(t.get("estado_lab") or "") == "Recibido en Óptica"]
-        if _recibidos_pag and tabla_existe("contactos_crm"):
+        # Y a quién se le avisó que el suyo se está demorando: los atrasados
+        # que todavía no llegan del laboratorio.
+        def _se_demora(x):
+            return (str(x.get("estado_lab") or "Pendiente de enviar") in ("Pendiente de enviar",
+                                                                          "En Laboratorio")
+                    and str(x.get("origen") or "").upper() != "LEGADO"
+                    and estado_entrega(x.get("fecha_entrega"))[0] == "atrasado")
+        _demorados_pag = [str(t.get("numero_factura")) for t in trabajos if _se_demora(t)]
+        if (_recibidos_pag or _demorados_pag) and tabla_existe("contactos_crm"):
             try:
                 for _f_av in consulta("contactos_crm",
-                                      (("in", "motivo", tuple(f"{MOTIVO_LISTO}:{n}" for n in _recibidos_pag)),),
+                                      (("in", "motivo", tuple(
+                                          [f"{MOTIVO_LISTO}:{n}" for n in _recibidos_pag]
+                                          + [f"{MOTIVO_DEMORA}:{n}" for n in _demorados_pag])),),
                                       orden=("cuando", False)):
                     _avisados_listos[_f_av.get("motivo")] = _f_av   # se queda el último
             except Exception as _e_av:
@@ -12004,6 +12710,20 @@ elif modulo == "🔬 Control de Trabajos":
                             if (not _prob_av and _hay_cc
                                     and siguiente_estado(estado_de(t)) == "Entregado"):
                                 _prob_av = problema_entregar(_t_av, _cc_t)
+                            # Entregar debiendo deja el saldo olvidado (en la base
+                            # había tres entregadas con $1,5 millones por cobrar):
+                            # lo primero que se ofrece es cobrarlo, y al cobrar en
+                            # Recaudar Saldo se marca entregada. Las del cuaderno
+                            # viejo no: su saldo no es de fiar.
+                            _saldo_av = int(float(t.get("saldo") or 0))
+                            if (siguiente_estado(estado_de(t)) == "Entregado" and _saldo_av > 0
+                                    and str(t.get("origen") or "").upper() != "LEGADO"):
+                                st.button(f"💵 Cobrar ${format_currency_co(_saldo_av)} y entregar",
+                                          key=f"cobrar_trab_{fac_id}", type="primary", width="stretch",
+                                          on_click=_cobrar_desde_trabajos,
+                                          args=(str(t.get("numero_factura")),),
+                                          help="Abre Recaudar Saldo con esta factura: al cobrar "
+                                               "queda entregada.")
                             if st.button(_txt_av, key=f"avanzar_{fac_id}",
                                          width="stretch", disabled=bool(_prob_av),
                                          help=_prob_av):
@@ -12098,12 +12818,10 @@ elif modulo == "🔬 Control de Trabajos":
                                 cel_wa = "57" + cel_digits
                             else:
                                 cel_wa = cel_digits
-                            # Mensaje sin emojis para evitar problemas de codificación
-                            msg_wa = (
-                                f"Hola {nombre_pac}, te saludamos de Boomerang Vision. "
-                                f"Te informamos que tus gafas ya se encuentran listas para retirar "
-                                f"en nuestra optica. Te esperamos!"
-                            )
+                            # La plantilla de Configuración › Plantillas, con el saldo
+                            # que debe traer (si debe algo).
+                            msg_wa = texto_listo(nombre_pac, int(float(t.get("saldo") or 0)),
+                                                 str(t.get("numero_factura") or ""))
                             import urllib.parse as _up
                             sin_cel = not cel_wa or len(cel_wa) < 10
                             wa_url  = f"https://wa.me/{cel_wa}?text={_up.quote(msg_wa)}" if not sin_cel else "#"
@@ -12129,6 +12847,28 @@ elif modulo == "🔬 Control de Trabajos":
                                     st.button("✅ Ya le avisé", key=f"ya_aviso_{_num_wa}",
                                               on_click=_anotar_aviso_listo,
                                               args=(_doc_wa, _num_wa, nombre_pac))
+                        # Atrasado y todavía sin llegar: avisarle al cliente que
+                        # se demora, antes de que venga a buscarlas.
+                        elif _se_demora(t):
+                            _cel_dm = _celular_de_trabajo(t)
+                            if _cel_dm:
+                                _num_dm = str(t.get("numero_factura"))
+                                _nom_dm = str(t.get("titular_nombre") or "").split()[0].capitalize() \
+                                    if str(t.get("titular_nombre") or "").split() else ""
+                                _av_dm = _avisados_listos.get(f"{MOTIVO_DEMORA}:{_num_dm}")
+                                boton_whatsapp(
+                                    "Avisar que se demoran", get_whatsapp_link(_cel_dm, texto_demora(_nom_dm)),
+                                    key=f"wa_demora_{_num_dm}",
+                                    al_abrir=functools.partial(
+                                        _anotar_aviso_listo, str(t.get("paciente_documento") or ""),
+                                        _num_dm, _nom_dm, MOTIVO_DEMORA),
+                                    hecho=bool(_av_dm),
+                                    ayuda="Abre WhatsApp con el mensaje de que se están demorando "
+                                          "y deja anotado que se le avisó.")
+                                if _av_dm:
+                                    st.caption(f"✅ Avisado de la demora por "
+                                               f"{str(_av_dm.get('quien') or 'alguien').split()[0]} "
+                                               f"el {dia_co(_av_dm.get('cuando')):%d/%m}")
 
             if total_pags_trab > 1:
                 nt1, nt2, nt3, nt4, nt5 = st.columns([1, 1, 2, 1, 1])
@@ -14092,12 +14832,23 @@ elif modulo == "📅 CRM y Fidelización":
                         ef9.caption("⚠️ Elige el municipio de la lista (se puede buscar escribiendo).")
                     else:
                         _propuesta["cod_municipio_residencia"] = codigo_municipio(_mun_txt)
+                # El Habeas Data también se anota aquí: si lo autoriza por
+                # teléfono, o pide retirarlo, no había dónde dejarlo.
+                _hab_antes = bool(_p_ed.get("habeas_data"))
+                _hab = st.toggle("✅ Autoriza el tratamiento de sus datos personales (Habeas Data)",
+                                 value=_hab_antes, key=f"ef_hab_{_doc_ed}")
+                if _hab_antes and _p_ed.get("habeas_data_fecha"):
+                    st.caption(f"Lo autorizó el {fecha_corta(_p_ed['habeas_data_fecha'])}.")
                 _cambios_f = cambios_de_ficha(_p_ed, _propuesta)
+                if _hab != _hab_antes:
+                    _cambios_f["habeas_data"] = _hab
+                    if _hab:
+                        _cambios_f["habeas_data_fecha"] = now_co().isoformat()
                 _etiq = {"nombre_completo": "Nombre", "celular": "Celular",
                          "direccion": "Dirección", "ocupacion": "Ocupación",
                          "fecha_nacimiento": "Nacimiento", "tipo_documento": "Tipo de documento",
                          "sexo": "Sexo", "estado_civil": "Estado civil",
-                         "cod_municipio_residencia": "Municipio"}
+                         "cod_municipio_residencia": "Municipio", "habeas_data": "Habeas Data"}
 
                 def _ver(campo, valor):
                     if campo == "fecha_nacimiento" and valor:
@@ -14106,12 +14857,14 @@ elif modulo == "📅 CRM y Fidelización":
                         return SEXOS[valor]
                     if campo == "cod_municipio_residencia" and valor:
                         return nombre_municipio(valor)
+                    if campo == "habeas_data":
+                        return "autorizado" if valor else "no autorizado"
                     return str(valor) if valor not in (None, "") else "(vacío)"
 
                 if _cambios_f:
                     st.caption("Se guardará: " + " · ".join(
                         f"**{_etiq[c]}** {_ver(c, _p_ed.get(c))} → {_ver(c, v)}"
-                        for c, v in _cambios_f.items()))
+                        for c, v in _cambios_f.items() if c in _etiq))
                     if "nombre_completo" in _cambios_f:
                         st.caption("El nombre de la ficha es el que sale en todas las "
                                    "pantallas, también en sus historias y facturas.")
@@ -14137,7 +14890,7 @@ elif modulo == "📅 CRM y Fidelización":
                             limpiar_cache_datos()
                             st.session_state.global_toast = (
                                 "Ficha actualizada: "
-                                + ", ".join(_etiq[c].lower() for c in _cambios_f) + ".")
+                                + ", ".join(_etiq[c].lower() for c in _cambios_f if c in _etiq) + ".")
                             st.rerun()
                 fb2.button("Cancelar", width="stretch", key="ef_cancelar",
                            on_click=_cerrar_ficha)
@@ -15684,6 +16437,88 @@ elif modulo == "📈 Analítica y Estadísticas":
                       help=f"{len(df_menor)}{pl(len(df_menor), ' venta(s) menor(es)')} en el mes.")
             t3.metric("🧮 N° de facturas", f"{len(df_filtered)}")
 
+            # Clientes que vuelven: de las ventas de gafas del mes, cuántas son
+            # de quien ya había comprado antes. Es lo que el CRM busca traer.
+            _vuelven, _total_v = vuelven_del_mes(ventas_db, mes_sel)
+            if _total_v:
+                st.caption(f"👥 De las **{_total_v}** {pl(_total_v, 'venta(s)')} de gafas del mes, "
+                           f"**{_vuelven}** {'es' if _vuelven == 1 else 'son'} de clientes que ya habían comprado "
+                           f"({porcentaje(_vuelven / _total_v * 100, 0)}) y **{_total_v - _vuelven}** "
+                           f"de clientes nuevos.")
+
+            # Los lentes que más se vendieron en el mes, leídos de la
+            # descripción («LENTES FOTOSENSIBLE BLUE + MONTURA…»).
+            if len(df_gafas) and "descripcion" in df_gafas.columns:
+                _tipos_mes = {}
+                for _d in df_gafas["descripcion"].fillna("").astype(str):
+                    _t = tipo_de_lente(_d)
+                    if _t:
+                        _tipos_mes[_t] = _tipos_mes.get(_t, 0) + 1
+                if _tipos_mes:
+                    _top_t = sorted(_tipos_mes.items(), key=lambda x: -x[1])[:5]
+                    st.caption("👓 Lentes más vendidos del mes: "
+                               + " · ".join(f"**{t}** ({n})" for t, n in _top_t))
+
+            # Las monturas de la vitrina: cuántas ventas la llevan enlazada y
+            # cuántas dicen «montura» sin enlazar (esas no bajaron del stock).
+            if len(df_gafas) and "montura_codigo" in df_gafas.columns:
+                _con_mont = df_gafas["montura_codigo"].fillna("").astype(str).str.strip() != ""
+                _desc_g = df_gafas.get("descripcion", pd.Series("", index=df_gafas.index)).fillna("").astype(str).str.upper()
+                _sin_enl = (~_con_mont & _desc_g.str.contains("MONTURA")
+                            & ~_desc_g.str.contains(r"PROPIA|PACIENTE|EN USO|TRASPASO", regex=True))
+                _n_con, _n_sin = int(_con_mont.sum()), int(_sin_enl.sum())
+                if _n_con or _n_sin:
+                    st.caption(f"🕶️ Monturas de la vitrina: **{_n_con}** {pl(_n_con, 'venta(s)')} "
+                               f"del mes la {'lleva' if _n_con == 1 else 'llevan'} enlazada"
+                               + (f"; **{_n_sin}** {'dice' if _n_sin == 1 else 'dicen'} «montura» "
+                                  f"sin enlazar, y esa{'' if _n_sin == 1 else 's'} no "
+                                  f"{'bajó' if _n_sin == 1 else 'bajaron'} del inventario "
+                                  f"(se enlaza{'' if _n_sin == 1 else 'n'} en ✏️ Editar Reciente)."
+                                  if _n_sin else "."))
+
+            # De los examinados del mes, cuántos compraron (hasta 30 días después).
+            try:
+                _ult_dia = calendar.monthrange(int(mes_sel[:4]), int(mes_sel[5:7]))[1]
+                _hist_mes = consulta("historias_clinicas",
+                                     (("gte", "fecha", f"{mes_sel}-01T00:00:00-05:00"),
+                                      ("lte", "fecha", f"{mes_sel}-{_ult_dia:02d}T23:59:59-05:00")),
+                                     columnas="paciente_documento,fecha", todas=True)
+                _compraron, _examinados = compraron_tras_consulta(_hist_mes, ventas_db, mes_sel)
+            except Exception as _e_conv:
+                _compraron = _examinados = 0
+                reportar_fallo("calcular cuántos examinados compraron", _e_conv, aviso=False)
+            if _examinados:
+                st.caption(f"🩺 De los **{_examinados}** {pl(_examinados, 'paciente(s) examinado(s)')} "
+                           f"en el mes, **{_compraron}** compraron gafas "
+                           f"({porcentaje(_compraron / _examinados * 100, 0)}), contando hasta "
+                           f"30 días después de la consulta.")
+
+            # Las consultas cobradas: se cobran como venta menor «CONSULTA …».
+            if len(df_menor) and "descripcion" in df_menor.columns:
+                _df_cons = df_menor[df_menor["descripcion"].fillna("").str.upper()
+                                    .str.contains(r"\bCONSULTA", regex=True)]
+                if len(_df_cons):
+                    st.caption(f"🩺 Consultas cobradas en el mes: **{len(_df_cons)}** "
+                               f"{pl(len(_df_cons), 'cobro(s)')} por "
+                               f"**${format_currency_co(int(_df_cons['total'].sum()))}** "
+                               f"(dentro de las ventas menores).")
+
+            # Quién registró las ventas del mes (se guarda desde la fase 43).
+            if "vendido_por" in df_filtered.columns and df_filtered["vendido_por"].notna().any():
+                _con_quien = df_filtered[df_filtered["vendido_por"].notna()]
+                _por_quien = (_con_quien.groupby("vendido_por")["total"]
+                              .agg(["count", "sum"]).sort_values("sum", ascending=False))
+                st.markdown("##### 🧾 Quién registró las ventas del mes")
+                st.dataframe(pd.DataFrame({
+                    "Quién": _por_quien.index,
+                    "Ventas": _por_quien["count"].astype(int).values,
+                    "Total": [f"${format_currency_co(int(x))}" for x in _por_quien["sum"]],
+                }), hide_index=True, width="content")
+                _sin_quien = int(df_filtered["vendido_por"].isna().sum())
+                if _sin_quien:
+                    st.caption(f"Sin contar {_sin_quien}{pl(_sin_quien, ' venta(s)')} del mes de "
+                               f"antes de que se guardara quién las registra.")
+
             st.divider()
 
         if True:
@@ -15716,6 +16551,42 @@ elif modulo == "📈 Analítica y Estadísticas":
                            f"migradas. No se cuentan como cartera: entraron sin los "
                            f"pagos que se hicieron después, así que figuran pendientes "
                            f"aunque se hayan cobrado.")
+
+            # Qué días de la semana se vende más (para los turnos y las
+            # promociones): el promedio por día en los últimos 4 meses, con
+            # las ventas menores. Promedio y no total: no todos los días de la
+            # semana caen el mismo número de veces en el periodo.
+            _desde_dias = (hoy_an - pd.Timedelta(days=119)).replace(
+                hour=0, minute=0, second=0, microsecond=0)
+            _df_dias = df_dash[(df_dash['fecha_venta'] >= _desde_dias)
+                               & (df_dash['fecha_venta'] <= hoy_an)]
+            if len(_df_dias) >= 20:
+                _NOMBRES_DIA = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes",
+                                "Sábado", "Domingo"]
+                _n_de_cada = pd.Series(pd.date_range(_desde_dias.date(), hoy_an.date())
+                                       .dayofweek).value_counts()
+                _por_dia = _df_dias.groupby(_df_dias['fecha_venta'].dt.dayofweek).agg(
+                    ventas=('total', 'size'), monto=('total', 'sum'))
+                df_dias = pd.DataFrame([{
+                    "Día": _NOMBRES_DIA[d],
+                    "Ventas por día": round(float(_por_dia['ventas'].get(d, 0)) / max(1, int(_n_de_cada.get(d, 1))), 1),
+                    "Facturado por día": round(float(_por_dia['monto'].get(d, 0)) / max(1, int(_n_de_cada.get(d, 1)))),
+                } for d in range(7)])
+                st.markdown("### 📅 Qué días se vende más")
+                chart_dias = alt.Chart(df_dias).mark_bar(size=28, color="#2a78d6").encode(
+                    x=alt.X("Día:N", sort=_NOMBRES_DIA, title=None, axis=alt.Axis(labelAngle=0)),
+                    y=alt.Y("Ventas por día:Q", title="Ventas en promedio"),
+                    tooltip=[alt.Tooltip("Día:N"), alt.Tooltip("Ventas por día:Q", format=".1f"),
+                             alt.Tooltip("Facturado por día:Q", format=",.0f")],
+                ).properties(height=220)
+                grafica(chart_dias)
+                _mejor = df_dias.loc[df_dias["Ventas por día"].idxmax()]
+                _peor = df_dias.loc[df_dias["Ventas por día"].idxmin()]
+                st.caption(f"Últimos 4 meses, con las ventas menores. El día con más ventas es el "
+                           f"**{str(_mejor['Día']).lower()}** "
+                           f"({str(_mejor['Ventas por día']).replace('.', ',')} en promedio) y el de "
+                           f"menos, el **{str(_peor['Día']).lower()}** "
+                           f"({str(_peor['Ventas por día']).replace('.', ',')}).")
 
             st.divider()
             # =============================================================
@@ -18026,6 +18897,8 @@ elif modulo == "⚙️ Configuración":
         st.session_state.tpl_anual = tpl_map.get("tpl_anual", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Ha pasado un año desde tu último examen visual y queremos invitarte a tu control anual para cuidar de tu salud visual. ¿Te gustaría agendar una cita?")
         st.session_state.tpl_cumple = tpl_map.get("tpl_cumple", "¡Feliz cumpleaños, [NOMBRE]! 🥳 Te deseamos un día maravilloso de parte de todo el equipo de Boomerang Visión. Queremos regalarte un descuento especial del 20% en tu próximo par de lentes o montura en este mes. ¡Te esperamos!")
         st.session_state.tpl_cobro = tpl_map.get("tpl_cobro", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Te recordamos que tu factura N° [FACTURA] tiene un saldo pendiente de [SALDO]. Puedes pasar por la óptica cuando quieras. ¡Muchas gracias!")
+    _plantilla_listo()   # carga la de «listas» si no está
+    _plantilla_wa("tpl_compra", TPL_COMPRA_DEFECTO)
 
     with tab_labs:
         st.markdown("### 🧪 Laboratorios externos")
@@ -18297,11 +19170,24 @@ elif modulo == "⚙️ Configuración":
             "Plantilla Cobro de saldo", value=st.session_state.tpl_cobro, height=150)
         st.caption("Para CRM › 💰 Por cobrar. Además de [NOMBRE] puedes usar [FACTURA] "
                    "(el número) y [SALDO] (lo que debe, con su signo de pesos).")
+        st.session_state.tpl_listo = st.text_area(
+            "Plantilla Gafas listas", value=st.session_state.tpl_listo, height=120)
+        st.caption("Para el aviso de Control de Trabajos cuando el trabajo llegó. [SALDO] "
+                   "se cambia por «Recuerda el saldo pendiente: $…» si debe algo, y se quita "
+                   "si no. También [NOMBRE] y [FACTURA].")
+        st.session_state.tpl_compra = st.text_area(
+            "Plantilla Comprobante de compra", value=st.session_state.tpl_compra, height=120)
+        st.caption("Para el botón de WhatsApp al terminar una venta. [TOTAL] y [ABONO] con su "
+                   "signo de pesos; [SALDO] se cambia por «Queda un saldo de $…» si debe algo, "
+                   "y [ENTREGA] por «Tus gafas estarán listas el …» (o «Te avisamos cuando "
+                   "estén listas» si no hay fecha). También [NOMBRE] y [FACTURA].")
         if st.button("💾 Guardar Plantillas", type="primary", width="stretch"):
             try:
                 supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cobro", "valor": st.session_state.tpl_cobro}).execute()
+                supabase.table("configuracion").upsert({"clave": "tpl_listo", "valor": st.session_state.tpl_listo}).execute()
+                supabase.table("configuracion").upsert({"clave": "tpl_compra", "valor": st.session_state.tpl_compra}).execute()
                 st.toast("Plantillas guardadas.", icon="✅", duration=3)
             except Exception as e:
                 # Antes esto mostraba st.success: un mensaje verde para un

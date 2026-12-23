@@ -80,6 +80,9 @@ async def main(url):
         usuario = (await pg.locator('[data-testid="stSidebar"]').inner_text()).split("Sesión activa:")[1].split("\n")[0].strip()
         print(f"  (usuario: {usuario})")
 
+        lateral = pg.locator('[data-testid="stSidebar"]')
+        _m0 = re.search(r"Hoy: (\d+) venta", await lateral.inner_text())
+        ok("el menú dice cuántas ventas van hoy", bool(_m0), (await lateral.inner_text())[:200])
         print("== una venta menor ==")
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
         await quieta(pg)
@@ -95,6 +98,8 @@ async def main(url):
         await quieta(pg)
         await quieta(pg)
         nuevas = menores()[antes:]
+        ok("la lista de ventas menores de hoy dice quién la registró",
+           f"✍️ {usuario}" in await pg.inner_text("body"))
         ok("se guarda con quién la registró", len(nuevas) == 1 and nuevas[0].get("vendido_por") == usuario,
            str([v.get("vendido_por") for v in nuevas]))
 
@@ -109,6 +114,10 @@ async def main(url):
             ok("Buscar Factura dice quién la registró",
                await tarjeta.count() == 1 and f"La registró: {usuario}" in await tarjeta.inner_text(),
                (await tarjeta.inner_text())[:200] if await tarjeta.count() else "sin tarjeta")
+
+        _m1 = re.search(r"Hoy: (\d+) venta", await lateral.inner_text())
+        ok("y al registrar una, suma una más",
+           _m0 and _m1 and int(_m1[1]) == int(_m0[1]) + 1, f"{_m0 and _m0[0]} → {_m1 and _m1[0]}")
 
         print("\n== un gasto ==")
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
@@ -129,12 +138,25 @@ async def main(url):
         ok("se guarda con quién lo anotó", len(g_nuevos) == 1 and g_nuevos[0].get("registrado_por") == usuario,
            str([g.get("registrado_por") for g in g_nuevos]))
 
+        ok("y la lista para corregir gastos dice quién lo anotó",
+           f"PARQUEADERO QUIEN" in await pg.inner_text("body")
+           and f"✍️ {usuario}" in await pg.inner_text("body"))
+
         print("\n== los movimientos de Caja ==")
         await pg.get_by_role("tab", name=re.compile("Resumen")).click()
         await quieta(pg)
         movs = await tablas_visibles(pg)
         ok("tienen la columna «Quién»", "Quién" in movs, movs[:200])
         ok("y dicen quién anotó la venta y el gasto", movs.count(usuario) >= 2, movs[:400])
+
+        print("\n== Analítica ==")
+        await pg.get_by_role("button", name=re.compile("Analítica")).first.click()
+        await quieta(pg)
+        await pg.get_by_role("tab", name=re.compile("Ventas")).first.click()
+        await quieta(pg)
+        cuerpo = await pg.inner_text("body")
+        ok("dice quién registró las ventas del mes", "Quién registró las ventas del mes" in cuerpo
+           and usuario in await tablas_visibles(pg), (await tablas_visibles(pg))[:300])
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)

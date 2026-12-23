@@ -36,7 +36,8 @@ from comun import app_corriendo, entrar, exige_navegador, quieta  # noqa: E402
 from playwright.async_api import async_playwright  # noqa: E402
 
 MODULOS = ["Consultorio", "Óptica y Facturación", "Caja", "Control de Trabajos",
-           "Pagos a Laboratorios", "Inventario", "Analítica", "CRM", "Configuración"]
+           "Pagos a Laboratorios", "Inventario", "Analítica", "CRM",
+           "Dirección Científica", "Configuración"]
 ATAJOS_FACTURA = ["cobrar", "editar", "reimprimir", "anular"]
 PACIENTE_DE_PRUEBA = "1000000000"   # paciente ficticio de db_demo.json
 

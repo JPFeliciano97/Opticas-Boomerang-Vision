@@ -648,3 +648,46 @@ def normalizar_altura_focal(valor):
     if not m:
         return ""
     return f"{float(m.group(0).replace(',', '.')):g} MM"
+
+
+# ---------------------------------------------------------------------
+# Cuánto cambió frente a la graduación anterior
+# ---------------------------------------------------------------------
+
+def _dif(v):
+    """+0.50 / −0.25, con el signo menos de verdad."""
+    return f"{'+' if v > 0 else '−'}{abs(v):.2f}"
+
+
+def cambios_de_formula(anterior, actual):
+    """
+    Lo que cambió de la graduación anterior a la de hoy, en frases cortas:
+    ["OD esfera −0.50", "OI cilindro −0.25", "OI eje 170° → 10°", "ADD +0.25"].
+
+    anterior / actual: {"od": (esf, cil, eje) o None, "oi": …, "adicion": float}.
+    Un ojo sin graduación anterior no se compara. El eje solo cuenta si hay
+    cilindro (sin él no significa nada) y como ángulo: 175° y 0° son casi
+    iguales. Diferencias de menos de 0,125 no cuentan (son el redondeo).
+    Lista vacía: no cambió nada.
+    """
+    out = []
+    for ojo in ("od", "oi"):
+        a, h = (anterior or {}).get(ojo), (actual or {}).get(ojo)
+        if not a or not h:
+            continue
+        nombre = ojo.upper()
+        d_esf = float(h[0]) - float(a[0])
+        d_cil = float(h[1]) - float(a[1])
+        if abs(d_esf) >= 0.125:
+            out.append(f"{nombre} esfera {_dif(d_esf)}")
+        if abs(d_cil) >= 0.125:
+            out.append(f"{nombre} cilindro {_dif(d_cil)}")
+        if float(h[1]) and float(a[1]):
+            ea, eh = int(a[2]) % 180, int(h[2]) % 180
+            if min(abs(ea - eh), 180 - abs(ea - eh)) >= 5:
+                out.append(f"{nombre} eje {ea}° → {eh}°")
+    d_add = float((actual or {}).get("adicion") or 0) - float((anterior or {}).get("adicion") or 0)
+    if abs(d_add) >= 0.125:
+        out.append(f"ADD {_dif(d_add)}")
+    return out
+

@@ -126,4 +126,41 @@ ok("nacido un 29 de febrero: en un año sin él, el 28",
    cumple_cerca("2000-02-29", _d(2027, 2, 27)) == (1, 27))
 ok("sin fecha, o nacido hoy, nada", cumple_cerca(None, _h) is None and cumple_cerca("2026-12-23", _h) is None)
 
+print("\n== clientes que vuelven ==")
+from nucleo.crm import vuelven_del_mes  # noqa: E402
+_vs = [
+    {"numero_factura": "LEG-1", "paciente_documento": "A", "fecha_venta": "2023-05-10T10:00:00-05:00"},
+    {"numero_factura": "5001", "paciente_documento": "A", "fecha_venta": "2026-12-05T10:00:00-05:00"},
+    {"numero_factura": "5002", "paciente_documento": "B", "fecha_venta": "2026-12-06T10:00:00-05:00"},
+    {"numero_factura": "5003", "paciente_documento": "B", "fecha_venta": "2026-12-06T16:00:00-05:00"},
+    {"numero_factura": "5004", "paciente_documento": "C", "fecha_venta": "2026-12-07T10:00:00-05:00", "estado": "ANULADA"},
+    {"numero_factura": "MEN-1", "paciente_documento": "D", "fecha_venta": "2026-12-08T10:00:00-05:00"},
+    {"numero_factura": "5005", "paciente_documento": "", "fecha_venta": "2026-12-09T10:00:00-05:00"},
+    {"numero_factura": "4900", "paciente_documento": "E", "fecha_venta": "2026-11-20T10:00:00-05:00"},
+    {"numero_factura": "5006", "paciente_documento": "E", "fecha_venta": "2026-12-20T10:00:00-05:00"},
+]
+ok("vuelven A (del cuaderno viejo) y E (de noviembre); B, dos el mismo día, no",
+   vuelven_del_mes(_vs, "2026-12") == (2, 4), str(vuelven_del_mes(_vs, "2026-12")))
+ok("sin ventas del mes, (0, 0)", vuelven_del_mes(_vs, "2026-07") == (0, 0))
+
+print("\n== consultas que terminan en compra ==")
+from nucleo.crm import compraron_tras_consulta  # noqa: E402
+_hs = [{"paciente_documento": "A", "fecha": "2026-12-01T10:00:00-05:00"},
+       {"paciente_documento": "A", "fecha": "2026-12-03T10:00:00-05:00"},   # el mismo, una vez
+       {"paciente_documento": "B", "fecha": "2026-12-10T10:00:00-05:00"},
+       {"paciente_documento": "C", "fecha": "2026-12-12T10:00:00-05:00"},
+       {"paciente_documento": "D", "fecha": "2026-11-28T10:00:00-05:00"}]   # de otro mes
+_vs2 = [{"numero_factura": "1", "paciente_documento": "A", "fecha_venta": "2026-12-03T12:00:00-05:00"},
+        {"numero_factura": "2", "paciente_documento": "B", "fecha_venta": "2027-02-10T12:00:00-05:00"},  # muy tarde
+        {"numero_factura": "MEN-3", "paciente_documento": "C", "fecha_venta": "2026-12-12T12:00:00-05:00"}]
+ok("de 3 examinados en diciembre, compró 1 (A); B compró tarde y C solo una venta menor",
+   compraron_tras_consulta(_hs, _vs2, "2026-12") == (1, 3), str(compraron_tras_consulta(_hs, _vs2, "2026-12")))
+
+from nucleo.crm import texto_contacto  # noqa: E402
+ok("qué se le dijo en cada mensaje",
+   texto_contacto("TRABAJO_LISTO:5430") == "📣 Sus gafas están listas (factura 5430)"
+   and texto_contacto("TRABAJO_DEMORA:5431") == "⏳ Sus gafas se demoran (factura 5431)"
+   and texto_contacto(MOTIVO_CONTROL) == "🔄 Invitación al control anual"
+   and texto_contacto("OTRA COSA") == "OTRA COSA" and texto_contacto(None) == "Mensaje")
+
 terminar()

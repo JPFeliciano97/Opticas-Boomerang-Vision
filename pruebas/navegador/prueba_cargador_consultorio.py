@@ -90,6 +90,14 @@ async def main():
         ok("AVISA de que es la graduacion ANTERIOR, no una medida de hoy",
            "graduación anterior" in cuerpo)
         ok("y dice de donde salio", "historia clínica" in cuerpo)
+        ok("sin tocarla, dice que es igual a la anterior",
+           "= Igual que la anterior (del 27/11/2026)" in cuerpo)
+        _esf = pg.get_by_label("Esfera OD", exact=True).first
+        await _esf.fill("-2.50")
+        await _esf.press("Tab")
+        await quieta(pg)
+        ok("al cambiarla, dice cuánto cambió",
+           "Frente a la anterior (del 27/11/2026): OD esfera −0.50" in (await pg.inner_text("body")).replace("**", ""))
 
         print("\n== 2. Documento que solo esta en el registro antiguo ==")
         await pg.get_by_role("tab", name=re.compile("Admisión")).first.click()

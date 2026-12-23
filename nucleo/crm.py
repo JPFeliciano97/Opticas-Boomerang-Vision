@@ -255,3 +255,83 @@ def texto_cumple(dias, anios):
         return f"Cumple {anios} años {'mañana' if dias == 1 else f'en {dias} días'}."
     return f"Cumplió {anios} años {'ayer' if dias == -1 else f'hace {-dias} días'}."
 
+
+# ---------------------------------------------------------------------
+# Clientes que vuelven
+# ---------------------------------------------------------------------
+
+def vuelven_del_mes(ventas, mes):
+    """
+    (vuelven, total): de las ventas de gafas del mes 'AAAA-MM', cuántas son
+    de clientes que ya habían comprado antes (más de un día antes: dos
+    facturas del mismo día son la misma visita).
+
+    Sin ventas menores ni anuladas, y solo las que tienen documento. Las
+    compras de antes cuentan aunque vengan del cuaderno viejo: también son
+    clientes que vuelven.
+    """
+    primera = {}
+    del_mes = []
+    for v in ventas or []:
+        num = str(v.get("numero_factura") or "")
+        doc = str(v.get("paciente_documento") or "").strip()
+        if (not doc or num.startswith("MEN-")
+                or str(v.get("estado") or "").upper() == "ANULADA"):
+            continue
+        dia = dia_co(v.get("fecha_venta"))
+        if not dia:
+            continue
+        if doc not in primera or dia < primera[doc]:
+            primera[doc] = dia
+        if dia.strftime("%Y-%m") == mes:
+            del_mes.append((doc, dia))
+    vuelven = sum(1 for doc, dia in del_mes if (dia - primera[doc]).days > 1)
+    return vuelven, len(del_mes)
+
+
+def compraron_tras_consulta(historias, ventas, mes, dias=30):
+    """
+    (compraron, consultas): de los pacientes examinados en el mes 'AAAA-MM'
+    (una vez por paciente), cuántos compraron gafas entre dos días antes y
+    `dias` días después de su consulta. Sin ventas menores ni anuladas.
+    """
+    compras = {}
+    for v in ventas or []:
+        num = str(v.get("numero_factura") or "")
+        doc = str(v.get("paciente_documento") or "").strip()
+        if (not doc or num.startswith("MEN-")
+                or str(v.get("estado") or "").upper() == "ANULADA"):
+            continue
+        dia = dia_co(v.get("fecha_venta"))
+        if dia:
+            compras.setdefault(doc, []).append(dia)
+    examinados = {}
+    for h in historias or []:
+        doc = str(h.get("paciente_documento") or "").strip()
+        dia = dia_co(h.get("fecha"))
+        if doc and dia and dia.strftime("%Y-%m") == mes:
+            examinados[doc] = max(examinados.get(doc, dia), dia)
+    compraron = sum(1 for doc, dia in examinados.items()
+                    if any(-2 <= (c - dia).days <= dias for c in compras.get(doc, [])))
+    return compraron, len(examinados)
+
+
+
+# Lo que se le dijo en cada mensaje, como se le enseña al que mira la ficha.
+_QUE_SE_LE_DIJO = {
+    MOTIVO_CONTROL: "🔄 Invitación al control anual",
+    MOTIVO_CUMPLE: "🎂 Saludo de cumpleaños",
+    MOTIVO_COBRO: "💰 Recordatorio del saldo",
+    "TRABAJO_LISTO": "📣 Sus gafas están listas",
+    "TRABAJO_DEMORA": "⏳ Sus gafas se demoran",
+    "COMPRA": "🧾 Comprobante de la compra",
+    "RECIBO": "🧾 Recibo de un pago",
+}
+
+
+def texto_contacto(motivo):
+    """«TRABAJO_LISTO:5430» -> «📣 Sus gafas están listas (factura 5430)».
+    Un motivo que no se conoce sale tal cual."""
+    tipo, _, factura = str(motivo or "").partition(":")
+    texto = _QUE_SE_LE_DIJO.get(tipo, str(motivo or "").strip() or "Mensaje")
+    return f"{texto} (factura {factura})" if factura else texto

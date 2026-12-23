@@ -229,3 +229,47 @@ def fila_devolucion(venta, monto, metodo, momento_iso, numero_visible):
         "tipo_gasto": "DIARIO",
         "categoria_gasto": CATEGORIA_DEVOLUCION,
     }
+
+
+# ---------------------------------------------------------------------
+# Pagos fijos del mes pasado que este mes aún no aparecen
+# ---------------------------------------------------------------------
+# El arriendo, los servicios, las cuotas: se pagan cada mes, con el mismo
+# concepto. Si el del mes pasado no aparece en este, o falta pagarlo o se
+# anotó con otro nombre. La nómina no entra: se paga a trozos y con
+# nombres que cambian, y saldría siempre.
+CATEGORIAS_FIJAS = ("ARRIENDO Y ADMINISTRACION", "ARRIENDO APTO",
+                    "SERVICIOS PUBLICOS", "OBLIGACIONES FINANCIERAS")
+
+
+def _concepto(g):
+    return " ".join(str(g.get("descripcion") or "").split()).upper()
+
+
+def fijos_sin_pagar(gastos_anteriores, gastos_este_mes, categorias=CATEGORIAS_FIJAS):
+    """
+    [(concepto, monto, categoría, 'AAAA-MM')] de los pagos fijos de los
+    meses anteriores que se pasen (los dos últimos, para que entren los
+    recibos que llegan cada dos meses, como la luz) cuyo concepto no
+    aparece en ningún gasto de este mes. El monto y el mes son los de la
+    última vez que se pagó.
+
+    Se compara el concepto tal cual (en mayúsculas y sin espacios de más),
+    sea el gasto diario o mensual. De los anteriores, solo los que cuentan
+    (ni anulados ni «NO ES UN GASTO»).
+    """
+    este = {_concepto(g) for g in gastos_que_cuentan(gastos_este_mes)}
+    ultimo = {}     # concepto -> (mes, monto del mes, categoría)
+    for g in gastos_que_cuentan(gastos_anteriores):
+        cat = str(g.get("categoria_gasto") or "").upper()
+        con = _concepto(g)
+        if cat not in categorias or not con or con in este:
+            continue
+        _f = fecha_co(g.get("fecha_gasto"))      # en hora Colombia, no UTC
+        mes = _f.strftime("%Y-%m") if _f else str(g.get("fecha_gasto") or "")[:7]
+        m_prev, monto_prev, _ = ultimo.get(con, ("", 0, cat))
+        if mes > m_prev:
+            ultimo[con] = (mes, int(float(g.get("monto") or 0)), cat)
+        elif mes == m_prev:
+            ultimo[con] = (mes, monto_prev + int(float(g.get("monto") or 0)), cat)
+    return sorted(((c, m, cat, mes) for c, (mes, m, cat) in ultimo.items()), key=lambda x: -x[1])

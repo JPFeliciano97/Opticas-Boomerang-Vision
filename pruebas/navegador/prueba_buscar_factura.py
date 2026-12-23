@@ -45,7 +45,7 @@ def fabricar_base():
                                               (ANULADA, 100000, "ANULADA")]):
         db["ventas_facturacion"].append(dict(
             molde, numero_factura=num, titular_nombre="RAMIRO QUINTERO",
-            titular_doc="1099887766", paciente_documento="1099887766",
+            titular_doc="1099887766", paciente_documento="1099887766", titular_tel="3157778899",
             total=500000, abono=abono, saldo=500000 - abono, estado=estado,
             laboratorio="FALCON", estado_lab="Recibido en Óptica",
             fecha_venta=(HOY - datetime.timedelta(days=3 + i)).strftime("%Y-%m-%dT10:00:00-05:00")))
@@ -113,8 +113,17 @@ async def main(url):
         ok("la anulada sale marcada y sin acciones",
            "ANULADA" in tarjeta and await pg.locator(f".st-key-bf_anular_{ANULADA}").count() == 0, tarjeta)
 
+        await buscar(pg, "315 777 8899")
+        ok("por el celular (con espacios) también salen",
+           all([await pg.locator(f".st-key-bf_card_{n}").count() == 1
+                for n in (CON_SALDO, PAGADA, ANULADA)]))
+
         print("\n== cada acción lleva a su pestaña ==")
         await buscar(pg, CON_SALDO)
+        _tarjeta = pg.locator(f".st-key-bf_card_{CON_SALDO}")
+        ok("el resultado dice cómo va el trabajo",
+           "📦 Recibido en Óptica · FALCON" in await _tarjeta.inner_text(),
+           (await _tarjeta.inner_text())[:300])
         await accion(pg, "cobrar", CON_SALDO)
         ok("Cobrar abre debajo «Recaudar Saldo», y solo esa", await panel_visible(pg) == ["cobrar"], str(await panel_visible(pg)))
         ok("con la factura y su saldo",
@@ -137,6 +146,33 @@ async def main(url):
         ok("y la entrega queda en el historial, con su hora", any(
             h.get("registro") == CON_SALDO and h.get("campo") == "estado_lab" and h.get("despues") == "Entregado"
             and h.get("cuando") for h in datos_actuales().get("historial_cambios", [])))
+        # El comprobante: la factura reimpresa, con el abono y el saldo de ahora.
+        recien = pg.locator(".st-key-cobro_recien")
+        ok("tras cobrar, lo dice y ofrece reimprimir la factura con el pago",
+           await recien.count() == 1 and "Le quedan $200.000" in await recien.inner_text(),
+           (await recien.inner_text())[:200] if await recien.count() else "sin aviso")
+        import urllib.parse as _up
+        _rec = recien.locator(f".st-key-wa_recibo_{CON_SALDO} a.wa")
+        _msg = _up.unquote(await _rec.get_attribute("href") or "") if await _rec.count() else ""
+        ok("y mandarle el recibo por WhatsApp",
+           _msg.startswith("https://wa.me/573157778899") and "¡Hola Ramiro!" in _msg
+           and "Recibimos tu pago de $100.000 a la factura N° 5430" in _msg
+           and "Te queda un saldo de $200.000" in _msg, _msg)
+        if await _rec.count():
+            await _rec.click()
+            await pg.wait_for_timeout(1500)
+            await quieta(pg)
+        ok("que queda anotado (sale en su ficha)", any(
+            c.get("motivo") == f"RECIBO:{CON_SALDO}" and c.get("paciente_documento") == "1099887766"
+            for c in datos_actuales().get("contactos_crm", [])),
+           str(datos_actuales().get("contactos_crm", [])[-2:]))
+        if await recien.count():
+            await pg.get_by_role("button", name=re.compile("Reimprimir con el pago")).click()
+            await quieta(pg)
+            ok("y abre Reimprimir con esa factura ya cargada",
+               await panel_visible(pg) == ["reimprimir"]
+               and await pg.locator(".st-key-reimp_search input").input_value() == CON_SALDO,
+               f"{await panel_visible(pg)} · {await pg.locator('.st-key-reimp_search input').input_value()}")
 
         print("\n== al cobrar, un trabajo sin laboratorio pide elegirlo ==")
         await buscar(pg, SIN_LAB)
