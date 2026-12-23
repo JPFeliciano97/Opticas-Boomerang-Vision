@@ -315,3 +315,21 @@ def compraron_tras_consulta(historias, ventas, mes, dias=30):
                     if any(-2 <= (c - dia).days <= dias for c in compras.get(doc, [])))
     return compraron, len(examinados)
 
+
+
+# Lo que se le dijo en cada mensaje, como se le enseña al que mira la ficha.
+_QUE_SE_LE_DIJO = {
+    MOTIVO_CONTROL: "🔄 Invitación al control anual",
+    MOTIVO_CUMPLE: "🎂 Saludo de cumpleaños",
+    MOTIVO_COBRO: "💰 Recordatorio del saldo",
+    "TRABAJO_LISTO": "📣 Sus gafas están listas",
+    "TRABAJO_DEMORA": "⏳ Sus gafas se demoran",
+}
+
+
+def texto_contacto(motivo):
+    """«TRABAJO_LISTO:5430» -> «📣 Sus gafas están listas (factura 5430)».
+    Un motivo que no se conoce sale tal cual."""
+    tipo, _, factura = str(motivo or "").partition(":")
+    texto = _QUE_SE_LE_DIJO.get(tipo, str(motivo or "").strip() or "Mensaje")
+    return f"{texto} (factura {factura})" if factura else texto

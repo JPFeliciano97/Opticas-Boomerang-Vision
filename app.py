@@ -160,6 +160,7 @@ from nucleo.frecuentes import (con_montura, descripcion_para_origen, pagos_frecu
                                 textos_frecuentes, tipo_de_lente, ventas_menores_frecuentes)
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
+from nucleo.crm import texto_contacto
 from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
                         cumple_cerca, cumpleanos_del_mes, dia_co, por_cobrar,
                         resultado_control, texto_cumple, ultimo_contacto, vuelven_del_mes,
@@ -3013,6 +3014,27 @@ def mostrar_buscador_historial(key_prefix, ambito="app"):
                     origen.append(o)
                 if origen:
                     st.caption("Origen: " + " · ".join(origen))
+
+    # Los mensajes que se le han mandado por WhatsApp desde la app (gafas
+    # listas, demora, saldo, control anual, cumpleaños), con quién y
+    # cuándo: así se sabe qué se le dijo antes de volver a escribirle.
+    if doc_sel and tabla_existe("contactos_crm"):
+        try:
+            _msgs_p = consulta("contactos_crm", (("eq", "paciente_documento", str(doc_sel)),),
+                               orden=("cuando", True))
+        except Exception as _e_msgs:
+            _msgs_p = []
+            reportar_fallo("leer los mensajes enviados al paciente", _e_msgs, aviso=False)
+        if _msgs_p:
+            st.markdown(f"##### 💬 {len(_msgs_p)}{pl(len(_msgs_p), ' mensaje(s)')} "
+                        f"{'enviado' if len(_msgs_p) == 1 else 'enviados'}")
+            for _m in _msgs_p[:8]:
+                _d_m = dia_co(_m.get("cuando"))
+                st.caption(f"{_d_m:%d/%m/%Y} · {texto_contacto(_m.get('motivo'))}"
+                           + (f" · {str(_m['quien']).split()[0]}" if _m.get("quien") else "")
+                           if _d_m else texto_contacto(_m.get("motivo")))
+            if len(_msgs_p) > 8:
+                st.caption(f"Y {len(_msgs_p) - 8} más antiguos.")
 
     # Las filas apartadas por venir a nombre de otra persona. Se
     # muestran, pero fuera de la lista de trabajos y con su nombre por

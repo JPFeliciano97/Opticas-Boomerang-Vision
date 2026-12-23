@@ -14,7 +14,7 @@ import sys
 from playwright.async_api import async_playwright
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
-from comun import (DATOS, app_corriendo, datos_actuales, entrar,  # noqa: E402
+from comun import (DATOS, PANEL_FLOTANTE, app_corriendo, datos_actuales, entrar,  # noqa: E402
                    exige_navegador, ok, quieta, terminar)
 
 FAC = "F2702"   # Recibido en Óptica, con celular, en db_demo
@@ -71,6 +71,20 @@ async def main(url):
            "Avisado por" in await pg.inner_text("body"))
         ok("y el botón queda marcado como hecho",
            "hecho" in (await pg.locator(f".st-key-wa_listo_{FAC} a.wa").get_attribute("class") or ""))
+
+        # La ficha de la paciente (panel del historial) dice qué se le mandó.
+        await pg.locator(PANEL_FLOTANTE).get_by_role("button").first.click()
+        await quieta(pg)
+        _busc = pg.locator(PANEL_FLOTANTE).get_by_role("textbox").first
+        await _busc.fill("1000000002")
+        await pg.keyboard.press("Enter")
+        await quieta(pg)
+        _panel = await pg.locator(PANEL_FLOTANTE).inner_text()
+        ok("la ficha dice qué mensajes se le mandaron",
+           "1 mensaje enviado" in _panel and f"Sus gafas están listas (factura {FAC})" in _panel,
+           _panel[-400:].replace("\n", " | "))
+        await pg.locator(PANEL_FLOTANTE).get_by_role("button").first.click()
+        await quieta(pg)
 
         # «📣 Listas sin avisar»: ya avisada, la F2702 no sale; las otras
         # dos recibidas (F2706 y F2710) sí.
