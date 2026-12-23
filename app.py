@@ -2051,6 +2051,17 @@ def _facturar_recien_atendido(documento):
     st.session_state.current_module = "🛍️ Óptica y Facturación"
 
 
+def _cobrar_desde_trabajos(numero):
+    """on_click de «Cobrar y entregar» (Control de Trabajos): abre Recaudar
+    Saldo con esa factura ya buscada. Al cobrar, se marca entregada."""
+    ss = st.session_state
+    ss.fac_search_input = numero
+    ss.bf_accion = "cobrar"
+    ss.tabs_facturacion = TAB_BUSCAR
+    _limpiar_busquedas_historial()
+    ss.current_module = "🛍️ Óptica y Facturación"
+
+
 def _cargar_detalle_historial(doc_sel, nombre_sel):
     """
     Carga el historial completo (ficha activa + historias + ventas +
@@ -11711,9 +11722,10 @@ elif modulo == "🔬 Control de Trabajos":
         # primero en la lista porque Streamlit toma la primera opción
         # como la de arranque.
         FILTRO_FALTA_CC = "🔍 Falta el control de calidad"
+        FILTRO_SIN_AVISAR = "📣 Listas sin avisar"
         FILTROS_ENTREGA = ["Todas", "🔴 Atrasadas", "📅 Se entregan hoy",
                            "Próximos 7 días", "Sin fecha acordada", "⏳ Parados",
-                           FILTRO_FALTA_CC]
+                           FILTRO_FALTA_CC, FILTRO_SIN_AVISAR]
         filtro_entrega = col_b3.selectbox("Filtrar por entrega:", FILTROS_ENTREGA,
                                           key="filtro_entrega_trab")
         orden_trab = col_b4.selectbox(
@@ -11759,6 +11771,22 @@ elif modulo == "🔬 Control de Trabajos":
                     key=valor_numerico_factura)
             except Exception as _e_esp:
                 reportar_fallo("leer los controles de los lentes recibidos", _e_esp)
+        # Las que ya llegaron y nadie le ha avisado al cliente (el botón de
+        # WhatsApp de la tarjeta lo anota). Una lectura, con caché.
+        _sin_avisar = set()
+        if filtro_entrega == FILTRO_SIN_AVISAR:
+            _avisadas = set()
+            if tabla_existe("contactos_crm"):
+                try:
+                    _avisadas = {str(c.get("motivo") or "").split(":", 1)[-1]
+                                 for c in consulta("contactos_crm",
+                                                   (("like", "motivo", f"{MOTIVO_LISTO}:%"),),
+                                                   columnas="motivo", todas=True)}
+                except Exception as _e_sa:
+                    reportar_fallo("leer a quién ya se le avisó que su trabajo está listo", _e_sa)
+            _sin_avisar = {str(t.get("numero_factura")) for t in _activos_lote
+                           if t.get("estado_lab") == TRAB_RECIBIDO
+                           and str(t.get("numero_factura")) not in _avisadas}
         # Se ordena en Python por el valor numérico real de la factura
         # (no por fecha_venta como texto, que puede tener inconsistencias
         # de formato entre facturas nuevas y migradas). Como TRABAJOS.xlsx
@@ -11777,6 +11805,8 @@ elif modulo == "🔬 Control de Trabajos":
                     return False
                 if filtro_entrega == FILTRO_FALTA_CC:
                     return str(t.get("numero_factura")) in _ids_esperan
+                if filtro_entrega == FILTRO_SIN_AVISAR:
+                    return str(t.get("numero_factura")) in _sin_avisar
                 if filtro_entrega.endswith("Parados"):
                     return t.get("numero_factura") in _ids_parados
                 _e, _ = estado_entrega(t.get("fecha_entrega"))
@@ -12398,6 +12428,20 @@ elif modulo == "🔬 Control de Trabajos":
                             if (not _prob_av and _hay_cc
                                     and siguiente_estado(estado_de(t)) == "Entregado"):
                                 _prob_av = problema_entregar(_t_av, _cc_t)
+                            # Entregar debiendo deja el saldo olvidado (en la base
+                            # había tres entregadas con $1,5 millones por cobrar):
+                            # lo primero que se ofrece es cobrarlo, y al cobrar en
+                            # Recaudar Saldo se marca entregada. Las del cuaderno
+                            # viejo no: su saldo no es de fiar.
+                            _saldo_av = int(float(t.get("saldo") or 0))
+                            if (siguiente_estado(estado_de(t)) == "Entregado" and _saldo_av > 0
+                                    and str(t.get("origen") or "").upper() != "LEGADO"):
+                                st.button(f"💵 Cobrar ${format_currency_co(_saldo_av)} y entregar",
+                                          key=f"cobrar_trab_{fac_id}", type="primary", width="stretch",
+                                          on_click=_cobrar_desde_trabajos,
+                                          args=(str(t.get("numero_factura")),),
+                                          help="Abre Recaudar Saldo con esta factura: al cobrar "
+                                               "queda entregada.")
                             if st.button(_txt_av, key=f"avanzar_{fac_id}",
                                          width="stretch", disabled=bool(_prob_av),
                                          help=_prob_av):

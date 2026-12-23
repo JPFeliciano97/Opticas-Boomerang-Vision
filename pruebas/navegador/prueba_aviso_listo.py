@@ -72,6 +72,23 @@ async def main(url):
         ok("y el botón queda marcado como hecho",
            "hecho" in (await pg.locator(f".st-key-wa_listo_{FAC} a.wa").get_attribute("class") or ""))
 
+        # «📣 Listas sin avisar»: ya avisada, la F2702 no sale; las otras
+        # dos recibidas (F2706 y F2710) sí.
+        caja = pg.get_by_label(re.compile("Buscar por N° Factura"))
+        await caja.fill("")
+        await caja.press("Enter")
+        await quieta(pg)
+        await pg.get_by_label("Filtrar por entrega:").click()
+        await pg.get_by_role("option", name="📣 Listas sin avisar").click()
+        await quieta(pg)
+        _wa = await pg.eval_on_selector_all(
+            "[class*=st-key-wa_listo_]", "els => els.map(e => [...e.classList].find(c => c.startsWith('st-key-wa_listo_')))")
+        ok("el filtro «Listas sin avisar» deja las recibidas sin aviso",
+           sorted(_wa) == ["st-key-wa_listo_F2706", "st-key-wa_listo_F2710"], str(_wa))
+        await pg.get_by_label("Filtrar por entrega:").click()
+        await pg.get_by_role("option", name="Todas", exact=True).click()
+        await quieta(pg)
+
         # La plantilla se cambia en Configuración › Plantillas.
         await pg.get_by_role("button", name=re.compile("Configuración")).first.click()
         await quieta(pg)
@@ -99,6 +116,18 @@ async def main(url):
         ok("y el aviso usa la plantilla nueva",
            _msg2.endswith("?text=Hola Ana, ya puedes pasar por tus gafas. Recuerda el saldo pendiente: $160.000."),
            _msg2)
+
+        # Debe $160.000: la tarjeta ofrece cobrarlo, y al cobrar se entrega.
+        cobrar = pg.locator(f".st-key-cobrar_trab_{FAC} button").first
+        ok("con saldo, la tarjeta ofrece «Cobrar y entregar»",
+           await cobrar.count() == 1 and "160.000" in await cobrar.inner_text())
+        await cobrar.click()
+        await quieta(pg)
+        await quieta(pg)
+        ok("que abre Recaudar Saldo con esa factura ya buscada",
+           await pg.locator(".st-key-bf_panel_cobrar").is_visible()
+           and await pg.get_by_label("Escribe el N° de Factura o Cédula a buscar:").input_value() == FAC,
+           await pg.get_by_label("Escribe el N° de Factura o Cédula a buscar:").input_value())
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
