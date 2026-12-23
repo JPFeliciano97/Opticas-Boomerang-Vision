@@ -9399,6 +9399,9 @@ elif modulo == "💵 Caja":
         # quedaba en ningún sitio. Se cuenta solo el día de hoy (la gaveta
         # de ayer ya no se puede contar); de un día pasado se enseña lo que
         # se contó entonces. Ver nucleo/caja.py.
+        #
+        # NO es obligatorio: va plegado, no bloquea nada, no se recuerda en
+        # el menú, y de un día sin cierre no se dice nada.
         if tabla_existe("cierres_caja"):
             _hoy_caja = fecha_consulta == now_co().date()
             # Una sola lectura: los cierres de los últimos 30 días traen ya el
@@ -9417,8 +9420,8 @@ elif modulo == "💵 Caja":
                 reportar_fallo("leer el cierre de caja", _e_cierre, aviso=False)
             _recontar = _hoy_caja and st.session_state.get("cierre_recontar") == fecha_str
 
-            with st.container(border=True, key="caja_cierre"):
-                if _cierre and not _recontar:
+            if _cierre and not _recontar:
+                with st.container(border=True, key="caja_cierre"):
                     _est_c, _dif_c = resultado_arqueo(_cierre.get("esperado"), _cierre.get("contado"))
                     _cab = (f"🔐 **Caja cerrada a las {hora_co(_cierre.get('cerrado_en'))}"
                             f" por {_cierre.get('cerrado_por') or '—'}** · se contaron "
@@ -9449,11 +9452,12 @@ elif modulo == "💵 Caja":
                                 st.session_state.pop(_k, None)
                         st.button("🔁 Volver a contar", key="cierre_btn_recontar",
                                   on_click=_volver_a_contar)
-                elif _hoy_caja:
-                    st.markdown("##### 🔐 Cierre de caja")
-                    st.caption("Al cerrar, cuenta los billetes y las monedas de la gaveta y "
-                               "escribe el total. Queda guardado con la hora y quién contó, "
-                               "y la diferencia se ve aquí y en el historial de cierres.")
+            elif _hoy_caja:
+                with st.container(key="caja_cierre"), st.expander(
+                        "🔐 Contar la gaveta al cerrar (opcional)", expanded=_recontar):
+                    st.caption("Si quieres, al cerrar cuenta los billetes y las monedas de la "
+                               "gaveta y escribe el total: se compara con lo que debería haber "
+                               "y queda guardado con la hora y quién contó. No es obligatorio.")
                     _cc1, _cc2 = st.columns([1, 2])
                     _contado = _cc1.number_input(
                         "Efectivo contado en la gaveta ($)", min_value=0, value=None,
@@ -9511,9 +9515,6 @@ elif modulo == "💵 Caja":
                     if _recontar and _bc2.button("Cancelar", width="stretch", key="cierre_cancelar"):
                         st.session_state.pop("cierre_recontar", None)
                         st.rerun()
-                else:
-                    st.caption("🔐 Ese día no se anotó el cierre de caja (cuánto se contó "
-                               "en la gaveta al cerrar).")
 
             # Los cierres recientes, para ver si los faltantes se repiten.
             if _cierres_mes:

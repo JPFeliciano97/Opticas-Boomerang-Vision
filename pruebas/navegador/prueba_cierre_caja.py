@@ -4,6 +4,7 @@ El cierre de caja: contar la gaveta al final del día.
 La Caja decía cuánto efectivo debería haber, pero no había dónde anotar
 cuánto había de verdad al cerrar.
 
+  · No es obligatorio: va plegado y de un día sin cierre no se dice nada.
   · Hoy se escribe lo contado; antes de guardar ya dice si cuadra, sobra
     o falta, y si un gasto mensual pagado en efectivo lo explica.
   · Se guarda una fila del día con lo que debía haber, lo contado, la
@@ -94,8 +95,13 @@ async def main(url):
 
         print("== contar la gaveta ==")
         caja = pg.locator(".st-key-caja_cierre")
-        ok("hoy pide el cierre", await caja.count() == 1
-           and "Cierre de caja" in await caja.inner_text())
+        # No es obligatorio: va plegado y dice que es opcional.
+        plegado = caja.get_by_text("Contar la gaveta al cerrar (opcional)")
+        ok("hoy ofrece contar la gaveta, plegado y como opcional",
+           await caja.count() == 1 and await plegado.count() == 1
+           and not await pg.get_by_label("Efectivo contado en la gaveta ($)").is_visible())
+        await plegado.click()
+        await quieta(pg)
         boton = pg.get_by_role("button", name=re.compile("Guardar el cierre de hoy"))
         ok("sin escribir lo contado no se puede guardar", await boton.is_disabled())
         esperado = await efectivo_en_pantalla(pg)
@@ -153,7 +159,7 @@ async def main(url):
         ok("enseña lo que se contó ese día", "faltaron $2.000" in texto and "ROSA PRUEBA" in texto, texto[:300])
         ok("sin dejar contar otra vez", await pg.get_by_role("button", name=re.compile("Volver a contar")).count() == 0)
         await poner_dia(pg, HOY - timedelta(days=5))
-        ok("un día sin cierre lo dice", "no se anotó el cierre" in await caja.inner_text())
+        ok("de un día sin cierre no dice nada (no es obligatorio)", await caja.count() == 0)
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
