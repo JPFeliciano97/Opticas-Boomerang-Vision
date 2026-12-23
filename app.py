@@ -14460,15 +14460,26 @@ elif modulo == "📈 Analítica y Estadísticas":
     _cambio_mes = cambio_frente_a(total_mes, _tot_ant)
     _mes_ant_txt = nombre_mes(_desde_ant.strftime("%Y-%m")).split()[0].lower()
     km1.metric("💰 Facturado del mes", f"${format_currency_co(total_mes)}",
-               delta=(f"{_cambio_mes} frente al 1–{_hasta_ant.day} de {_mes_ant_txt}"
+               delta=(f"{_cambio_mes} vs. 1–{_hasta_ant.day} {_mes_ant_txt[:3]}"
                       if _cambio_mes else None),
                help=(f"Del 1 al {_hasta_ant.day} de {_mes_ant_txt} se facturaron "
                      f"${format_currency_co(_tot_ant)}: se compara a la misma altura "
                      f"del mes, no con el mes entero."))
+    # El gasto, con la misma comparación. Aquí subir es malo: flecha al revés.
+    _gasto_ant = sum(g.get("monto", 0) for g in gastos_db
+                     if _desde_ant.isoformat() <= hora_co(g.get("fecha_gasto"), "%Y-%m-%d")
+                     <= _hasta_ant.isoformat()
+                     and str(g.get("categoria_gasto") or "") not in CATS_NO_OPERATIVAS)
+    _cambio_gasto = cambio_frente_a(gasto_oper_mes, _gasto_ant)
     km2.metric("💸 Gasto de operar",   f"${format_currency_co(gasto_oper_mes)}",
+               delta=(f"{_cambio_gasto} vs. 1–{_hasta_ant.day} {_mes_ant_txt[:3]}"
+                      if _cambio_gasto else None),
+               delta_color="inverse",
                help="Todo lo que costó tener la óptica abierta este mes. No "
                     "incluye retiros del propietario, cuotas de crédito ni "
-                    "impuestos: eso no es costo de operar.")
+                    "impuestos: eso no es costo de operar. "
+                    f"Del 1 al {_hasta_ant.day} de {_mes_ant_txt} fueron "
+                    f"${format_currency_co(_gasto_ant)}.")
     km3.metric("⚖️ Resultado del mes", f"${format_currency_co(resultado_mes)}",
                delta=f"{porcentaje(resultado_mes / total_mes * 100, 0)} de lo facturado" if total_mes else None,
                delta_color="off",
