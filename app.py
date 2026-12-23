@@ -6309,10 +6309,13 @@ if modulo == "👨‍⚕️ Consultorio":
         # anota aquí, y si no, se puede corregir en el RIPS del mes.
         valor_consulta = 0
         if _hay_f33_hc and columna_existe("historias_clinicas", "valor_consulta"):
-            vc1, _ = st.columns([1, 2])
+            vc1, vc2 = st.columns([1, 2], vertical_alignment="bottom")
             valor_consulta = int(vc1.number_input(
                 "Valor que pagó por la consulta", min_value=0, step=5000, key="valor_cons_input",
                 help="0 si es gratis porque compra las gafas.") or 0)
+            if valor_consulta:
+                vc2.caption("💵 Se cobra en Óptica y Facturación › Venta Menor: ahí sale "
+                            "sola en «¿Es el cobro de una consulta de hoy?», con este precio.")
         obs = st.text_area("Observaciones Clínicas", height=100, key="obs_input")
 
         # Lentes de contacto. Va plegado porque se usa en pocos pacientes,
