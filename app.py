@@ -4060,6 +4060,46 @@ def anotar_movimiento(codigo, delta, resultante, motivo, factura=None):
             "no aparecerá en el historial de movimientos", e)
 
 
+def monturas_en_vitrina():
+    """Las monturas activas con stock, por marca y código: las que se pueden
+    vender de la vitrina."""
+    lista = [q for q in (query_cached("inventario") or [])
+             if str(q.get("categoria") or "").strip().lower() == "montura"
+             and str(q.get("estado") or "ACTIVO").upper() != "DESCONTINUADO"
+             and cantidad_inv(q.get("cantidad")) > 0]
+    lista.sort(key=lambda q: (str(q.get("marca") or ""), str(q.get("codigo") or "")))
+    return lista
+
+
+def enlazar_montura(numero_factura, codigo):
+    """
+    Descuenta del inventario la montura que se vendió con una factura ya
+    hecha (la que no se eligió al facturar), con su estuche si esa factura
+    no lo sacó ya y quedan. Devuelve un texto con lo que pasó.
+    """
+    _ok, _nueva, _aviso = mover_inventario(codigo, -1, "Venta de gafas", factura=numero_factura)
+    partes = [f"montura {codigo} descontada del inventario" if _ok else
+              f"⚠️ la montura {codigo} no se pudo descontar"]
+    if _aviso:
+        partes.append(_aviso)
+    _ya_estuche = False
+    if tabla_existe("movimientos_inventario"):
+        try:
+            _ya_estuche = bool(supabase.table("movimientos_inventario").select("id_movimiento")
+                               .eq("numero_factura", numero_factura)
+                               .eq("codigo", ESTUCHE_GENERICO).limit(1).execute().data)
+        except Exception:
+            _ya_estuche = True   # en la duda, no se saca otro
+    _est = next((q for q in (query_cached("inventario") or [])
+                 if str(q.get("codigo") or "").upper() == ESTUCHE_GENERICO), None)
+    if not _ya_estuche and _est and cantidad_inv(_est.get("cantidad")) > 0:
+        _ok_es, _, _ = mover_inventario(ESTUCHE_GENERICO, -1, "Venta de gafas",
+                                        factura=numero_factura)
+        if _ok_es:
+            partes.append("y su estuche")
+    return " ".join(partes)
+
+
 def _revertir_movimientos_de(numero_factura, montura_codigo=None):
     """
     Devuelve al inventario lo que una factura sacó, y dice qué devolvió.
@@ -8938,6 +8978,31 @@ elif modulo == "🛍️ Óptica y Facturación":
                                               index=METODOS_PAGO_VENTA.index(venta_e.get("metodo_pago", "EFECTIVO")) if venta_e.get("metodo_pago") in METODOS_PAGO_VENTA else 0,
                                               disabled=not _dinero_e)
 
+                    # La montura de la vitrina que no se eligió al facturar
+                    # (pasaba en la mayoría de las ventas): enlazarla aquí la
+                    # descuenta del inventario. Ya enlazada no se cambia
+                    # aquí: para devolverla está Anular.
+                    e_montura = None
+                    if venta_e.get("montura_codigo"):
+                        st.caption(f"🕶️ Montura de la vitrina: **{venta_e['montura_codigo']}** "
+                                   f"(se descontó del inventario al facturar).")
+                    else:
+                        _mv_e = monturas_en_vitrina()
+                        if _mv_e:
+                            _i_mv_e = st.selectbox(
+                                "🕶️ Montura de la vitrina (si salió de la vitrina y no se eligió)",
+                                range(len(_mv_e)), index=None,
+                                format_func=lambda i: (
+                                    f"{_mv_e[i].get('codigo','')} · "
+                                    f"{str(_mv_e[i].get('marca') or '').upper()} · "
+                                    f"{str(_mv_e[i].get('descripcion') or '')[:40]} · "
+                                    f"stock {cantidad_inv(_mv_e[i].get('cantidad'))}"),
+                                placeholder="Sin montura de la vitrina",
+                                key=f"e_montura_{venta_e['numero_factura']}",
+                                help="Al guardar se descuenta del inventario (con su estuche).")
+                            if _i_mv_e is not None:
+                                e_montura = str(_mv_e[_i_mv_e].get("codigo") or "") or None
+
                     fe3, fe4, fe5 = st.columns(3)
                     e_total = fe3.number_input("Total ($)", min_value=0, step=1000, value=int(venta_e.get("total") or 0),
                                                disabled=not _dinero_e)
@@ -9140,11 +9205,25 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "titular_nombre": e_pac_nombre, "titular_doc": e_pac_doc, "titular_tel": e_pac_tel,
                                 "paciente_documento": e_pac_doc if e_pac_doc else venta_e.get("paciente_documento"),
                             }
+                            if e_montura:
+                                _upd_fac["montura_codigo"] = e_montura
+                                # «… MONTURA REF.» sin la referencia: se completa.
+                                if re.search(r"REF\.?\s*$", e_desc):
+                                    _upd_fac["descripcion"] = f"{e_desc.rstrip()} {e_montura}"
                             supabase.table("ventas_facturacion").update({
                                 **_upd_fac, **sello_auditoria(),
                             }).eq("numero_factura", venta_e["numero_factura"]).execute()
                             anotar_cambios("ventas_facturacion", venta_e["numero_factura"],
                                            venta_e, _upd_fac)
+                            _msg_mont = ""
+                            if e_montura:
+                                try:
+                                    _txt_mont = enlazar_montura(venta_e["numero_factura"], e_montura)
+                                    _msg_mont = f" {_txt_mont[:1].upper()}{_txt_mont[1:]}."
+                                except Exception as _e_mont:
+                                    reportar_fallo(f"descontar la montura {e_montura} del inventario. "
+                                                   "La factura sí quedó enlazada; cuadra el stock "
+                                                   "en 📦 Inventario", _e_mont)
                             # Se intenta vincular/actualizar la ficha del paciente
                             # correspondiente al documento FINAL (sea el original sin
                             # cambios, o uno recién asignado a una venta que antes no
@@ -9224,7 +9303,7 @@ elif modulo == "🛍️ Óptica y Facturación":
 
                             st.session_state.global_toast = (
                                 f"Factura #{formatear_numero_factura_display(venta_e['numero_factura'])} actualizada."
-                                + _msg_hc
+                                + _msg_mont + _msg_hc
                                 + (f" {msg_doc}" if msg_doc else "")
                             )
                             st.session_state.editar_factura_sel = None
