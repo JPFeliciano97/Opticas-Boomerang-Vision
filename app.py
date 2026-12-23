@@ -161,7 +161,8 @@ from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
 from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
                         cumple_cerca, cumpleanos_del_mes, dia_co, por_cobrar,
-                        resultado_control, texto_cumple, ultimo_contacto, ya_escrito)
+                        resultado_control, texto_cumple, ultimo_contacto, vuelven_del_mes,
+                        ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_nombre_laboratorio, trabajo_parado, LIMITE_PARADO,
@@ -15847,6 +15848,15 @@ elif modulo == "📈 Analítica y Estadísticas":
                       f"${format_currency_co(df_menor['total'].mean() if len(df_menor) else 0)}",
                       help=f"{len(df_menor)}{pl(len(df_menor), ' venta(s) menor(es)')} en el mes.")
             t3.metric("🧮 N° de facturas", f"{len(df_filtered)}")
+
+            # Clientes que vuelven: de las ventas de gafas del mes, cuántas son
+            # de quien ya había comprado antes. Es lo que el CRM busca traer.
+            _vuelven, _total_v = vuelven_del_mes(ventas_db, mes_sel)
+            if _total_v:
+                st.caption(f"👥 De las **{_total_v}** {pl(_total_v, 'venta(s)')} de gafas del mes, "
+                           f"**{_vuelven}** {'es' if _vuelven == 1 else 'son'} de clientes que ya habían comprado "
+                           f"({porcentaje(_vuelven / _total_v * 100, 0)}) y **{_total_v - _vuelven}** "
+                           f"de clientes nuevos.")
 
             # Las consultas cobradas: se cobran como venta menor «CONSULTA …».
             if len(df_menor) and "descripcion" in df_menor.columns:

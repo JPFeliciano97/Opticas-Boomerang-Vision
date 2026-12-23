@@ -39,6 +39,14 @@ def fabricar_base():
         "id_consulta": ID + 1, "paciente_documento": "1000000004", "valor_consulta": 40000,
         "fecha": datetime.now(CO).replace(hour=10, minute=15).isoformat(),
         "rx_final_od": "-0.50", "rx_final_oi": "-0.50", "motivo_consulta": "CONTROL"})
+    # Dos ventas de gafas del mes: una de quien ya había comprado (1000000000)
+    # y otra de un cliente nuevo.
+    _molde = next(v for v in db["ventas_facturacion"] if v.get("origen") == "ACTUAL"
+                  and not str(v["numero_factura"]).startswith("MEN-"))
+    for _n, _doc in (("9801", "1000000000"), ("9802", "1099000001")):
+        db["ventas_facturacion"].append(dict(
+            _molde, numero_factura=_n, paciente_documento=_doc, estado="ACTIVA",
+            fecha_venta=datetime.now(CO).replace(hour=8, minute=5).isoformat()))
     db["historial_cambios"] = []
     ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-cons-")) / "db.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
@@ -116,6 +124,14 @@ async def main(url):
             await quieta(pg)
         await pg.get_by_role("tab", name=re.compile("Ventas")).first.click()
         await quieta(pg)
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+        from nucleo.crm import vuelven_del_mes
+        _vu, _tot = vuelven_del_mes(datos_actuales()["ventas_facturacion"], datetime.now(CO).strftime("%Y-%m"))
+        _txt_an = (await pg.inner_text("body")).replace("**", "")
+        ok("dice cuántas ventas del mes son de clientes que vuelven",
+           _tot >= 2 and f"De las {_tot} ventas de gafas del mes, {_vu} " in _txt_an
+           and f"y {_tot - _vu} de clientes nuevos" in _txt_an,
+           [l for l in _txt_an.splitlines() if "clientes nuevos" in l][:1] or f"{_vu}/{_tot}")
         ok("cuenta las consultas cobradas del mes",
            "Consultas cobradas en el mes: 1 cobro por $50.000" in
            (await pg.inner_text("body")).replace("**", ""),

@@ -255,3 +255,36 @@ def texto_cumple(dias, anios):
         return f"Cumple {anios} años {'mañana' if dias == 1 else f'en {dias} días'}."
     return f"Cumplió {anios} años {'ayer' if dias == -1 else f'hace {-dias} días'}."
 
+
+# ---------------------------------------------------------------------
+# Clientes que vuelven
+# ---------------------------------------------------------------------
+
+def vuelven_del_mes(ventas, mes):
+    """
+    (vuelven, total): de las ventas de gafas del mes 'AAAA-MM', cuántas son
+    de clientes que ya habían comprado antes (más de un día antes: dos
+    facturas del mismo día son la misma visita).
+
+    Sin ventas menores ni anuladas, y solo las que tienen documento. Las
+    compras de antes cuentan aunque vengan del cuaderno viejo: también son
+    clientes que vuelven.
+    """
+    primera = {}
+    del_mes = []
+    for v in ventas or []:
+        num = str(v.get("numero_factura") or "")
+        doc = str(v.get("paciente_documento") or "").strip()
+        if (not doc or num.startswith("MEN-")
+                or str(v.get("estado") or "").upper() == "ANULADA"):
+            continue
+        dia = dia_co(v.get("fecha_venta"))
+        if not dia:
+            continue
+        if doc not in primera or dia < primera[doc]:
+            primera[doc] = dia
+        if dia.strftime("%Y-%m") == mes:
+            del_mes.append((doc, dia))
+    vuelven = sum(1 for doc, dia in del_mes if (dia - primera[doc]).days > 1)
+    return vuelven, len(del_mes)
+
