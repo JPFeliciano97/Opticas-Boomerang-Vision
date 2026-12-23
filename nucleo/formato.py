@@ -427,6 +427,33 @@ def hace_cuanto(dias):
     return f"hace {plural(anios, 'año', 'años')} y {plural(meses, 'mes', 'meses')}"
 
 
+
+# Lo que se contesta en «Último control» casi siempre. Era texto libre y en
+# la base salía «6 MSES», «11 MESE S», «1 AÑOS»: con estas a un toque no
+# hay que teclearlo, y se sigue pudiendo escribir otra cosa.
+OPCIONES_ULTIMO_CONTROL = ("PRIMERA VEZ", "6 MESES", "1 AÑO", "2 AÑOS", "3 AÑOS",
+                           "4 AÑOS", "5 AÑOS", "MÁS DE 5 AÑOS", "NO RECUERDA")
+
+
+def ultimo_control_desde(fecha, hoy):
+    """«1 AÑO Y 2 MESES» desde una fecha 'aaaa-mm-dd...' hasta `hoy` (date).
+
+    Para dejar puesto el «Último control» de quien ya vino: su última
+    consulta aquí es un dato, no algo que haya que preguntarle. Con la
+    misma forma de decirlo que hace_cuanto, en mayúsculas como el resto
+    de la historia. Vacío si la fecha no se puede leer o es futura.
+    """
+    try:
+        d = datetime.strptime(str(fecha or "")[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return ""
+    dias = (hoy - d).days
+    if dias < 0:
+        return ""
+    if dias < 30:
+        return "MENOS DE 1 MES"
+    return hace_cuanto(dias).removeprefix("hace ").upper()
+
 _MESES_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
              "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 

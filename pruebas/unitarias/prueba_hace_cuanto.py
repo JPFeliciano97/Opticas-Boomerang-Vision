@@ -20,8 +20,8 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.formato import (TRAMOS_CONTROL, hace_cuanto,  # noqa: E402
-                            tramo_contiene)
+from nucleo.formato import (OPCIONES_ULTIMO_CONTROL, TRAMOS_CONTROL,  # noqa: E402
+                            hace_cuanto, tramo_contiene, ultimo_control_desde)
 
 print("== se dice como lo diría una persona ==")
 for dias, esperado in ((0, "hoy"), (5, "hace unos días"), (29, "hace unos días"),
@@ -75,5 +75,21 @@ ok("y ninguno sale en dos tramos a la vez", not pisados,
 ok("el último tramo es el cajón que los recoge a todos",
    all(tramo_contiene(dias, *TRAMOS_CONTROL[-1][1:])
        for dias in (330, 400, 401, 1000, 5000)))
+
+print("\n== el «Último control» de quien ya vino ==")
+import datetime as _dt  # noqa: E402
+_hoy = _dt.date(2026, 12, 23)
+for fecha, esperado in (("2025-10-12T09:00:00-05:00", "1 AÑO Y 2 MESES"),
+                        ("2025-12-23", "1 AÑO"), ("2024-12-20", "2 AÑOS"),
+                        ("2026-06-20", "6 MESES"), ("2026-12-01", "MENOS DE 1 MES"),
+                        ("2026-12-23", "MENOS DE 1 MES")):
+    ok(f"{fecha[:10]} → {esperado}", ultimo_control_desde(fecha, _hoy) == esperado,
+       repr(ultimo_control_desde(fecha, _hoy)))
+ok("una fecha futura o ilegible no pone nada",
+   ultimo_control_desde("2027-01-05", _hoy) == "" and ultimo_control_desde("", _hoy) == ""
+   and ultimo_control_desde("sin fecha", _hoy) == "")
+ok("lo calculado se dice igual que las opciones a un toque",
+   all(ultimo_control_desde(f, _hoy) in OPCIONES_ULTIMO_CONTROL
+       for f in ("2025-12-23", "2024-12-20", "2026-06-20")))
 
 terminar()

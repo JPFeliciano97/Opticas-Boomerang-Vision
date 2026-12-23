@@ -88,6 +88,8 @@ async def main(url, app):
            "CC · Cédula de ciudadanía (deducido)" in tipo, tipo)
         await elegir(pg, "sexo_input", "^Mujer$")
         await elegir(pg, "est_civil_input", "CASADO")
+        ok("nueva, el último control empieza vacío", await valor(pg, "ctrl_input") == "")
+        await elegir(pg, "ctrl_input", "^2 AÑOS$")
         muni = await valor(pg, "muni_input")
         ok("el municipio viene puesto en Soacha, donde queda la óptica", "SOACHA" in muni and "25754" in muni, muni)
 
@@ -155,6 +157,8 @@ async def main(url, app):
            str({k: h.get(k) for k in COLUMNAS["historias_clinicas"]}))
         ok("y el diagnóstico, el principal primero", h.get("diagnostico") == "H52.1, H52.2, H52.4, H04.1",
            str(h.get("diagnostico")))
+        ok("y el último control elegido a un toque", h.get("ultimo_control") == "2 AÑOS",
+           repr(h.get("ultimo_control")))
         ok("y lo que pagó por la consulta, para el RIPS", h.get("valor_consulta") == 50000, str(h.get("valor_consulta")))
         pac = next((x for x in app.tabla("pacientes") if x.get("documento") == DOC), {})
         ok("la ficha guarda sexo y estado civil, con los códigos del RIPS (F: femenino)", pac.get("sexo") == "F" and pac.get("estado_civil") == "CASADO(A)",
@@ -166,6 +170,7 @@ async def main(url, app):
         ok("el formulario queda limpio para el siguiente",
            await pg.locator('input[aria-label="Documento *"]').first.input_value() == ""
            and await valor(pg, "sexo_input") == "" and "SOACHA" in await valor(pg, "muni_input")
+           and await valor(pg, "ctrl_input") == ""
            and await chips(pg) in ([], ["Z01.0 · Examen de ojos y de la visión (sin defecto refractivo)"]))
 
         print("\n== editar la historia ==")

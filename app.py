@@ -78,6 +78,8 @@ from nucleo.respaldo import TABLAS_FUERA_DEL_RESPALDO, TABLAS_RESPALDO, armar_re
 from nucleo.formato import (ENTREGA_PENDIENTE,
                             ESTADO_LAB_ENTREGADO,
                             FECHA_DEL_VOLCADO,
+                            OPCIONES_ULTIMO_CONTROL,
+                            ultimo_control_desde,
                             TRAMOS_CONTROL,
                             TZ_CO,
                             clean_numeric_string,
@@ -3759,6 +3761,8 @@ def sembrar_formula_anterior(documento):
         st.session_state.dp_od_input = ""
         st.session_state.dp_oi_input = ""
         st.session_state.formula_anterior_cargada = None
+        # Tampoco se deja el «Último control» del paciente anterior.
+        st.session_state.ctrl_input = None
         return None
     # Lo mismo antes de sembrar: un ojo que no se pueda leer no se queda
     # con el valor del paciente de antes.
@@ -3782,6 +3786,9 @@ def sembrar_formula_anterior(documento):
     if datos.get("dp_oi"):
         st.session_state.dp_oi_input = str(datos["dp_oi"])
     st.session_state.formula_anterior_cargada = datos
+    # Ya vino: su último control es un dato, no hay que preguntárselo. Se
+    # deja puesto y se puede cambiar (si después se controló en otra parte).
+    st.session_state.ctrl_input = ultimo_control_desde(datos.get("fecha"), now_co().date()) or None
     return datos
 
 
@@ -5117,7 +5124,9 @@ for k in ["subtotal_input", "abono_input", "descuento_input", "altura_focal_inpu
 if "last_fac_search" not in st.session_state: st.session_state.last_fac_search = ""
 
 if "trigger_clear_doc" in st.session_state and st.session_state.trigger_clear_doc:
-    for k in ["doc_input", "nom_input", "cel_input", "dir_input", "ocu_input", "edad_input", "mot_input", "ctrl_input", "dp_od_input", "dp_oi_input", "obs_input"]: st.session_state[k] = ""
+    for k in ["doc_input", "nom_input", "cel_input", "dir_input", "ocu_input", "edad_input", "mot_input", "dp_od_input", "dp_oi_input", "obs_input"]: st.session_state[k] = ""
+    # Un desplegable: vacío es None, no "" (que saldría como una opción en blanco).
+    st.session_state.ctrl_input = None
     for k in ["esf_od", "cil_od", "eje_od", "esf_oi", "cil_oi", "eje_oi", "add_input"]: st.session_state[k] = 0.0 if "eje" not in k else 0
     st.session_state.fecha_nac_input = None
     # Lo de la fase 33: identificación, agudeza visual y diagnóstico.
@@ -5897,7 +5906,7 @@ if modulo == "👨‍⚕️ Consultorio":
         # st.write("") de relleno, que en el teléfono dejaban un hueco.
         col_doc_search, col_doc_btn = st.columns([3, 1], vertical_alignment="bottom")
         with col_doc_search: doc_autofill = st.text_input(
-            "🔍 Cargar paciente existente (Cédula):",
+            "🔍 Cargar paciente existente (cédula o nombre):",
             placeholder="La cédula, o el nombre si no la sabes").upper()
         with col_doc_btn:
             _buscar_cons = st.button("Buscar", width="stretch")
@@ -6065,7 +6074,18 @@ if modulo == "👨‍⚕️ Consultorio":
 
         col_mot, col_ctrl = st.columns([2, 1])
         motivo = col_mot.text_input("Motivo de Consulta", key="mot_input")
-        ultimo_control = col_ctrl.text_input("Último Control", key="ctrl_input")
+        # Opciones a un toque en vez de texto libre: tecleado a mano salía
+        # «6 MSES», «11 MESE S». Se puede escribir otra cosa igual.
+        _ctrl_actual = st.session_state.get("ctrl_input")
+        ultimo_control = col_ctrl.selectbox(
+            "Último Control",
+            list(dict.fromkeys(OPCIONES_ULTIMO_CONTROL + ((_ctrl_actual,) if _ctrl_actual else ()))),
+            index=None, accept_new_options=True, key="ctrl_input",
+            placeholder="Elegir o escribir")
+        _fa_ctrl = st.session_state.get("formula_anterior_cargada") or {}
+        if (_ctrl_actual and _fa_ctrl.get("fecha")
+                and _ctrl_actual == ultimo_control_desde(_fa_ctrl["fecha"], now_co().date())):
+            col_ctrl.caption(f"Por su última consulta aquí, el {fecha_corta(_fa_ctrl['fecha'])}.")
 
         st.button("Siguiente: 👁️ Refracción →", key="consultorio_ir_ref",
                   width="stretch", on_click=_ir_al_paso, args=(TAB_REF,))
@@ -6368,7 +6388,7 @@ if modulo == "👨‍⚕️ Consultorio":
                     }
                     if columna_existe("historias_clinicas", "valor_consulta"):
                         _f33_guardar["valor_consulta"] = valor_consulta
-                supabase.table("historias_clinicas").insert({"paciente_documento": doc_up, "motivo_consulta": str(motivo).upper(), "rx_final_od": rx_od_final, "rx_final_oi": rx_oi_final, "dp": dp_combined, "ultimo_control": str(ultimo_control).upper(), "observaciones": str(obs).upper(), "adicion": f"{adicion:+.2f}" if adicion > 0.0 else "", "fecha": now_co().isoformat(), **_lc_guardar, **_f33_guardar}).execute()
+                supabase.table("historias_clinicas").insert({"paciente_documento": doc_up, "motivo_consulta": str(motivo).upper(), "rx_final_od": rx_od_final, "rx_final_oi": rx_oi_final, "dp": dp_combined, "ultimo_control": str(ultimo_control or "").upper(), "observaciones": str(obs).upper(), "adicion": f"{adicion:+.2f}" if adicion > 0.0 else "", "fecha": now_co().isoformat(), **_lc_guardar, **_f33_guardar}).execute()
 
                 # El paciente acaba de ser reatendido con una historia real:
                 # se resuelven sus pendientes de revisión anteriores, si tenía.

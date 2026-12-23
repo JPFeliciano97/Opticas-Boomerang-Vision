@@ -175,7 +175,7 @@ async def main(url):
 
         await lateral.get_by_role("button", name=re.compile("Consultorio")).click()
         await quieta(pg)
-        cargar = pg.get_by_label("🔍 Cargar paciente existente (Cédula):")
+        cargar = pg.get_by_label("🔍 Cargar paciente existente (cédula o nombre):")
         await cargar.fill("1033445567")
         await cargar.press("Enter")
         await quieta(pg)

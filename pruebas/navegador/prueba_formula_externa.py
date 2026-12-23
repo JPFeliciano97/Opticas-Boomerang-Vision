@@ -181,7 +181,7 @@ async def m():
         # nada si despues no aparece donde se atiende al paciente.
         await pg.get_by_role("button", name=re.compile("Consultorio")).first.click()
         await quieta(pg)
-        caja = pg.locator('input[aria-label="🔍 Cargar paciente existente (Cédula):"]')
+        caja = pg.locator('input[aria-label="🔍 Cargar paciente existente (cédula o nombre):"]')
         await caja.first.fill(DOC); await caja.first.press("Enter")
         await quieta(pg)
         await pg.get_by_role("button", name="Buscar", exact=True).first.click()
