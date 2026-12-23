@@ -3869,6 +3869,16 @@ def sello_auditoria():
     return {"modificado_por": usuario_actual, "modificado_fecha": now_co().isoformat()}
 
 
+def quien_lo_anota(tabla, columna):
+    """{columna: usuario que está usando la app}, para guardar quién hizo
+    una venta (vendido_por) o anotó un gasto (registrado_por). Vacío si la
+    columna todavía no existe en la base (migración fase 43), para que la
+    app funcione antes y después de correrla."""
+    if not columna_existe(tabla, columna):
+        return {}
+    return {columna: st.session_state.get("user_info", {}).get("nombre", "Desconocido")}
+
+
 def mover_inventario(codigo, delta, motivo, factura=None, permitir_negativo=False):
     """
     Cambia el stock de un producto y deja constancia del movimiento. Las
@@ -7629,6 +7639,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                                 "montura_codigo": selected_frame_code if (origen_montura == "Montura de Vitrina" and selected_frame_code) else None,
                                 "recargo_pct": recargo_pct if recargo_pct > 0 else None,
                                 "recargo_valor": recargo_valor,
+                                **quien_lo_anota("ventas_facturacion", "vendido_por"),
                             }).execute()
                             venta_guardada = True
                             # Sin esto, la siguiente factura nace bloqueada.
@@ -7943,6 +7954,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                     "tipo_venta": "MENOR",
                     "recargo_pct": recargo_pct_menor if recargo_pct_menor > 0 else None,
                     "recargo_valor": recargo_valor_menor,
+                    **quien_lo_anota("ventas_facturacion", "vendido_por"),
                 }).execute()
                 _msg_menor = (f"Venta menor registrada: {desc_final} — "
                               f"${format_currency_co(total_menor)}")
@@ -8416,9 +8428,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                             _txt_dev = ""
                             if devolver > 0:
                                 try:
-                                    supabase.table("gastos_caja").insert(fila_devolucion(
+                                    supabase.table("gastos_caja").insert({**fila_devolucion(
                                         fac_a, devolver, metodo_dev, now_co().isoformat(),
-                                        _num_vis)).execute()
+                                        _num_vis), **quien_lo_anota("gastos_caja", "registrado_por")}).execute()
                                     _txt_dev = (f" Devolución de ${format_currency_co(devolver)} "
                                                 f"({metodo_dev}) anotada en la caja de hoy.")
                                 except Exception as _e_dev:
@@ -8500,6 +8512,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                         else:
                             vc1.markdown(f"**Fac N° {formatear_numero_factura_display(v['numero_factura'])}** -- "
                                          f"{v.get('titular_nombre','')} -- ${format_currency_co(v.get('total', 0))}")
+                        if v.get("vendido_por"):
+                            vc1.caption(f"🧾 La registró: {v['vendido_por']}")
                         if v.get("modificado_por"):
                             vc1.caption(f"✏️ Última edición: {v['modificado_por']} · "
                                         f"{hora_co(v.get('modificado_fecha'), '%d/%m/%Y %H:%M')}")
@@ -9581,7 +9595,11 @@ elif modulo == "💵 Caja":
             _detalle_base = "Apertura de Caja Inicial"
         else:
             _detalle_base = "Base (la última guardada: la de ese día no quedó registrada)"
-        movimientos = [{"Hora": hora_apertura, "Tipo": "BASE", "Detalle": _detalle_base, "Monto": base_caja_inicial, "Método": "EFECTIVO"}]
+        # «Quién»: quién anotó cada movimiento (si la caja no cuadra, a quién
+        # preguntar). Las ventas y los gastos de antes de la fase 43 no lo
+        # guardaban: salen con «—».
+        movimientos = [{"Hora": hora_apertura, "Tipo": "BASE", "Detalle": _detalle_base, "Monto": base_caja_inicial, "Método": "EFECTIVO",
+                        "Quién": quien_base if (fecha_consulta == now_co().date() and base_confirmada_hoy) else "—"}]
         for v in ventas:
             # Mismo criterio que el resumen de arriba: lo que entró ese
             # día, no el abono acumulado a día de hoy. Si no, la lista de
@@ -9595,11 +9613,14 @@ elif modulo == "💵 Caja":
                 detalle_venta = v.get('descripcion', '') if es_venta_menor else f"Fac #{formatear_numero_factura_display(v['numero_factura'])} - {v['titular_nombre']}"
                 if str(v.get("estado") or "").upper() == "ANULADA":
                     detalle_venta += " (anulada después)"
-                movimientos.append({"Hora": hora_co(v['fecha_venta']), "Tipo": "VENTA", "Detalle": detalle_venta, "Monto": _mto_venta, "Método": v['metodo_pago']})
+                movimientos.append({"Hora": hora_co(v['fecha_venta']), "Tipo": "VENTA", "Detalle": detalle_venta, "Monto": _mto_venta, "Método": v['metodo_pago'],
+                                    "Quién": v.get("vendido_por") or "—"})
         for r in recaudos:
-            movimientos.append({"Hora": hora_co(r['fecha_pago']), "Tipo": "RECAUDO", "Detalle": f"Saldo Fac #{formatear_numero_factura_display(r['numero_factura'])}", "Monto": r['monto_pagado'], "Método": r['metodo_pago']})
+            movimientos.append({"Hora": hora_co(r['fecha_pago']), "Tipo": "RECAUDO", "Detalle": f"Saldo Fac #{formatear_numero_factura_display(r['numero_factura'])}", "Monto": r['monto_pagado'], "Método": r['metodo_pago'],
+                                "Quién": r.get("recibido_por") or "—"})
         for g in gastos:
-            movimientos.append({"Hora": hora_co(g['fecha_gasto']), "Tipo": "GASTO", "Detalle": str(g['descripcion']).upper(), "Monto": -g['monto'], "Método": g['metodo_pago']})
+            movimientos.append({"Hora": hora_co(g['fecha_gasto']), "Tipo": "GASTO", "Detalle": str(g['descripcion']).upper(), "Monto": -g['monto'], "Método": g['metodo_pago'],
+                                "Quién": g.get("registrado_por") or "—"})
         
         if movimientos:
             df_mov = pd.DataFrame(movimientos).sort_values(by="Hora", ascending=False)
@@ -9770,6 +9791,7 @@ elif modulo == "💵 Caja":
             }
             if hay_categoria:
                 fila_gasto["categoria_gasto"] = categoria_gasto
+            fila_gasto.update(quien_lo_anota("gastos_caja", "registrado_por"))
             supabase.table("gastos_caja").insert(fila_gasto).execute()
             st.session_state.pop("gasto_repetido", None)
             st.session_state.global_toast = "Gasto registrado correctamente."
@@ -12248,6 +12270,7 @@ elif modulo == "🧾 Pagos a Laboratorios":
                                             "fecha_gasto": now_co().isoformat(),
                                             "tipo_gasto": "DIARIO" if _metodo == "EFECTIVO" else "MENSUAL",
                                             "categoria_gasto": "LABORATORIO Y PROVEEDORES",
+                                            **quien_lo_anota("gastos_caja", "registrado_por"),
                                         }).execute()
                                         if _res_g.data:
                                             _id_gasto = _res_g.data[0].get("id_gasto")
