@@ -22,7 +22,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "arnes"))
 from comun import (DATOS, app_corriendo, datos_actuales, entrar,  # noqa: E402
                    exige_navegador, ok, quieta, terminar)
 
-COMPLETA, SIN_DATOS, OTRA = "1000000000", "1000000001", "1000000002"
+COMPLETA, SIN_DATOS, OTRA, SIN_HABEAS = "1000000000", "1000000001", "1000000002", "1000000003"
 
 
 def fabricar_base():
@@ -32,6 +32,9 @@ def fabricar_base():
             x["celular"], x["fecha_nacimiento"] = "N/A", None
         if x["documento"] == OTRA:
             x["celular"], x["fecha_nacimiento"] = "", None
+        # Como casi todas las fichas que vienen del sistema anterior.
+        if x["documento"] == SIN_HABEAS:
+            x["habeas_data"], x["habeas_data_fecha"] = False, None
     ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-ficha-")) / "db.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
     return ruta
@@ -104,6 +107,24 @@ async def main(url):
         ok("y la venta sigue con el paciente",
            "Paciente Encontrado" in await pg.inner_text("body")
            and "3105550101" in await pg.inner_text("body"))
+
+        print("\n== ficha completa pero sin Habeas Data ==")
+        await buscar(pg, SIN_HABEAS)
+        ok("sale el aviso", await aviso.count() == 1)
+        txt = await aviso.inner_text() if await aviso.count() else ""
+        ok("pide solo la autorización", "le falta su autorización de Habeas Data" in txt
+           and "celular" not in txt.split(".")[0], repr(txt[:140]))
+        guardar = aviso.get_by_role("button", name=re.compile("Guardar en la ficha"))
+        ok("sin marcarla, no se puede guardar", await guardar.is_disabled())
+        await aviso.get_by_text("El paciente autoriza el tratamiento de sus datos").click()
+        await quieta(pg)
+        await guardar.click()
+        await quieta(pg)
+        await quieta(pg)
+        f = ficha(SIN_HABEAS)
+        ok("queda autorizada, con su fecha", f.get("habeas_data") is True and f.get("habeas_data_fecha"),
+           str((f.get("habeas_data"), f.get("habeas_data_fecha"))))
+        ok("y el aviso desaparece", await aviso.count() == 0)
 
         print("\n== «Ahora no» ==")
         await buscar(pg, OTRA)

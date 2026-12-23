@@ -7033,16 +7033,23 @@ elif modulo == "🛍️ Óptica y Facturación":
                 # facturar, basta con preguntar.
                 _falta_f = lo_que_falta(paciente)
                 _doc_cf = paciente["documento"]
-                if _falta_f and _doc_cf not in st.session_state.get("ficha_ahora_no", set()):
-                    _nombres_f = dict(CAMPOS_PARA_COMPLETAR)
+                # Y la autorización de Habeas Data: 2.719 de 2.911 fichas no
+                # la tienen (casi todas vienen del sistema anterior). Sin
+                # ella no se le debería escribir por WhatsApp; se pide
+                # aquí, mientras el paciente está delante.
+                _sin_habeas = not paciente.get("habeas_data")
+                if (_falta_f or _sin_habeas) and _doc_cf not in st.session_state.get("ficha_ahora_no", set()):
+                    _nombres_f = {**dict(CAMPOS_PARA_COMPLETAR),
+                                  "habeas_data": "su autorización de Habeas Data"}
                     with st.container(border=True, key="completar_ficha_venta"):
                         st.markdown(
                             "📋 **A esta ficha le falta "
-                            + " y ".join(_nombres_f[c] for c in _falta_f)
+                            + " y ".join(_nombres_f[c] for c in
+                                         _falta_f + (["habeas_data"] if _sin_habeas else []))
                             + ".** Pregúntaselo ahora que está aquí: sirve para "
                               "avisarle de su control anual y de su cumpleaños.")
                         _prop_cf = {}
-                        _cols_cf = st.columns(len(_falta_f))
+                        _cols_cf = st.columns(len(_falta_f)) if _falta_f else []
                         for _col, _campo in zip(_cols_cf, _falta_f):
                             if _campo == "celular":
                                 _prop_cf["celular"] = _col.text_input(
@@ -7056,6 +7063,11 @@ elif modulo == "🛍️ Óptica y Facturación":
                                     max_value=now_co().date(), format="DD/MM/YYYY")
                         _cambios_cf = cambios_de_ficha(
                             paciente, {c: v for c, v in _prop_cf.items() if v})
+                        if _sin_habeas and st.toggle(
+                                "✅ El paciente autoriza el tratamiento de sus datos "
+                                "personales (Habeas Data)", key=f"cf_habeas_{_doc_cf}"):
+                            _cambios_cf = {**_cambios_cf, "habeas_data": True,
+                                           "habeas_data_fecha": now_co().isoformat()}
                         _cb1, _cb2 = st.columns(2)
                         if _cb1.button("💾 Guardar en la ficha", type="primary",
                                        width="stretch",
@@ -7079,7 +7091,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                                     limpiar_cache_datos()
                                     st.session_state.global_toast = (
                                         "Ficha completada: " + " y ".join(
-                                            _nombres_f[c] for c in _cambios_cf) + ".")
+                                            _nombres_f[c] for c in _cambios_cf
+                                            if c in _nombres_f) + ".")
                                     st.rerun()
                         # Si no lo sabe o no quiere darlo, no se insiste
                         # mientras dure la sesión: el aviso es para ayudar,
