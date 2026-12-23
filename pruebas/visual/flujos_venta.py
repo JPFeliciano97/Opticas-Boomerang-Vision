@@ -56,7 +56,7 @@ async def ir_a_nueva_venta(pg, movil):
 
 
 async def cedula(pg, doc):
-    caja = pg.get_by_label("🔍 Buscar Cédula del Paciente:")
+    caja = pg.get_by_label("🔍 Buscar paciente (cédula o nombre):")
     await caja.fill(doc)
     await caja.press("Enter")
     await quieta(pg)

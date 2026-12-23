@@ -153,7 +153,7 @@ from nucleo.fichas import (CAMPOS_PARA_COMPLETAR, cambios_de_ficha,
 from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido,
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
-from nucleo.buscar import armar_indice, buscar_parecidos, solo_cifras
+from nucleo.buscar import armar_indice, buscar_parecidos, celular_limpio, solo_cifras
 from nucleo.frecuentes import pagos_frecuentes
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
@@ -5249,6 +5249,7 @@ if "trigger_clear_paciente_rapido" in st.session_state and st.session_state.trig
     for k in ["q_nom_nuevo", "q_cel_nuevo", "q_dir_nuevo"]:
         if k in st.session_state: st.session_state[k] = ""
     st.session_state.q_nac_nuevo = None
+    st.session_state.q_habeas_nuevo = False
     st.session_state.trigger_clear_paciente_rapido = False
 
 if "trigger_clear_editar" in st.session_state and st.session_state.trigger_clear_editar:
@@ -6842,7 +6843,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                            "laboratorio, tal cual salen por la impresora.")
             st.divider()
 
-        search_doc = st.text_input("🔍 Buscar Cédula del Paciente:", key="search_opt",
+        search_doc = st.text_input("🔍 Buscar paciente (cédula o nombre):", key="search_opt",
                                    placeholder="La cédula, o el nombre si no la sabes").upper()
         # Con letras es un nombre: se buscan las fichas que lo tienen, en
         # vez de responder «solo números» a quien no se sabe la cédula.
@@ -6907,7 +6908,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                 "la ficha del paciente", consulta, "pacientes", (("eq", "documento", search_doc),)))
             
             if len(res_paciente.data) == 0:
-                st.warning("⚠️ Paciente no registrado en la base de datos (Fórmula Externa o Nuevo).")
+                st.warning("⚠️ Este documento no tiene ficha todavía: es un paciente nuevo o "
+                           "viene con fórmula externa. Regístralo abajo para venderle.")
                 # ¿Una cifra mal tecleada? Las fichas con un documento casi
                 # igual, para elegir la buena con un clic en vez de crearle
                 # otra ficha a la misma persona.
@@ -6954,7 +6956,7 @@ elif modulo == "🛍️ Óptica y Facturación":
                 except Exception as e:
                     st.caption(f"⚠️ No se pudo consultar el historial legado ({e}).")
 
-                with st.expander("➕ Registrar Paciente para Alimentar la Base de Datos", expanded=True):
+                with st.expander("➕ Registrar paciente nuevo", expanded=True):
                     q_nom = st.text_input("Nombre Completo *", value=nombre_sugerido, key="q_nom_nuevo").upper()
                     avisar_homonimos(q_nom, search_doc)
                     q_cel = st.text_input("Celular *", value=cel_sugerido, key="q_cel_nuevo").upper()
@@ -6968,13 +6970,32 @@ elif modulo == "🛍️ Óptica y Facturación":
                                           key="q_nac_nuevo",
                                           min_value=datetime(1900, 1, 1).date(),
                                           max_value=now_co().date(), format="DD/MM/YYYY")
-                    if st.button("Guardar y Alimentar Base de Datos") and q_nom and q_cel:
-                        if not documento_parece_valido(search_doc):
+                    # Lo mismo que en el Consultorio: el consentimiento se
+                    # pregunta. Antes se guardaba «autorizado» sin preguntarlo.
+                    q_habeas = st.toggle("✅ El paciente autoriza el tratamiento de sus datos "
+                                         "personales (Habeas Data)", key="q_habeas_nuevo")
+                    # Como en el Consultorio: solo cifras y sin el 57.
+                    _q_cel_cifras = celular_limpio(q_cel)
+                    if st.button("💾 Guardar paciente", type="primary", key="q_guardar_nuevo"):
+                        if not q_nom.strip() or not q_cel.strip():
+                            # Antes el botón no hacía nada y no decía por qué.
+                            st.warning("⚠️ Falta " + " y ".join(
+                                n for n, v in (("el nombre", q_nom), ("el celular", q_cel))
+                                if not v.strip()) + ".")
+                        elif len(_q_cel_cifras) != 10:
+                            st.warning(f"⚠️ El celular tiene {len(_q_cel_cifras)} "
+                                       f"{'cifra' if len(_q_cel_cifras) == 1 else 'cifras'}; "
+                                       f"debe tener 10 (por ejemplo 3001234567).")
+                        elif not q_habeas:
+                            st.warning("⚠️ Confirma que el paciente autoriza el tratamiento de "
+                                       "sus datos (Habeas Data).")
+                        elif not documento_parece_valido(search_doc):
                             st.error(f"⚠️ '{search_doc}' no parece un documento válido -- revisa lo que "
                                      f"buscaste arriba antes de continuar.")
                         else:
                             _nuevo_pac = {
-                                "documento": search_doc, "nombre_completo": q_nom, "celular": q_cel, 
+                                "documento": search_doc, "nombre_completo": q_nom.strip(),
+                                "celular": _q_cel_cifras,
                                 "direccion": q_dir, "habeas_data": True, "habeas_data_fecha": now_co().isoformat()
                             }
                             if q_nac:

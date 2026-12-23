@@ -62,7 +62,7 @@ async def main():
         await quieta(pg)
 
         # --- 1. buscar al paciente ---
-        await escribir(pg, "🔍 Buscar Cédula del Paciente:", "1000000000")
+        await escribir(pg, "🔍 Buscar paciente (cédula o nombre):", "1000000000")
         await quieta(pg)
         cuerpo = await pg.inner_text("body")
         ok("encuentra al paciente por su cedula",

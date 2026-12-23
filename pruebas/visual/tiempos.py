@@ -86,7 +86,7 @@ async def main(url, registro, salida):
         # Dos acciones de Nueva Venta, la pantalla que más se usa.
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
         await quieta(pg)
-        caja = pg.get_by_label("🔍 Buscar Cédula del Paciente:")
+        caja = pg.get_by_label("🔍 Buscar paciente (cédula o nombre):")
 
         async def cedula():
             await caja.fill("1000000000")

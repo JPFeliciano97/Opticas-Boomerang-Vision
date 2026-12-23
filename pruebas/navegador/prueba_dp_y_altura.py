@@ -67,7 +67,7 @@ async def main(url):
         # Lo escrito en el Consultorio no se guardó: la app lo pregunta.
         await pg.get_by_role("button", name=re.compile("Salir sin guardar")).click()
         await quieta(pg)
-        await escribir(pg, "🔍 Buscar Cédula del Paciente:", DOC)
+        await escribir(pg, "🔍 Buscar paciente (cédula o nombre):", DOC)
         cuerpo = await pg.inner_text("body")
         ok("dice que la historia no trae la DP", "la historia clínica no la trae" in cuerpo)
         ok("y avisa encima del botón", "Falta la DP de OD y OI" in cuerpo)
@@ -132,7 +132,7 @@ async def main(url):
         # proponer la de 2023.
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
         await quieta(pg)
-        await escribir(pg, "🔍 Buscar Cédula del Paciente:", "1000000000")
+        await escribir(pg, "🔍 Buscar paciente (cédula o nombre):", "1000000000")
         ok("propone la historia de 2023, no la de 2019",
            "la historia clínica no la trae" not in await pg.inner_text("body"))
 

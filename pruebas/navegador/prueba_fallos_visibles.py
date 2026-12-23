@@ -99,7 +99,7 @@ async def caso_inventario(url):
         await pg.get_by_role(
             "button", name=re.compile("Óptica y Facturación")).first.click()
         await quieta(pg)
-        await escribir(pg, "🔍 Buscar Cédula del Paciente:", DOC)
+        await escribir(pg, "🔍 Buscar paciente (cédula o nombre):", DOC)
         await quieta(pg)
 
         # Montura de vitrina: es lo que mueve el inventario.
