@@ -9401,11 +9401,20 @@ elif modulo == "💵 Caja":
         # se contó entonces. Ver nucleo/caja.py.
         if tabla_existe("cierres_caja"):
             _hoy_caja = fecha_consulta == now_co().date()
+            # Una sola lectura: los cierres de los últimos 30 días traen ya el
+            # del día que se mira casi siempre (hoy o hace poco). Solo un día
+            # más viejo cuesta una consulta aparte.
+            _desde_c = (now_co().date() - timedelta(days=30)).isoformat()
             try:
-                _cierre = next(iter(consulta("cierres_caja", (("eq", "fecha", fecha_str),))), None)
+                _cierres_mes = consulta("cierres_caja", (("gte", "fecha", _desde_c),),
+                                        orden=("fecha", True))
+                _cierre = next((c for c in _cierres_mes
+                                if str(c.get("fecha"))[:10] == fecha_str), None)
+                if _cierre is None and fecha_str < _desde_c:
+                    _cierre = next(iter(consulta("cierres_caja", (("eq", "fecha", fecha_str),))), None)
             except Exception as _e_cierre:
-                _cierre = None
-                reportar_fallo("leer el cierre de caja de ese día", _e_cierre, aviso=False)
+                _cierres_mes, _cierre = [], None
+                reportar_fallo("leer el cierre de caja", _e_cierre, aviso=False)
             _recontar = _hoy_caja and st.session_state.get("cierre_recontar") == fecha_str
 
             with st.container(border=True, key="caja_cierre"):
@@ -9507,13 +9516,6 @@ elif modulo == "💵 Caja":
                                "en la gaveta al cerrar).")
 
             # Los cierres recientes, para ver si los faltantes se repiten.
-            try:
-                _desde_c = (now_co().date() - timedelta(days=30)).isoformat()
-                _cierres_mes = consulta("cierres_caja", (("gte", "fecha", _desde_c),),
-                                        orden=("fecha", True))
-            except Exception as _e_cm:
-                _cierres_mes = []
-                reportar_fallo("leer los cierres de caja recientes", _e_cm, aviso=False)
             if _cierres_mes:
                 _falto = sum(-int(c.get("diferencia") or 0) for c in _cierres_mes
                              if int(c.get("diferencia") or 0) < 0)
