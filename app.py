@@ -5894,10 +5894,38 @@ if modulo == "👨‍⚕️ Consultorio":
         # Alineadas por abajo: el botón queda a la altura del campo sin los
         # st.write("") de relleno, que en el teléfono dejaban un hueco.
         col_doc_search, col_doc_btn = st.columns([3, 1], vertical_alignment="bottom")
-        with col_doc_search: doc_autofill = st.text_input("🔍 Cargar paciente existente (Cédula):").upper()
+        with col_doc_search: doc_autofill = st.text_input(
+            "🔍 Cargar paciente existente (Cédula):",
+            placeholder="La cédula, o el nombre si no la sabes").upper()
         with col_doc_btn:
-            if st.button("Buscar", width="stretch") and doc_autofill:
+            _buscar_cons = st.button("Buscar", width="stretch")
+            if _buscar_cons and doc_autofill and any(ch.isalpha() for ch in doc_autofill) \
+                    and not documento_parece_valido(doc_autofill):
+                # Con letras (y que no parezca un pasaporte): un nombre. Las
+                # fichas que lo tienen salen abajo para elegir la que es.
                 st.session_state.cons_sugeridos = None
+                st.session_state.cons_sugeridos_titulo = None
+                _txt_cons = _sanitizar_para_filtro_postgrest(normalizar_texto_busqueda(doc_autofill))
+                _conds_cons = (filtro_nombre_por_palabras("nombre_completo", _txt_cons)
+                               if len(_txt_cons.strip()) >= 3 else [])
+                try:
+                    _por_nom_cons = consulta("pacientes", (("or", "", ",".join(_conds_cons)),),
+                                             columnas="documento,nombre_completo", limite=8) if _conds_cons else []
+                except Exception as _e_nc:
+                    reportar_fallo("buscar el paciente por su nombre", _e_nc)
+                    _por_nom_cons = []
+                if _por_nom_cons:
+                    st.session_state.cons_sugeridos = [
+                        {"nombre": str(p.get("nombre_completo") or "").upper(),
+                         "documento": p["documento"], "motivo": "por el nombre"} for p in _por_nom_cons]
+                    st.session_state.cons_sugeridos_titulo = (
+                        f"Pacientes con «{doc_autofill.strip()}» en el nombre: elige el que es.")
+                else:
+                    st.warning(f"No hay ningún paciente con «{doc_autofill.strip()}» en el nombre. "
+                               "Búscalo por su cédula.")
+            elif _buscar_cons and doc_autofill:
+                st.session_state.cons_sugeridos = None
+                st.session_state.cons_sugeridos_titulo = None
                 res_exist = SimpleNamespace(data=leer(
                     "la ficha del paciente", consulta, "pacientes", (("eq", "documento", doc_autofill),)))
                 if res_exist.data:
@@ -5957,7 +5985,8 @@ if modulo == "👨‍⚕️ Consultorio":
                             st.session_state.cons_sugeridos = fichas_con_documento_parecido(doc_autofill)
         _sug_cons = st.session_state.get("cons_sugeridos")
         if _sug_cons:
-            st.caption("¿Será alguno de estos? Tienen un documento casi igual al buscado:")
+            st.caption(st.session_state.get("cons_sugeridos_titulo")
+                       or "¿Será alguno de estos? Tienen un documento casi igual al buscado:")
             for _c in _sug_cons:
                 st.button(f"👤 {_c['nombre']} · {_c['documento']} — {_c['motivo']}",
                           key=f"cons_usar_doc_{_c['documento']}",

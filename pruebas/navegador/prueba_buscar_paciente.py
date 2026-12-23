@@ -190,6 +190,21 @@ async def main(url):
         ok("al elegirla, carga su ficha en Admisión",
            await pg.get_by_label("Documento *").input_value() == "1033445566"
            and await pg.get_by_label("Nombre Completo *").input_value() == "MARIA ALEJANDRA RODRIGUEZ GOMEZ")
+        # Sin la cédula, por el nombre.
+        await cargar.fill("quintero karen")
+        await cargar.press("Enter")
+        await quieta(pg)
+        await pg.locator('[data-testid="stMain"]').get_by_role("button", name="Buscar").first.click()
+        await quieta(pg)
+        por_nombre = pg.locator(".st-key-cons_usar_doc_52998877 button")
+        ok("Consultorio: con letras busca por el nombre y la ofrece",
+           await por_nombre.count() == 1
+           and "en el nombre: elige el que es" in await pg.inner_text('[data-testid="stMain"]'))
+        if await por_nombre.count():
+            await por_nombre.click()
+            await quieta(pg)
+        ok("al elegirla, carga su ficha",
+           await pg.get_by_label("Documento *").input_value() == "52998877")
         print("\n== CRM › Directorio ==")
         await lateral.get_by_role("button", name=re.compile("CRM")).click()
         await quieta(pg)
