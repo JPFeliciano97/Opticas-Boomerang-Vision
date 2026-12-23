@@ -13,7 +13,8 @@ sys.path.insert(0, str(RAIZ))
 
 from comun import ok, terminar  # noqa: E402
 
-from nucleo.frecuentes import con_montura, con_tipo_de_lente, textos_frecuentes, tipo_de_lente  # noqa: E402
+from nucleo.frecuentes import (SERVICIO_OTRO, con_montura, con_tipo_de_lente,  # noqa: E402
+                               descripcion_para_origen, textos_frecuentes, tipo_de_lente)
 
 M = "LENTES + MONTURA KRYSTAL REF. KNM28"
 print("== poner el lente ==")
@@ -45,4 +46,16 @@ ok("cambia otra montura", con_montura("LENTES BLUE + MONTURA A REF. 1 + KIT", "B
    == "LENTES BLUE + MONTURA B REF. 2 + KIT")
 ok("vacía", con_montura("", "B", "2") == "LENTES + MONTURA B REF. 2")
 ok("lo escrito a mano de otra forma no se pisa", con_montura("GAFAS DE SOL", "B", "2") is None)
+
+print("\n== cambiar de dónde sale la montura ==")
+ok("a la del paciente, con el lente", descripcion_para_origen(
+    "LENTES BLUE + MONTURA KRYSTAL REF. KNM28", "Montura del Paciente") == "LENTES BLUE EN MONTURA DEL PACIENTE")
+ok("y de vuelta a la vitrina", descripcion_para_origen(
+    "LENTES BLUE EN MONTURA DEL PACIENTE", "Montura de Vitrina") == "LENTES BLUE + MONTURA REF.")
+ok("sin lente", descripcion_para_origen("LENTES + MONTURA REF. ", "Montura del Paciente")
+   == "LENTES EN MONTURA DEL PACIENTE")
+ok("«No aplica» es un servicio", descripcion_para_origen("LENTES + MONTURA REF.", "No aplica") == SERVICIO_OTRO
+   and descripcion_para_origen(SERVICIO_OTRO, "Montura de Vitrina") == "LENTES + MONTURA REF.")
+ok("lo escrito a mano no se toca", descripcion_para_origen("GAFAS DE SOL GRADUADAS", "Montura del Paciente") is None)
+ok("sin origen (se desmarcó), nada", descripcion_para_origen("LENTES + MONTURA REF.", None) is None)
 terminar()

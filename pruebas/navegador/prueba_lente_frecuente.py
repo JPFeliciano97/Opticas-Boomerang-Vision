@@ -8,7 +8,10 @@ BLUE + …» (2). En Nueva Venta, con «Montura de Vitrina»:
   · al tocar BLUE la descripción queda «LENTES BLUE + MONTURA REF.»;
   · al elegir después la montura, el lente se conserva
     («LENTES BLUE + MONTURA KRYSTAL REF. KNM28»);
-  · tocar POLY BLUE cambia el lente sin tocar la montura.
+  · tocar POLY BLUE cambia el lente sin tocar la montura;
+  · cambiar a «Montura del Paciente» o «No aplica» cambia la descripción
+    (antes se quedaba «LENTES + MONTURA REF.»), con el lente;
+  · lo escrito a mano de otra forma no se toca.
 """
 import asyncio
 import json
@@ -76,6 +79,28 @@ async def main(url):
         ok("y cambiar el lente no toca la montura",
            await desc.input_value() == "LENTES POLY BLUE + MONTURA KRYSTAL REF. KNM28",
            await desc.input_value())
+
+        print("\n== de dónde sale la montura ==")
+        origen = pg.locator(".st-key-origen_montura_sel")
+        await origen.get_by_role("radio", name="Montura del Paciente").click()
+        await quieta(pg)
+        ok("con la del paciente, la descripción lo dice (con el lente)",
+           await desc.input_value() == "LENTES POLY BLUE EN MONTURA DEL PACIENTE", await desc.input_value())
+        await origen.get_by_role("radio", name="No aplica").click()
+        await quieta(pg)
+        ok("«No aplica» es un servicio",
+           (await desc.input_value()).startswith("SERVICIO / OTRO"), await desc.input_value())
+        await origen.get_by_role("radio", name="Montura de Vitrina").click()
+        await quieta(pg)
+        ok("y de vuelta a la vitrina", await desc.input_value() == "LENTES + MONTURA REF.",
+           await desc.input_value())
+        await desc.fill("GAFAS DE SOL GRADUADAS")
+        await desc.press("Tab")
+        await quieta(pg)
+        await origen.get_by_role("radio", name="Montura del Paciente").click()
+        await quieta(pg)
+        ok("lo escrito a mano de otra forma no se toca",
+           await desc.input_value() == "GAFAS DE SOL GRADUADAS", await desc.input_value())
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)

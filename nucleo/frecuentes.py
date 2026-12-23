@@ -239,6 +239,36 @@ def con_montura(descripcion, marca, codigo):
     return _limpio(re.sub(r"\+ ?MONTURA\b[^+]*", nuevo + " ", t, count=1))
 
 
+
+# Lo que la app pone en la descripción según de dónde sale la montura.
+SERVICIO_OTRO = "SERVICIO / OTRO (TRASPASO / SOLDADURA / PROVEEDOR)"
+ORIGEN_VITRINA, ORIGEN_PACIENTE, ORIGEN_NO_APLICA = (
+    "Montura de Vitrina", "Montura del Paciente", "No aplica")
+
+
+def descripcion_para_origen(descripcion, origen):
+    """
+    La descripción al cambiar de dónde sale la montura, o None si es mejor
+    no tocarla.
+
+    Antes no cambiaba: se quedaba «LENTES + MONTURA REF.» aunque la montura
+    fuera del paciente, y había que reescribirla. Solo se cambia lo que puso
+    la app (con el lente que se le hubiera puesto); lo escrito a mano de
+    otra forma se respeta.
+    """
+    t = _limpio(descripcion)
+    de_la_app = (not t or t == SERVICIO_OTRO
+                 or re.match(r"^LENTES?\b[^+]*\+ ?MONTURA\b", t)
+                 or re.match(r"^LENTES?\b.*\bEN MONTURA DEL PACIENTE$", t))
+    if not de_la_app or origen not in (ORIGEN_VITRINA, ORIGEN_PACIENTE, ORIGEN_NO_APLICA):
+        return None
+    if origen == ORIGEN_NO_APLICA:
+        return SERVICIO_OTRO
+    lentes = _limpio(f"LENTES {tipo_de_lente(t)}")
+    if origen == ORIGEN_PACIENTE:
+        return f"{lentes} EN MONTURA DEL PACIENTE"
+    return f"{lentes} + MONTURA REF."
+
 # ---------------------------------------------------------------------
 # Lo que se vende suelto en Venta Menor
 # ---------------------------------------------------------------------

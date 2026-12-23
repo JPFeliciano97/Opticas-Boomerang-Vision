@@ -156,8 +156,9 @@ from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.buscar import armar_indice, buscar_parecidos, celular_limpio, solo_cifras
-from nucleo.frecuentes import (con_montura, con_tipo_de_lente, pagos_frecuentes,
-                                textos_frecuentes, tipo_de_lente, ventas_menores_frecuentes)
+from nucleo.frecuentes import (con_montura, con_tipo_de_lente, descripcion_para_origen,
+                                pagos_frecuentes, textos_frecuentes, tipo_de_lente,
+                                ventas_menores_frecuentes)
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
 from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
@@ -2118,6 +2119,16 @@ def _poner_motivo():
     if ss.get("mot_frecuente"):
         ss.mot_input = ss.mot_frecuente
     ss.mot_frecuente = None
+
+
+def _al_cambiar_origen_montura():
+    """on_change de «Selecciona la montura» (Nueva Venta): la descripción
+    sigue a la montura (vitrina, del paciente, no aplica), con el lente que
+    ya dijera. Lo escrito a mano de otra forma no se toca."""
+    ss = st.session_state
+    _nueva = descripcion_para_origen(ss.get("desc_producto_input"), ss.get("origen_montura_sel"))
+    if _nueva:
+        ss.desc_producto_input = _nueva
 
 
 def _poner_tipo_lente():
@@ -7623,7 +7634,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                 tipo_gafas = st.selectbox("Formato de Impresión:", ["Lejos", "Cerca", "Adición (Bifocal/Progresivo)", "Dos Pares"])
                 
                 st.markdown("##### Montura y Descripción")
-                origen_montura = st.pills("Selecciona la montura:", ["Montura de Vitrina", "Montura del Paciente", "No aplica"], default="Montura de Vitrina")
+                origen_montura = st.pills("Selecciona la montura:", ["Montura de Vitrina", "Montura del Paciente", "No aplica"],
+                                          default="Montura de Vitrina", key="origen_montura_sel",
+                                          on_change=_al_cambiar_origen_montura)
                 
                 desc_sug = "LENTES EN MONTURA DEL PACIENTE"
                 selected_frame_code = None
