@@ -2055,16 +2055,48 @@ TPL_LISTO_DEFECTO = ("¡Hola [NOMBRE]! Te saludamos de Boomerang Visión. Tus ga
                      "listas para recoger en la óptica.[SALDO] ¡Te esperamos!")
 
 
-def _plantilla_listo():
-    """La plantilla de «listas» (Configuración › Plantillas), o la de siempre."""
-    if "tpl_listo" not in st.session_state:
+# El comprobante que se le manda al cliente al terminar la venta: lo que
+# pagó, lo que debe y cuándo están sus gafas. [SALDO] y [ENTREGA] se
+# arman solos (ver texto_compra).
+TPL_COMPRA_DEFECTO = ("¡Hola [NOMBRE]! Gracias por tu compra en Boomerang Visión. Factura "
+                      "N° [FACTURA]: total [TOTAL], abonaste [ABONO].[SALDO] [ENTREGA] "
+                      "¡Gracias por confiar en nosotros!")
+
+
+def _plantilla_wa(clave, defecto):
+    """Una plantilla de WhatsApp (Configuración › Plantillas), o la de siempre."""
+    if clave not in st.session_state:
         try:
-            _f = consulta("configuracion", (("eq", "clave", "tpl_listo"),), columnas="clave,valor")
+            _f = consulta("configuracion", (("eq", "clave", clave),), columnas="clave,valor")
         except Exception:
             _f = []
-        st.session_state.tpl_listo = (_f[0].get("valor") if _f and _f[0].get("valor")
-                                      else TPL_LISTO_DEFECTO)
-    return st.session_state.tpl_listo
+        st.session_state[clave] = (_f[0].get("valor") if _f and _f[0].get("valor") else defecto)
+    return st.session_state[clave]
+
+
+def _plantilla_listo():
+    """La plantilla de «listas» (Configuración › Plantillas), o la de siempre."""
+    return _plantilla_wa("tpl_listo", TPL_LISTO_DEFECTO)
+
+
+def texto_compra(nombre, factura, total, abono, saldo, entrega):
+    """El comprobante de una venta para el cliente, con su plantilla."""
+    _ent = entrega_a_fecha(entrega)
+    if _ent:
+        # «28/12/2026 10:00 a. m.» -> «el 28/12/2026 a las 10:00 a. m.»
+        _fecha, _, _hora = formatear_entrega(entrega).partition(" ")
+        _e = (f"Tus gafas estarán listas el {_fecha}" + (f" a las {_hora}" if _hora else ""))
+        _e += "" if _e.endswith(".") else "."
+    else:
+        _e = "Te avisamos cuando tus gafas estén listas."
+    _s = (f" Queda un saldo de ${format_currency_co(saldo)}." if saldo and saldo > 0 else "")
+    _t = (_plantilla_wa("tpl_compra", TPL_COMPRA_DEFECTO)
+          .replace("[NOMBRE]", str(nombre or "").strip().split(" ")[0].capitalize())
+          .replace("[FACTURA]", formatear_numero_factura_display(factura))
+          .replace("[TOTAL]", f"${format_currency_co(total)}")
+          .replace("[ABONO]", f"${format_currency_co(abono)}")
+          .replace("[SALDO]", _s).replace("[ENTREGA]", _e))
+    return " ".join(_t.split())
 
 
 def texto_listo(nombre, saldo, factura=""):
@@ -7160,6 +7192,16 @@ elif modulo == "🛍️ Óptica y Facturación":
                 st.caption("El mismo documento en los dos casos: las dos copias "
                            "—la del cliente y la de la óptica— y la orden de "
                            "laboratorio, tal cual salen por la impresora.")
+                # El comprobante por WhatsApp: lo que pagó, lo que debe y
+                # cuándo están sus gafas (Configuración › Plantillas).
+                _cel_uv = celular_limpio(ultima.get("tel"))
+                if len(_cel_uv) == 10:
+                    st.link_button(
+                        "📲 Enviar el comprobante por WhatsApp",
+                        get_whatsapp_link(_cel_uv, texto_compra(
+                            ultima.get("nombre"), ultima["numero_factura"], ultima.get("total"),
+                            ultima.get("abono"), ultima.get("saldo"), ultima.get("entrega"))),
+                        width="stretch")
             st.divider()
 
         search_doc = st.text_input("🔍 Buscar paciente (cédula o nombre):", key="search_opt",
@@ -8176,6 +8218,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                             st.session_state.ultima_venta_pdfs = {
                                 "numero_factura": num_factura, "pdf_bytes": pdf_bytes,
                                 "falta_altura": _falta_altura,
+                                # Para el comprobante por WhatsApp.
+                                "nombre": titular_nombre, "tel": titular_tel,
+                                "total": tot_neto, "abono": abono_val, "saldo": sal_pend,
+                                "entrega": fecha_entrega,
                             }
                             st.session_state.trigger_clear_venta_busqueda = True
                             st.session_state.trigger_clear_factura = True
@@ -18705,6 +18751,7 @@ elif modulo == "⚙️ Configuración":
         st.session_state.tpl_cumple = tpl_map.get("tpl_cumple", "¡Feliz cumpleaños, [NOMBRE]! 🥳 Te deseamos un día maravilloso de parte de todo el equipo de Boomerang Visión. Queremos regalarte un descuento especial del 20% en tu próximo par de lentes o montura en este mes. ¡Te esperamos!")
         st.session_state.tpl_cobro = tpl_map.get("tpl_cobro", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Te recordamos que tu factura N° [FACTURA] tiene un saldo pendiente de [SALDO]. Puedes pasar por la óptica cuando quieras. ¡Muchas gracias!")
     _plantilla_listo()   # carga la de «listas» si no está
+    _plantilla_wa("tpl_compra", TPL_COMPRA_DEFECTO)
 
     with tab_labs:
         st.markdown("### 🧪 Laboratorios externos")
@@ -18981,12 +19028,19 @@ elif modulo == "⚙️ Configuración":
         st.caption("Para el aviso de Control de Trabajos cuando el trabajo llegó. [SALDO] "
                    "se cambia por «Recuerda el saldo pendiente: $…» si debe algo, y se quita "
                    "si no. También [NOMBRE] y [FACTURA].")
+        st.session_state.tpl_compra = st.text_area(
+            "Plantilla Comprobante de compra", value=st.session_state.tpl_compra, height=120)
+        st.caption("Para el botón de WhatsApp al terminar una venta. [TOTAL] y [ABONO] con su "
+                   "signo de pesos; [SALDO] se cambia por «Queda un saldo de $…» si debe algo, "
+                   "y [ENTREGA] por «Tus gafas estarán listas el …» (o «Te avisamos cuando "
+                   "estén listas» si no hay fecha). También [NOMBRE] y [FACTURA].")
         if st.button("💾 Guardar Plantillas", type="primary", width="stretch"):
             try:
                 supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cobro", "valor": st.session_state.tpl_cobro}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_listo", "valor": st.session_state.tpl_listo}).execute()
+                supabase.table("configuracion").upsert({"clave": "tpl_compra", "valor": st.session_state.tpl_compra}).execute()
                 st.toast("Plantillas guardadas.", icon="✅", duration=3)
             except Exception as e:
                 # Antes esto mostraba st.success: un mensaje verde para un

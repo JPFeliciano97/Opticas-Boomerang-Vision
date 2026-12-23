@@ -155,6 +155,15 @@ async def main():
         ok("el boton de descargar esta al lado",
            await pg.get_by_role("button", name=re.compile("Descargar PDF")).count() > 0
            or await pg.get_by_text("Descargar PDF").count() > 0)
+        # El comprobante para el cliente, por WhatsApp: lo que pagó, lo
+        # que debe y cuándo están sus gafas.
+        import urllib.parse as _up
+        _wa = pg.get_by_role("link", name=re.compile("Enviar el comprobante por WhatsApp"))
+        _msg = _up.unquote(await _wa.first.get_attribute("href") or "") if await _wa.count() else ""
+        ok("ofrece mandarle el comprobante por WhatsApp",
+           _msg.startswith("https://wa.me/57") and "Gracias por tu compra" in _msg
+           and "total $500.000, abonaste $200.000" in _msg
+           and "Queda un saldo de $300.000" in _msg and " a las " in _msg and ".." not in _msg, _msg)
         await pg.screenshot(path=f"{S}/factura_recien_hecha.png", full_page=True)
         papel = await pdf_para_imprimir(pg, guardar_en=f"{S}/factura_nueva.pdf")
         ok("y lleva dentro el PDF de la factura", bool(papel),
