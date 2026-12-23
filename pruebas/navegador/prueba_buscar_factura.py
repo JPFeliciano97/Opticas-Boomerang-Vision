@@ -137,6 +137,18 @@ async def main(url):
         ok("y la entrega queda en el historial, con su hora", any(
             h.get("registro") == CON_SALDO and h.get("campo") == "estado_lab" and h.get("despues") == "Entregado"
             and h.get("cuando") for h in datos_actuales().get("historial_cambios", [])))
+        # El comprobante: la factura reimpresa, con el abono y el saldo de ahora.
+        recien = pg.locator(".st-key-cobro_recien")
+        ok("tras cobrar, lo dice y ofrece reimprimir la factura con el pago",
+           await recien.count() == 1 and "Le quedan $200.000" in await recien.inner_text(),
+           (await recien.inner_text())[:200] if await recien.count() else "sin aviso")
+        if await recien.count():
+            await pg.get_by_role("button", name=re.compile("Reimprimir con el pago")).click()
+            await quieta(pg)
+            ok("y abre Reimprimir con esa factura ya cargada",
+               await panel_visible(pg) == ["reimprimir"]
+               and await pg.locator(".st-key-reimp_search input").input_value() == CON_SALDO,
+               f"{await panel_visible(pg)} · {await pg.locator('.st-key-reimp_search input').input_value()}")
 
         print("\n== al cobrar, un trabajo sin laboratorio pide elegirlo ==")
         await buscar(pg, SIN_LAB)

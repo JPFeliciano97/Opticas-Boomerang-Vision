@@ -8186,6 +8186,25 @@ elif modulo == "🛍️ Óptica y Facturación":
 
     with tab_recaudo:
         st.markdown("### 💵 Recaudar Saldo y Cambiar Estado a Entregado")
+        # Recién cobrado: el comprobante para el cliente es la factura
+        # reimpresa, que ya trae el abono y el saldo nuevos.
+        _ult_cobro = st.session_state.get("ultimo_cobro")
+        if _ult_cobro:
+            with st.container(border=True, key="cobro_recien"):
+                _uc1, _uc2, _uc3 = st.columns([5, 3, 1], vertical_alignment="center")
+                _uc1.markdown(
+                    f"✅ Cobro de **${format_currency_co(_ult_cobro['monto'])}** a la factura "
+                    f"**#{formatear_numero_factura_display(_ult_cobro['numero'])}**. "
+                    + (f"Le quedan **${format_currency_co(_ult_cobro['saldo'])}**."
+                       if _ult_cobro["saldo"] > 0 else "Quedó **pagada**."))
+                _uc2.button("🖨️ Reimprimir con el pago", type="primary", width="stretch",
+                            key="reimprimir_cobro", on_click=_ir_a_factura,
+                            args=("reimprimir", _ult_cobro["numero"]),
+                            help="La factura reimpresa trae el abono y el saldo de ahora: "
+                                 "sirve de comprobante para el cliente.")
+                if _uc3.button("✕", key="cerrar_cobro_recien", help="Cerrar este aviso"):
+                    st.session_state.pop("ultimo_cobro", None)
+                    st.rerun()
         fac_search = st.text_input("Escribe el N° de Factura o Cédula a buscar:", key="fac_search_input").upper()
         if fac_search:
             # Cubre tanto factura corta ("2385") como formato legado completo
@@ -8324,6 +8343,8 @@ elif modulo == "🛍️ Óptica y Facturación":
                         }).execute()
                         
                         st.session_state.global_toast = f"Pago registrado. Nuevo saldo: ${format_currency_co(nuevo_saldo)} | Estado: {nuevo_est_recaudo}"
+                        st.session_state.ultimo_cobro = {"numero": fac_pen["numero_factura"],
+                                                         "monto": int(monto_rec), "saldo": int(nuevo_saldo)}
                         st.session_state.trigger_clear_recaudo = True
                         limpiar_cache_datos()
                         st.rerun()
