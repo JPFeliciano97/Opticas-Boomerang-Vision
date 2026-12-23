@@ -156,7 +156,7 @@ from nucleo.cobros import (abono_desde_inicial, ajuste_de_venta, total_corregido
                            cobros_vigentes, recargo_de)
 from nucleo.historial import filas_de_historial
 from nucleo.buscar import armar_indice, buscar_parecidos, celular_limpio, solo_cifras
-from nucleo.frecuentes import pagos_frecuentes
+from nucleo.frecuentes import pagos_frecuentes, textos_frecuentes
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
 from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
@@ -1218,6 +1218,29 @@ def _indice_historias_cacheado():
         columnas="paciente_documento,nombre_legado,celular_legado,fecha")
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def _textos_frecuentes_cacheados(desde, campo):
+    """Lo más escrito en `campo` de la historia (motivo_consulta u
+    observaciones) desde `desde` ('aaaa-mm-dd'), en las historias hechas en
+    la app (las del cuaderno viejo traen la EPS en el motivo). Se vacía al
+    guardar una historia."""
+    filas = traer_todas_las_filas(
+        "historias_clinicas",
+        filtros_fn=lambda q: q.eq("origen", "ACTUAL").gte("fecha", desde),
+        columnas=campo)
+    return textos_frecuentes([f.get(campo) for f in filas])
+
+
+def _textos_frecuentes(campo):
+    """Los de los últimos 12 meses; [] si no se pudieron leer."""
+    try:
+        return _textos_frecuentes_cacheados(
+            (now_co() - timedelta(days=365)).strftime("%Y-%m-%d"), campo)
+    except Exception as e:
+        reportar_fallo(f"leer lo más escrito en {campo}", e, aviso=False)
+        return []
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def _gastos_cacheados():
     """Todos los gastos, con 10 minutos de caché. Mismo motivo que arriba:
@@ -1317,7 +1340,7 @@ _CACHES_DE_TABLA = {
     "ventas_facturacion": ("_ventas_activas_cacheadas", "_max_numero_factura_real",
                            "_trabajos_cacheados"),
     "gastos_caja": ("_gastos_cacheados",),
-    "historias_clinicas": ("_indice_historias_cacheado",),
+    "historias_clinicas": ("_indice_historias_cacheado", "_textos_frecuentes_cacheados"),
     "laboratorios": ("_catalogo_laboratorios",),
     "inventario": ("query_cached",),
     "usuarios_app": ("_filas_usuarios",),
@@ -2060,6 +2083,27 @@ def _cobrar_desde_trabajos(numero):
     ss.tabs_facturacion = TAB_BUSCAR
     _limpiar_busquedas_historial()
     ss.current_module = "🛍️ Óptica y Facturación"
+
+
+def _poner_motivo():
+    """on_change de los motivos frecuentes: lo elegido va al «Motivo de
+    Consulta», que se puede seguir editando."""
+    ss = st.session_state
+    if ss.get("mot_frecuente"):
+        ss.mot_input = ss.mot_frecuente
+    ss.mot_frecuente = None
+
+
+def _agregar_observacion():
+    """on_change de las observaciones frecuentes: se añade a lo escrito
+    (puede ir después de un diagnóstico), sin repetirla."""
+    ss = st.session_state
+    elegida = ss.get("obs_frecuente")
+    if elegida:
+        actual = str(ss.get("obs_input") or "").strip()
+        if elegida not in actual.upper():
+            ss.obs_input = f"{actual.rstrip(' .')}. {elegida}" if actual else elegida
+    ss.obs_frecuente = None
 
 
 def _cargar_detalle_historial(doc_sel, nombre_sel):
@@ -6251,6 +6295,13 @@ if modulo == "👨‍⚕️ Consultorio":
 
         col_mot, col_ctrl = st.columns([2, 1])
         motivo = col_mot.text_input("Motivo de Consulta", key="mot_input")
+        # Lo que más se escribe, a un toque (se tecleaba cada vez, y salía
+        # «PERMENENTES», «CONTRO»...). Solo con el campo vacío.
+        if not str(st.session_state.get("mot_input") or "").strip():
+            _mot_frec = _textos_frecuentes("motivo_consulta")
+            if _mot_frec:
+                col_mot.pills("Motivos frecuentes", _mot_frec, key="mot_frecuente",
+                              on_change=_poner_motivo, label_visibility="collapsed")
         # Opciones a un toque en vez de texto libre: tecleado a mano salía
         # «6 MSES», «11 MESE S». Se puede escribir otra cosa igual.
         _ctrl_actual = st.session_state.get("ctrl_input")
@@ -6393,6 +6444,12 @@ if modulo == "👨‍⚕️ Consultorio":
                 vc2.caption("💵 Se cobra en Óptica y Facturación › Venta Menor: ahí sale "
                             "sola en «¿Es el cobro de una consulta de hoy?», con este precio.")
         obs = st.text_area("Observaciones Clínicas", height=100, key="obs_input")
+        # Las recomendaciones de siempre, a un toque: se añaden a lo escrito.
+        _obs_frec = [o for o in _textos_frecuentes("observaciones")
+                     if o not in str(st.session_state.get("obs_input") or "").upper()]
+        if _obs_frec:
+            st.pills("Observaciones frecuentes", _obs_frec, key="obs_frecuente",
+                     on_change=_agregar_observacion, label_visibility="collapsed")
 
         # Lentes de contacto. Va plegado porque se usa en pocos pacientes,
         # pero con el titulo a la vista para que se sepa que esta. Es solo

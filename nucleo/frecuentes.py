@@ -18,6 +18,7 @@ el freno al doble clic y la confirmación de los valores altos.
 """
 import unicodedata
 from collections import Counter
+from difflib import SequenceMatcher
 from datetime import datetime, timedelta, timezone
 
 TZ_CO = timezone(timedelta(hours=-5))
@@ -127,3 +128,58 @@ def pagos_frecuentes(gastos, ahora, conocidos=None, metodos=None,
         })
     salida.sort(key=lambda f: (-f["veces"], f["concepto"]))
     return salida[:cuantos]
+
+
+# Lo que no se propone: lo escribe la app sola («FÓRMULA EXTERNA» en el
+# motivo; «FÓRMULA EXTERNA, TRAÍDA POR EL PACIENTE…» en las observaciones).
+TEXTOS_FUERA = ("FORMULA EXTERNA",)
+
+
+def textos_frecuentes(textos, n=6, minimo=2, parecido=0.9, largo_max=90):
+    """
+    Lo que más se escribe en un campo de la historia (el motivo de consulta,
+    las observaciones), para ponerlo de un toque.
+
+    El doctor escribía a mano casi siempre lo mismo, y salía con erratas:
+    «PERMANENTES», «PERMENENTES», «PERMNENTES»; «CONTROL» y «CONTRO». Las
+    variantes casi iguales (sin mirar tildes ni espacios) cuentan juntas, y
+    de cada grupo se propone la forma más escrita (si empatan, la de las
+    palabras más usadas), así que la errata no se sigue copiando. Sin lo
+    que escribe la app sola, sin lo que salió una sola vez y sin los textos
+    largos (esos son de un paciente, no una fórmula de siempre).
+    """
+    cuenta = Counter()
+    for m in textos or []:
+        t = " ".join(str(m or "").upper().split())
+        if t and len(t) <= largo_max and not _sin_tildes(t).startswith(TEXTOS_FUERA):
+            cuenta[t] += 1
+    palabras = Counter()
+    for t, c in cuenta.items():
+        for w in t.split():
+            palabras[w] += c
+
+    def _puntos(t):
+        """Lo usadas que son sus palabras: la errata saca menos."""
+        ws = t.split()
+        return sum(palabras[w] for w in ws) / max(1, len(ws))
+
+    grupos = []   # [clave sin tildes, total, variantes]
+    for t, c in cuenta.most_common():
+        clave = _sin_tildes(t)
+        for g in grupos:
+            sm = SequenceMatcher(None, g[0], clave)
+            if (sm.real_quick_ratio() >= parecido and sm.quick_ratio() >= parecido
+                    and sm.ratio() >= parecido):
+                g[1] += c
+                g[2].append(t)
+                break
+        else:
+            grupos.append([clave, c, [t]])
+    elegidos = [(max(v, key=lambda x: (cuenta[x], _puntos(x))), tot)
+                for _, tot, v in grupos if tot >= minimo]
+    elegidos.sort(key=lambda x: -x[1])
+    return [m for m, _ in elegidos[:n]]
+
+
+# El primer uso fue el motivo de consulta.
+motivos_frecuentes = textos_frecuentes
