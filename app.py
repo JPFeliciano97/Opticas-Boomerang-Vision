@@ -107,7 +107,7 @@ from nucleo.formato import (ENTREGA_PENDIENTE,
                             sumar_dias_habiles)
 from nucleo.gastos import (CAMPOS_DEL_PAGO_LAB, CATEGORIA_DEVOLUCION,
                            CATEGORIA_NO_CONTABLE, cambios_de_gasto, fecha_co,
-                           fila_devolucion, gastos_que_cuentan,
+                           fijos_sin_pagar, fila_devolucion, gastos_que_cuentan,
                            gastos_vigentes, metodo_de_devolucion,
                            mover_a_fecha, problema_al_corregir,
                            problema_devolucion)
@@ -10393,6 +10393,33 @@ elif modulo == "💵 Caja":
         anio_gm, mes_num_gm = int(mes_sel_gm[:4]), int(mes_sel_gm[5:7])
         ultimo_dia = calendar.monthrange(anio_gm, mes_num_gm)[1]
         fin_mes = f"{mes_sel_gm}-{ultimo_dia:02d}T23:59:59-05:00"
+
+        # Del mes en curso: los pagos fijos del mes pasado (arriendo,
+        # servicios, cuotas) que este mes todavía no aparecen.
+        if mes_sel_gm == hoy_gm.strftime("%Y-%m"):
+            _mes_ant = (hoy_gm.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+            _ult_ant = calendar.monthrange(int(_mes_ant[:4]), int(_mes_ant[5:7]))[1]
+            try:
+                _cols_fij = "descripcion,monto,categoria_gasto,estado"
+                _fijos = fijos_sin_pagar(
+                    consulta("gastos_caja", (("gte", "fecha_gasto", f"{_mes_ant}-01T00:00:00-05:00"),
+                                             ("lte", "fecha_gasto", f"{_mes_ant}-{_ult_ant:02d}T23:59:59-05:00")),
+                             columnas=_cols_fij, todas=True),
+                    consulta("gastos_caja", (("gte", "fecha_gasto", inicio_mes),
+                                             ("lte", "fecha_gasto", fin_mes)),
+                             columnas=_cols_fij, todas=True))
+            except Exception as _e_fij:
+                _fijos = []
+                reportar_fallo("revisar los pagos fijos del mes", _e_fij, aviso=False)
+            if _fijos:
+                with st.container(border=True, key="fijos_sin_pagar"):
+                    st.markdown(f"**📌 Del mes pasado, todavía no aparecen en "
+                                f"{nombre_mes(mes_sel_gm).split()[0].lower()}:**")
+                    st.markdown("\n".join(
+                        f"- {c.capitalize()} · ${format_currency_co(m)} en "
+                        f"{nombre_mes(_mes_ant).split()[0].lower()}" for c, m, _ in _fijos))
+                    st.caption("Arriendo, servicios y cuotas, por su concepto. Si ya se pagó "
+                               "con otro nombre, no pasa nada: es solo un recordatorio.")
 
         gastos_mes = gastos_que_cuentan(consulta(
             "gastos_caja", (("eq", "tipo_gasto", "MENSUAL"),

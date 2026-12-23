@@ -115,4 +115,24 @@ ok("y el valor como número entero", fila["monto"] == 160000 and isinstance(fila
 ok("la devolución SÍ cuenta en el cuadre: es dinero que sale de la gaveta",
    len(gastos_que_cuentan([dict(GASTO, categoria_gasto=CATEGORIA_DEVOLUCION)])) == 1)
 
+print("\n== pagos fijos del mes pasado que este mes no aparecen ==")
+from nucleo.gastos import fijos_sin_pagar  # noqa: E402
+_pasado = [
+    {"descripcion": "ARRIENDO LOCAL", "monto": 2095000, "categoria_gasto": "ARRIENDO Y ADMINISTRACION"},
+    {"descripcion": "ENEL", "monto": 239550, "categoria_gasto": "SERVICIOS PUBLICOS"},
+    {"descripcion": "Agua  y alcantarillado", "monto": 80000, "categoria_gasto": "SERVICIOS PUBLICOS"},
+    {"descripcion": "NOMINA ROSA", "monto": 400000, "categoria_gasto": "NOMINA"},
+    {"descripcion": "LABORATORIO QARZO FACT 1", "monto": 90000, "categoria_gasto": "LABORATORIO Y PROVEEDORES"},
+    {"descripcion": "CUOTA COOPERATIVA", "monto": 180000, "categoria_gasto": "OBLIGACIONES FINANCIERAS",
+     "estado": "ANULADO"},
+]
+_este = [{"descripcion": "enel", "monto": 250000, "categoria_gasto": "SERVICIOS PUBLICOS"}]
+_pend = fijos_sin_pagar(_pasado, _este)
+ok("el arriendo y el agua faltan; ENEL ya está (aunque en minúsculas)",
+   [c for c, _, _ in _pend] == ["ARRIENDO LOCAL", "AGUA Y ALCANTARILLADO"], str(_pend))
+ok("con lo del mes pasado", _pend[0][1] == 2095000)
+ok("ni la nómina, ni el laboratorio, ni lo anulado", not any(
+   c in ("NOMINA ROSA", "LABORATORIO QARZO FACT 1", "CUOTA COOPERATIVA") for c, _, _ in _pend))
+ok("con todo pagado, nada", fijos_sin_pagar(_pasado, _pasado) == [])
+
 terminar()

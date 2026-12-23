@@ -229,3 +229,39 @@ def fila_devolucion(venta, monto, metodo, momento_iso, numero_visible):
         "tipo_gasto": "DIARIO",
         "categoria_gasto": CATEGORIA_DEVOLUCION,
     }
+
+
+# ---------------------------------------------------------------------
+# Pagos fijos del mes pasado que este mes aún no aparecen
+# ---------------------------------------------------------------------
+# El arriendo, los servicios, las cuotas: se pagan cada mes, con el mismo
+# concepto. Si el del mes pasado no aparece en este, o falta pagarlo o se
+# anotó con otro nombre. La nómina no entra: se paga a trozos y con
+# nombres que cambian, y saldría siempre.
+CATEGORIAS_FIJAS = ("ARRIENDO Y ADMINISTRACION", "ARRIENDO APTO",
+                    "SERVICIOS PUBLICOS", "OBLIGACIONES FINANCIERAS")
+
+
+def _concepto(g):
+    return " ".join(str(g.get("descripcion") or "").split()).upper()
+
+
+def fijos_sin_pagar(gastos_mes_pasado, gastos_este_mes, categorias=CATEGORIAS_FIJAS):
+    """
+    [(concepto, monto del mes pasado, categoría)] de los pagos fijos del
+    mes pasado cuyo concepto no aparece en ningún gasto de este mes.
+
+    Se compara el concepto tal cual (en mayúsculas y sin espacios de más),
+    sea el gasto diario o mensual. Del mes pasado, solo los que cuentan
+    (ni anulados ni «NO ES UN GASTO»).
+    """
+    este = {_concepto(g) for g in gastos_que_cuentan(gastos_este_mes)}
+    pendientes = {}
+    for g in gastos_que_cuentan(gastos_mes_pasado):
+        cat = str(g.get("categoria_gasto") or "").upper()
+        con = _concepto(g)
+        if cat in categorias and con and con not in este:
+            monto, _ = pendientes.get(con, (0, cat))
+            pendientes[con] = (monto + int(float(g.get("monto") or 0)), cat)
+    return sorted(((c, m, cat) for c, (m, cat) in pendientes.items()), key=lambda x: -x[1])
+
