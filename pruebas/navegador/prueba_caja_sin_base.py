@@ -30,6 +30,10 @@ def fabricar_base():
     db["historial_cambios"] = []
     db["configuracion"] += [{"clave": "base_caja_inicial", "valor": "70000"},
                             {"clave": "base_caja_confirmada_fecha", "valor": "2020-01-01"}]
+    # El último cierre, de otro día: sale como referencia al pedir la base.
+    db["cierres_caja"] = [{"fecha": "2020-01-01", "base": 70000, "esperado": 150000,
+                           "contado": 148000, "diferencia": -2000, "nota": None,
+                           "cerrado_por": "PRUEBA", "cerrado_en": "2020-01-01T19:00:00-05:00"}]
     ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-caja-")) / "db.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
     return ruta
@@ -110,6 +114,8 @@ async def main(url):
         boton_base = pg.get_by_role("button", name=re.compile("Confirmar base de hoy"))
         ok("y sin escribirla no se puede confirmar", await boton_base.is_disabled())
         ok("la última base sale solo como referencia", "La última confirmada" in await pg.inner_text("body"))
+        ok("y lo que se contó en el último cierre, para comparar",
+           "En el último cierre (01/01/2020) se contaron $148.000" in await pg.inner_text("body"))
         await pg.get_by_label("Base Inicial en Gaveta ($)").fill("90000")
         await pg.get_by_label("Base Inicial en Gaveta ($)").press("Tab")  # el número se confirma al salir del campo
         await quieta(pg)  # y entonces el botón se enciende

@@ -9234,6 +9234,21 @@ elif modulo == "💵 Caja":
                        + (f" (el {fecha_corta(cfg_base.get('base_caja_confirmada_fecha'))})"
                           if cfg_base.get("base_caja_confirmada_fecha") else "")
                        + ". Solo de referencia: escribe la de hoy.")
+            # Lo que se contó al cerrar la última vez: si la base de esta
+            # mañana no se parece (descontando lo que se sacó al cerrar),
+            # algo pasó con la gaveta durante la noche.
+            if tabla_existe("cierres_caja"):
+                try:
+                    _ult_cierre = next(iter(consulta(
+                        "cierres_caja", (("lt", "fecha", hoy_str_caja),),
+                        columnas="fecha,contado", orden=("fecha", True), limite=1)), None)
+                except Exception as _e_uc:
+                    _ult_cierre = None
+                    reportar_fallo("leer el último cierre de caja", _e_uc, aviso=False)
+                if _ult_cierre:
+                    st.caption(f"🔐 En el último cierre ({fecha_corta(_ult_cierre.get('fecha'))}) "
+                               f"se contaron ${format_currency_co(_ult_cierre.get('contado') or 0)} "
+                               f"en la gaveta.")
             if st.button("✅ Confirmar base de hoy", type="primary", width="stretch",
                          disabled=base_dia_nueva is None):
                 momento = now_co()
