@@ -165,6 +165,7 @@ from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cump
                         cumple_cerca, cumpleanos_del_mes, dia_co, por_cobrar,
                         resultado_control, texto_cumple, ultimo_contacto, vuelven_del_mes,
                         compraron_tras_consulta, ya_escrito)
+from nucleo.crm import MOTIVO_ADAPTACION, para_seguimiento
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_nombre_laboratorio, trabajo_parado, LIMITE_PARADO,
@@ -5784,19 +5785,8 @@ def _cambiar_modulo(nuevo_modulo):
 with st.sidebar:
     st.markdown(get_sidebar_logo_html(), unsafe_allow_html=True)
     st.caption(f"👤 Sesión activa: **{st.session_state.user_info['nombre']}**")
-    # Cómo va el día, a la vista desde cualquier pantalla (solo admin):
-    # cuántas ventas y por cuánto. Con caché: se relee solo si entra una venta.
-    if user_rol == "admin":
-        try:
-            _hoy_sb = now_co().strftime("%Y-%m-%d")
-            _v_hoy = [v for v in consulta(
-                "ventas_facturacion", (("gte", "fecha_venta", f"{_hoy_sb}T00:00:00-05:00"),),
-                columnas="total,estado")
-                if str(v.get("estado") or "").upper() != "ANULADA"]
-            st.caption(f"📊 Hoy: **{len(_v_hoy)}** {pl(len(_v_hoy), 'venta(s)')} · "
-                       f"**${format_currency_co(sum(int(float(v.get('total') or 0)) for v in _v_hoy))}**")
-        except Exception as _e_hoy:
-            reportar_fallo("contar las ventas de hoy", _e_hoy, aviso=False)
+    # Las ventas del día no van aquí, a la vista todo el tiempo: es un dato
+    # de Analítica, y verlo en cada pantalla presiona en vez de ayudar.
     if st.button("🚪 Cerrar Sesión", width="stretch"):
         st.session_state.user_info = None
         if "auth_token" in st.query_params: del st.query_params["auth_token"]
@@ -14219,13 +14209,14 @@ elif modulo == "📅 CRM y Fidelización":
         st.session_state.crm_fichas_visto = True
     _hay_fichas_rep = bool(_grupos_rep) or st.session_state.get("crm_fichas_visto", False)
 
-    _nombres_tabs_crm = ["🔄 Control Anual", "🎂 Cumpleaños", "💰 Por cobrar", "📞 Directorio"]
+    _nombres_tabs_crm = ["🔄 Control Anual", "🎂 Cumpleaños", "💰 Por cobrar", "👓 Adaptación",
+                         "📞 Directorio"]
     if _hay_nombres_rev:
         _nombres_tabs_crm.append("🔍 Nombres por revisar")
     if _hay_fichas_rep:
         _nombres_tabs_crm.append("👥 Fichas repetidas")
     _tabs_crm = st.tabs(_nombres_tabs_crm)
-    tab_anual, tab_cumple, tab_cobrar, tab_directorio = _tabs_crm[:4]
+    tab_anual, tab_cumple, tab_cobrar, tab_adapt, tab_directorio = _tabs_crm[:5]
     tab_nombres = (_tabs_crm[_nombres_tabs_crm.index("🔍 Nombres por revisar")]
                    if _hay_nombres_rev else None)
     tab_fichas_rep = (_tabs_crm[_nombres_tabs_crm.index("👥 Fichas repetidas")]
@@ -14619,6 +14610,81 @@ elif modulo == "📅 CRM y Fidelización":
                                    width="stretch",
                                    key=f"wa_off_cobro_{c['numero_factura']}",
                                    help="Sin celular registrado")
+
+    with tab_adapt:
+        # A la semana de entregar ya se sabe si algo molesta, y todavía se
+        # puede ajustar o reclamar al laboratorio. Preguntar a tiempo evita
+        # el cliente que no vuelve porque «las gafas no le sirvieron».
+        try:
+            _desde_ad = (hoy - timedelta(days=120)).replace(minute=0, second=0, microsecond=0)
+            _ent_ad = consulta(
+                "ventas_facturacion",
+                (("eq", "estado_lab", "Entregado"), ("neq", "origen", "LEGADO"),
+                 ("neq", "estado", "ANULADA"), ("gte", "fecha_venta", _desde_ad.isoformat())),
+                columnas=("numero_factura,paciente_documento,titular_nombre,titular_tel,estado_lab,"
+                          "fecha_entrega,adicion,descripcion,origen,estado"), todas=True)
+            _cuando_ad = {}
+            if tabla_existe("historial_cambios"):
+                for _c in consulta("historial_cambios",
+                                   (("eq", "tabla", "ventas_facturacion"), ("eq", "campo", "estado_lab"),
+                                    ("eq", "despues", "Entregado"),
+                                    ("gte", "cuando", (hoy - timedelta(days=40)).replace(
+                                        minute=0, second=0, microsecond=0).isoformat())),
+                                   columnas="registro,cuando", todas=True):
+                    _d_c = dia_co(_c.get("cuando"))
+                    if _d_c:
+                        _r = str(_c.get("registro"))
+                        _cuando_ad[_r] = max(_cuando_ad.get(_r, _d_c), _d_c)
+            _seg = para_seguimiento(_ent_ad, _cuando_ad, hoy.date())
+        except Exception as _e_ad:
+            _seg = []
+            reportar_fallo("leer las gafas entregadas para el seguimiento", _e_ad)
+        _hechos_ad = {}
+        for _c in _contactos:
+            if str(_c.get("motivo") or "").startswith(f"{MOTIVO_ADAPTACION}:"):
+                _hechos_ad[str(_c["motivo"]).split(":", 1)[1]] = _c
+        st.caption("Las gafas entregadas hace una a tres semanas: preguntarle al cliente cómo "
+                   "se ha sentido. Si algo molesta, todavía se puede ajustar o reclamar al "
+                   "laboratorio. Primero los progresivos y bifocales, que son los que más "
+                   "cuesta adaptarse.")
+        if not _seg:
+            st.success("✅ No hay gafas entregadas hace una a tres semanas.")
+        else:
+            _seg = sorted(_seg, key=lambda x: x["numero_factura"] in _hechos_ad)   # lo hecho, al final
+            _pend_ad = sum(1 for x in _seg if x["numero_factura"] not in _hechos_ad)
+            st.markdown(f"**{_pend_ad}** {pl(_pend_ad, 'cliente(s)')} por preguntar · "
+                        f"{len(_seg) - _pend_ad} ya {'preguntado' if len(_seg) - _pend_ad == 1 else 'preguntados'}")
+            for x in _seg:
+                _num_ad = formatear_numero_factura_display(x["numero_factura"])
+                _nom_ad = x["nombre"] or (pacientes_idx.get(x["documento"]) or {}).get("nombre_completo") or ""
+                _cel_ad = celular_limpio(x["celular"] or (pacientes_idx.get(x["documento"]) or {}).get("celular") or "")
+                _corto_ad = (_nom_ad.split() or ["cliente"])[0].capitalize()
+                _msg_ad = (f"¡Hola {_corto_ad}! Te saludamos de Boomerang Visión. Queremos saber cómo "
+                           f"te has sentido con tus gafas nuevas. "
+                           + ("Con los lentes de adición es normal tardar unos días en acostumbrarse. "
+                              if x["adicion"] else "")
+                           + "Si notas alguna molestia o te está costando adaptarte, escríbenos y "
+                             "te ayudamos. ¡Gracias por confiar en nosotros!")
+                _hecho_ad = _hechos_ad.get(x["numero_factura"])
+                with st.container(border=True):
+                    ac1, ac2 = st.columns([3, 2])
+                    ac1.markdown(f"**🧾 Fac N° {_num_ad} · {_nom_ad.upper() or '—'}**")
+                    ac1.caption(f"Entregada hace {x['dias']} días"
+                                + (" · 👓 con adición (progresivos o bifocales)" if x["adicion"] else "")
+                                + (f" · {x['descripcion'][:40]}" if x["descripcion"] else ""))
+                    with ac2:
+                        if len(_cel_ad) == 10 and _hay_contactos and x["documento"]:
+                            boton_whatsapp(
+                                "Preguntarle cómo va", get_whatsapp_link(_cel_ad, _msg_ad),
+                                key=f"wa_adapt_{x['numero_factura']}", hecho=bool(_hecho_ad),
+                                al_abrir=functools.partial(
+                                    _marcar_escrito, x["documento"],
+                                    f"{MOTIVO_ADAPTACION}:{x['numero_factura']}", _corto_ad),
+                                ayuda="Abre WhatsApp con la pregunta y anota que se le escribió.")
+                            if _hecho_ad:
+                                st.caption(_quien_escribio(_hecho_ad))
+                        else:
+                            st.caption("Sin celular de 10 cifras registrado.")
 
     with tab_directorio:
         # La ficha entera (Habeas Data, dirección, ocupación...): con solo

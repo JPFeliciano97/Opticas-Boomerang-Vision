@@ -163,4 +163,23 @@ ok("qué se le dijo en cada mensaje",
    and texto_contacto(MOTIVO_CONTROL) == "🔄 Invitación al control anual"
    and texto_contacto("OTRA COSA") == "OTRA COSA" and texto_contacto(None) == "Mensaje")
 
+from nucleo.crm import para_seguimiento  # noqa: E402
+_hoy_s = _d(2026, 12, 23)
+_vs_s = [
+    {"numero_factura": "A1", "estado_lab": "Entregado", "fecha_entrega": "2026-12-10 10:00",
+     "titular_nombre": "ANA", "descripcion": "LENTES BLUE"},                         # 13 días
+    {"numero_factura": "A2", "estado_lab": "Entregado", "fecha_entrega": "2026-12-01 10:00",
+     "descripcion": "LENTES PROGRESIVOS", "adicion": ""},                            # se entregó el 15
+    {"numero_factura": "A3", "estado_lab": "Entregado", "fecha_entrega": "2026-12-20 10:00"},  # 3 días
+    {"numero_factura": "A4", "estado_lab": "Recibido en Óptica", "fecha_entrega": "2026-12-10 10:00"},
+    {"numero_factura": "A5", "estado_lab": "Entregado", "fecha_entrega": "2026-11-01 10:00"},  # 52 días
+    {"numero_factura": "MEN-1", "estado_lab": "Entregado", "fecha_entrega": "2026-12-10"},
+    {"numero_factura": "LEG-7", "estado_lab": "Entregado", "fecha_entrega": "2026-12-10", "origen": "LEGADO"},
+]
+_r_s = para_seguimiento(_vs_s, {"A2": _d(2026, 12, 15)}, _hoy_s)
+ok("seguimiento: las entregadas hace 1 a 3 semanas, progresivos primero",
+   [(x["numero_factura"], x["dias"], x["adicion"]) for x in _r_s] == [("A2", 8, True), ("A1", 13, False)],
+   str(_r_s))
+ok("y el mensaje queda en la ficha", texto_contacto("ADAPTACION:A1") == "👓 Seguimiento de la adaptación (factura A1)")
+
 terminar()
