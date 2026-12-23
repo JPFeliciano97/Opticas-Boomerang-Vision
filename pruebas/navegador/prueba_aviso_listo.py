@@ -54,6 +54,11 @@ async def main(url):
         ok("que lleva a WhatsApp con el mensaje de «listas»",
            (await boton.get_attribute("href") or "").startswith("https://wa.me/57")
            and "listas" in (await boton.get_attribute("href") or ""), await boton.get_attribute("href"))
+        import urllib.parse as _up
+        _msg = _up.unquote(await boton.get_attribute("href") or "")
+        ok("el mensaje le recuerda el saldo que debe ($160.000)",
+           "saldo pendiente: $160.000" in _msg, _msg)
+        ok("con tildes y sin espacios dobles", "Visión" in _msg and "  " not in _msg, _msg)
         ok("todavía sin aviso anotado", not avisos())
         await boton.click()
         await pg.wait_for_timeout(1500)
@@ -66,6 +71,34 @@ async def main(url):
            "Avisado por" in await pg.inner_text("body"))
         ok("y el botón queda marcado como hecho",
            "hecho" in (await pg.locator(f".st-key-wa_listo_{FAC} a.wa").get_attribute("class") or ""))
+
+        # La plantilla se cambia en Configuración › Plantillas.
+        await pg.get_by_role("button", name=re.compile("Configuración")).first.click()
+        await quieta(pg)
+        await pg.get_by_role("tab", name=re.compile("Plantillas")).click()
+        await quieta(pg)
+        caja_tpl = pg.get_by_role("textbox", name="Plantilla Gafas listas")
+        ok("Configuración trae la plantilla de «gafas listas»",
+           "[SALDO]" in await caja_tpl.input_value(), await caja_tpl.input_value())
+        await caja_tpl.fill("Hola [NOMBRE], ya puedes pasar por tus gafas.[SALDO]")
+        await caja_tpl.press("Control+Enter")
+        await quieta(pg)
+        await pg.get_by_role("button", name=re.compile("Guardar Plantillas")).click()
+        await quieta(pg)
+        _guardada = [c.get("valor") for c in datos_actuales().get("configuracion", [])
+                     if c.get("clave") == "tpl_listo"]
+        ok("se guarda en la base", _guardada == ["Hola [NOMBRE], ya puedes pasar por tus gafas.[SALDO]"],
+           str(_guardada))
+        await pg.get_by_role("button", name=re.compile("Control de Trabajos")).first.click()
+        await quieta(pg)
+        caja = pg.get_by_label(re.compile("Buscar por N° Factura"))
+        await caja.fill(FAC)
+        await caja.press("Enter")
+        await quieta(pg)
+        _msg2 = _up.unquote(await pg.locator(f".st-key-wa_listo_{FAC} a.wa").get_attribute("href") or "")
+        ok("y el aviso usa la plantilla nueva",
+           _msg2.endswith("?text=Hola Ana, ya puedes pasar por tus gafas. Recuerda el saldo pendiente: $160.000."),
+           _msg2)
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)

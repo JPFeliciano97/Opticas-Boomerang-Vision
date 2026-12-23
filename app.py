@@ -1999,6 +1999,30 @@ def _usar_documento_en_venta(documento):
 
 
 MOTIVO_LISTO = "TRABAJO_LISTO"
+# El mensaje de «tus gafas están listas». [SALDO] se cambia por un
+# recordatorio del saldo si debe algo, o se quita si no.
+TPL_LISTO_DEFECTO = ("¡Hola [NOMBRE]! Te saludamos de Boomerang Visión. Tus gafas ya están "
+                     "listas para recoger en la óptica.[SALDO] ¡Te esperamos!")
+
+
+def _plantilla_listo():
+    """La plantilla de «listas» (Configuración › Plantillas), o la de siempre."""
+    if "tpl_listo" not in st.session_state:
+        try:
+            _f = consulta("configuracion", (("eq", "clave", "tpl_listo"),), columnas="clave,valor")
+        except Exception:
+            _f = []
+        st.session_state.tpl_listo = (_f[0].get("valor") if _f and _f[0].get("valor")
+                                      else TPL_LISTO_DEFECTO)
+    return st.session_state.tpl_listo
+
+
+def texto_listo(nombre, saldo, factura=""):
+    """El mensaje de «listas» para un trabajo, con [NOMBRE], [SALDO] y [FACTURA]."""
+    _s = (f" Recuerda el saldo pendiente: ${format_currency_co(saldo)}." if saldo and saldo > 0 else "")
+    _t = (_plantilla_listo().replace("[NOMBRE]", nombre).replace("[SALDO]", _s)
+          .replace("[FACTURA]", formatear_numero_factura_display(factura) if factura else ""))
+    return " ".join(_t.split())
 
 
 def _anotar_aviso_listo(documento, numero_factura, nombre):
@@ -12253,12 +12277,10 @@ elif modulo == "🔬 Control de Trabajos":
                                 cel_wa = "57" + cel_digits
                             else:
                                 cel_wa = cel_digits
-                            # Mensaje sin emojis para evitar problemas de codificación
-                            msg_wa = (
-                                f"Hola {nombre_pac}, te saludamos de Boomerang Vision. "
-                                f"Te informamos que tus gafas ya se encuentran listas para retirar "
-                                f"en nuestra optica. Te esperamos!"
-                            )
+                            # La plantilla de Configuración › Plantillas, con el saldo
+                            # que debe traer (si debe algo).
+                            msg_wa = texto_listo(nombre_pac, int(float(t.get("saldo") or 0)),
+                                                 str(t.get("numero_factura") or ""))
                             import urllib.parse as _up
                             sin_cel = not cel_wa or len(cel_wa) < 10
                             wa_url  = f"https://wa.me/{cel_wa}?text={_up.quote(msg_wa)}" if not sin_cel else "#"
@@ -18246,6 +18268,7 @@ elif modulo == "⚙️ Configuración":
         st.session_state.tpl_anual = tpl_map.get("tpl_anual", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Ha pasado un año desde tu último examen visual y queremos invitarte a tu control anual para cuidar de tu salud visual. ¿Te gustaría agendar una cita?")
         st.session_state.tpl_cumple = tpl_map.get("tpl_cumple", "¡Feliz cumpleaños, [NOMBRE]! 🥳 Te deseamos un día maravilloso de parte de todo el equipo de Boomerang Visión. Queremos regalarte un descuento especial del 20% en tu próximo par de lentes o montura en este mes. ¡Te esperamos!")
         st.session_state.tpl_cobro = tpl_map.get("tpl_cobro", "¡Hola [NOMBRE]! Te saludamos de Boomerang Visión 👓. Te recordamos que tu factura N° [FACTURA] tiene un saldo pendiente de [SALDO]. Puedes pasar por la óptica cuando quieras. ¡Muchas gracias!")
+    _plantilla_listo()   # carga la de «listas» si no está
 
     with tab_labs:
         st.markdown("### 🧪 Laboratorios externos")
@@ -18517,11 +18540,17 @@ elif modulo == "⚙️ Configuración":
             "Plantilla Cobro de saldo", value=st.session_state.tpl_cobro, height=150)
         st.caption("Para CRM › 💰 Por cobrar. Además de [NOMBRE] puedes usar [FACTURA] "
                    "(el número) y [SALDO] (lo que debe, con su signo de pesos).")
+        st.session_state.tpl_listo = st.text_area(
+            "Plantilla Gafas listas", value=st.session_state.tpl_listo, height=120)
+        st.caption("Para el aviso de Control de Trabajos cuando el trabajo llegó. [SALDO] "
+                   "se cambia por «Recuerda el saldo pendiente: $…» si debe algo, y se quita "
+                   "si no. También [NOMBRE] y [FACTURA].")
         if st.button("💾 Guardar Plantillas", type="primary", width="stretch"):
             try:
                 supabase.table("configuracion").upsert({"clave": "tpl_anual", "valor": st.session_state.tpl_anual}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cumple", "valor": st.session_state.tpl_cumple}).execute()
                 supabase.table("configuracion").upsert({"clave": "tpl_cobro", "valor": st.session_state.tpl_cobro}).execute()
+                supabase.table("configuracion").upsert({"clave": "tpl_listo", "valor": st.session_state.tpl_listo}).execute()
                 st.toast("Plantillas guardadas.", icon="✅", duration=3)
             except Exception as e:
                 # Antes esto mostraba st.success: un mensaje verde para un
