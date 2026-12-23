@@ -6,6 +6,8 @@ con la factura ya cargada.
     saldo»; pagada, sin él.
   · Por nombre salen todas las de esa persona.
   · Una anulada sale marcada y sin acciones.
+  · Al cobrar un trabajo sin laboratorio anotado, pide elegir a cuál se
+    envió (todos pasan por uno) antes de registrar el pago.
   · Cobrar → abre «Recaudar Saldo» con esa factura y su saldo. Si el
     lente no tiene el control de calidad aprobado, lo avisa pero no frena
     la entrega: queda pendiente en Dirección Científica.
@@ -31,6 +33,7 @@ from comun import (DATOS, app_corriendo, datos_actuales, entrar, exige_navegador
 BOGOTA = ZoneInfo("America/Bogota")
 HOY = datetime.datetime.now(BOGOTA).date()
 CON_SALDO, PAGADA, ANULADA = "5430", "5431", "5432"
+SIN_LAB = "5433"   # con saldo y sin laboratorio anotado (nombre inventado)
 
 
 def fabricar_base():
@@ -46,6 +49,11 @@ def fabricar_base():
             total=500000, abono=abono, saldo=500000 - abono, estado=estado,
             laboratorio="FALCON", estado_lab="Recibido en Óptica",
             fecha_venta=(HOY - datetime.timedelta(days=3 + i)).strftime("%Y-%m-%dT10:00:00-05:00")))
+    db["ventas_facturacion"].append(dict(
+        molde, numero_factura=SIN_LAB, titular_nombre="LUCIA ARANGO", titular_doc="1088776655",
+        paciente_documento="1088776655", total=400000, abono=100000, saldo=300000, estado="ACTIVA",
+        laboratorio=None, estado_lab="Pendiente de enviar", tipo_venta="GAFAS",
+        fecha_venta=(HOY - datetime.timedelta(days=2)).strftime("%Y-%m-%dT10:00:00-05:00")))
     ruta = pathlib.Path(tempfile.mkdtemp(prefix="bv-buscar-")) / "db.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
     return ruta
@@ -130,6 +138,37 @@ async def main(url):
             h.get("registro") == CON_SALDO and h.get("campo") == "estado_lab" and h.get("despues") == "Entregado"
             and h.get("cuando") for h in datos_actuales().get("historial_cambios", [])))
 
+        print("\n== al cobrar, un trabajo sin laboratorio pide elegirlo ==")
+        await buscar(pg, SIN_LAB)
+        await accion(pg, "cobrar", SIN_LAB)
+        lab_rec = pg.locator(f".st-key-lab_rec_{SIN_LAB}")
+        ok("pregunta a qué laboratorio se envió", await lab_rec.count() == 1
+           and "¿A qué laboratorio se envió este trabajo?" in await pg.inner_text("body"))
+        caja = pg.get_by_label("Monto a Abonar/Liquidar ($)", exact=True)
+        await caja.fill("300000")
+        await caja.press("Tab")
+        await quieta(pg)
+        await pg.get_by_role("button", name=re.compile("Registrar Pago y Actualizar Estado")).click()
+        await quieta(pg)
+        _v = next(v for v in datos_actuales()["ventas_facturacion"] if v["numero_factura"] == SIN_LAB)
+        ok("sin elegirlo no se registra nada", "Elige a qué laboratorio se envió" in await pg.inner_text("body")
+           and int(float(_v.get("saldo"))) == 300000 and _v.get("estado_lab") == "Pendiente de enviar",
+           str((_v.get("estado_lab"), _v.get("saldo"))))
+        await lab_rec.get_by_role("combobox").first.click()
+        await pg.get_by_role("option", name="FALCON", exact=True).click()
+        await quieta(pg)
+        ok("elegido, avisa que falta el control (sin frenar)",
+           "aún no tiene el control de calidad aprobado" in await pg.inner_text("body"))
+        await pg.get_by_role("button", name=re.compile("Registrar Pago y Actualizar Estado")).click()
+        await quieta(pg)
+        _v = next(v for v in datos_actuales()["ventas_facturacion"] if v["numero_factura"] == SIN_LAB)
+        ok("se cobra, se entrega y queda el laboratorio", _v.get("laboratorio") == "FALCON"
+           and _v.get("estado_lab") == "Entregado" and int(float(_v.get("saldo"))) == 0,
+           str((_v.get("laboratorio"), _v.get("estado_lab"), _v.get("saldo"))))
+        ok("con su rastro en el historial", any(
+            h.get("registro") == SIN_LAB and h.get("campo") == "laboratorio" and h.get("despues") == "FALCON"
+            for h in datos_actuales().get("historial_cambios", [])))
+
         await buscar(pg, CON_SALDO)
         await accion(pg, "editar", CON_SALDO)
         ok("Editar abre debajo «Editar Reciente», y solo esa", await panel_visible(pg) == ["editar"], str(await panel_visible(pg)))
@@ -176,8 +215,10 @@ async def main(url):
             await salir.first.click()
             await quieta(pg)
         t = await pg.inner_text("body")
-        ok("el Tablero de Dirección Científica lo pide",
-           "entregado sin el control de calidad aprobado: #5430" in t, t[:1200])
+        _linea_cc = next((l for l in t.splitlines() if "sin el control de calidad aprobado" in l), "")
+        ok("el Tablero de Dirección Científica lo pide (también el que se cobró sin laboratorio)",
+           "2 trabajos entregados" in _linea_cc and f"#{CON_SALDO}" in _linea_cc and f"#{SIN_LAB}" in _linea_cc,
+           _linea_cc or t[:1200])
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
