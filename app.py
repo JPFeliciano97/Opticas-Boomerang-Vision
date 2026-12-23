@@ -1997,6 +1997,16 @@ def _usar_documento_en_venta(documento):
     st.session_state.search_opt = documento
 
 
+def _facturar_recien_atendido(documento):
+    """on_click de «Facturarle ahora»: abre Nueva Venta con el paciente que
+    se acaba de atender ya buscado. Sin cambios por guardar (la historia ya
+    se guardó y la Admisión quedó limpia), así que no hace falta preguntar."""
+    st.session_state.search_opt = documento
+    st.session_state.pop("consulta_recien_guardada", None)
+    _limpiar_busquedas_historial()
+    st.session_state.current_module = "🛍️ Óptica y Facturación"
+
+
 def _cargar_detalle_historial(doc_sel, nombre_sel):
     """
     Carga el historial completo (ficha activa + historias + ventas +
@@ -5938,6 +5948,19 @@ if modulo == "👨‍⚕️ Consultorio":
         key="tabs_consultorio", on_change="rerun")
     
     with tab_adm:
+        # Recién guardada la historia: facturarle sin buscarlo otra vez.
+        _recien = st.session_state.get("consulta_recien_guardada")
+        if _recien and "🛍️ Óptica y Facturación" in all_mods:
+            with st.container(border=True, key="consulta_recien"):
+                _rc1, _rc2, _rc3 = st.columns([5, 3, 1], vertical_alignment="center")
+                _rc1.markdown(f"✅ Historia de **{_recien['nombre']}** guardada.")
+                _rc2.button("🛍️ Facturarle ahora", type="primary", width="stretch",
+                            key="facturar_recien", on_click=_facturar_recien_atendido,
+                            args=(_recien["doc"],),
+                            help="Abre Nueva Venta con este paciente ya buscado.")
+                if _rc3.button("✕", key="cerrar_recien", help="Cerrar este aviso"):
+                    st.session_state.pop("consulta_recien_guardada", None)
+                    st.rerun()
         # Alineadas por abajo: el botón queda a la altura del campo sin los
         # st.write("") de relleno, que en el teléfono dejaban un hueco.
         col_doc_search, col_doc_btn = st.columns([3, 1], vertical_alignment="bottom")
@@ -5977,6 +6000,7 @@ if modulo == "👨‍⚕️ Consultorio":
                 # ficha y ya lo había dado, cargar_ficha_en_admision lo pone).
                 st.session_state.habeas_check = False
                 st.session_state.habeas_ya_dado = None
+                st.session_state.pop("consulta_recien_guardada", None)
                 res_exist = SimpleNamespace(data=leer(
                     "la ficha del paciente", consulta, "pacientes", (("eq", "documento", doc_autofill),)))
                 if res_exist.data:
@@ -6474,6 +6498,7 @@ if modulo == "👨‍⚕️ Consultorio":
                     st.session_state.expander_pendientes_abierto = False
 
                 st.session_state.global_toast = f"Historia de {nom_up} guardada."
+                st.session_state.consulta_recien_guardada = {"doc": doc_up, "nombre": nom_up}
                 st.session_state.trigger_clear_doc = True
                 # Y de vuelta a Admisión para el siguiente paciente. Por
                 # señal y no asignando la pestaña aquí: ya está dibujada

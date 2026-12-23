@@ -173,6 +173,20 @@ async def main(url, app):
            and await valor(pg, "ctrl_input") == ""
            and await chips(pg) in ([], ["Z01.0 · Examen de ojos y de la visión (sin defecto refractivo)"]))
 
+        print("\n== facturarle ahora ==")
+        aviso_f = pg.locator(".st-key-consulta_recien")
+        ok("ofrece facturarle sin buscarlo otra vez",
+           await aviso_f.count() == 1 and "PAULA FASE TREINTA" in await aviso_f.inner_text())
+        await pg.get_by_role("button", name="🛍️ Facturarle ahora").click()
+        await quieta(pg)
+        await quieta(pg)
+        ok("abre Nueva Venta con la paciente ya buscada",
+           await pg.locator(".st-key-search_opt input").input_value() == DOC
+           and "Paciente Encontrado" in await pg.inner_text("body"))
+        await pg.locator('[data-testid="stSidebar"]').get_by_role("button", name=re.compile("Consultorio")).click()
+        await quieta(pg)
+        ok("y el aviso ya no vuelve", await pg.locator(".st-key-consulta_recien").count() == 0)
+
         print("\n== editar la historia ==")
         await pg.get_by_role("tab", name=re.compile("Editar Historia")).click()
         await quieta(pg)
