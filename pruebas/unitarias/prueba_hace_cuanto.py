@@ -92,4 +92,16 @@ ok("lo calculado se dice igual que las opciones a un toque",
    all(ultimo_control_desde(f, _hoy) in OPCIONES_ULTIMO_CONTROL
        for f in ("2025-12-23", "2024-12-20", "2026-06-20")))
 
+print("\n== el mes pasado, a la misma altura ==")
+from nucleo.formato import cambio_frente_a, mismo_tramo_mes_anterior  # noqa: E402
+ok("el 23 de diciembre se compara con el 1–23 de noviembre",
+   mismo_tramo_mes_anterior(_dt.date(2026, 12, 23)) == (_dt.date(2026, 11, 1), _dt.date(2026, 11, 23)))
+ok("el 31 de marzo, con febrero entero (no tiene 31)",
+   mismo_tramo_mes_anterior(_dt.date(2026, 3, 31)) == (_dt.date(2026, 2, 1), _dt.date(2026, 2, 28)))
+ok("en enero, con diciembre del año anterior",
+   mismo_tramo_mes_anterior(_dt.date(2027, 1, 10)) == (_dt.date(2026, 12, 1), _dt.date(2026, 12, 10)))
+ok("sube: con +", cambio_frente_a(15918500, 13779000) == "+16%", cambio_frente_a(15918500, 13779000))
+ok("baja: con guion (flecha roja)", cambio_frente_a(80, 100) == "-20%")
+ok("sin nada el mes pasado, no compara", cambio_frente_a(500, 0) is None)
+
 terminar()

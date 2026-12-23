@@ -481,6 +481,31 @@ def nombre_mes(aaaa_mm):
         return str(aaaa_mm)
 
 
+
+def mismo_tramo_mes_anterior(hoy):
+    """(desde, hasta) del mes pasado hasta el mismo día que `hoy` (date).
+
+    Para comparar «lo facturado este mes» sin trampa: el 23 de diciembre
+    se compara con el 1–23 de noviembre, no con noviembre entero. Si el
+    mes pasado no tenía ese día (31 contra un mes de 30), hasta su último
+    día."""
+    primero = hoy.replace(day=1)
+    fin_anterior = primero - timedelta(days=1)
+    return (fin_anterior.replace(day=1),
+            fin_anterior.replace(day=min(hoy.day, fin_anterior.day)))
+
+
+def cambio_frente_a(actual, anterior):
+    """'+12%' o '-20%': cuánto cambió una cifra frente a la anterior, o None.
+
+    Sin nada el mes pasado no hay con qué comparar (un «+∞ %» no dice
+    nada). El signo va con guion normal delante cuando baja: así
+    Streamlit pinta la flecha roja hacia abajo."""
+    if not anterior:
+        return None
+    cambio = (actual - anterior) / anterior * 100
+    return f"{'+' if cambio >= 0 else '-'}{abs(cambio):.0f}%"
+
 def porcentaje(valor, decimales=1):
     """66.25 → '66,3%'. Con coma decimal, como el resto de cifras de la
     aplicación ('66.3%' se lee a la inglesa)."""

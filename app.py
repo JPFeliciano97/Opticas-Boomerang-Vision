@@ -80,6 +80,8 @@ from nucleo.formato import (ENTREGA_PENDIENTE,
                             FECHA_DEL_VOLCADO,
                             OPCIONES_ULTIMO_CONTROL,
                             ultimo_control_desde,
+                            cambio_frente_a,
+                            mismo_tramo_mes_anterior,
                             TRAMOS_CONTROL,
                             TZ_CO,
                             clean_numeric_string,
@@ -14449,7 +14451,20 @@ elif modulo == "📈 Analítica y Estadísticas":
     </style>""", unsafe_allow_html=True)
     with st.container(key="analitica_cifras"):
         km1, km2, km3, km4 = st.columns(4)
-    km1.metric("💰 Facturado del mes", f"${format_currency_co(total_mes)}")
+    # ¿Voy mejor o peor que el mes pasado? A la misma altura: el 23 de
+    # diciembre contra el 1–23 de noviembre, no contra noviembre entero.
+    _desde_ant, _hasta_ant = mismo_tramo_mes_anterior(hoy_an.date())
+    _tot_ant = sum(int(v.get("total", 0)) for v in ventas_db
+                   if _desde_ant.isoformat() <= hora_co(v.get("fecha_venta"), "%Y-%m-%d")
+                   <= _hasta_ant.isoformat())
+    _cambio_mes = cambio_frente_a(total_mes, _tot_ant)
+    _mes_ant_txt = nombre_mes(_desde_ant.strftime("%Y-%m")).split()[0].lower()
+    km1.metric("💰 Facturado del mes", f"${format_currency_co(total_mes)}",
+               delta=(f"{_cambio_mes} frente al 1–{_hasta_ant.day} de {_mes_ant_txt}"
+                      if _cambio_mes else None),
+               help=(f"Del 1 al {_hasta_ant.day} de {_mes_ant_txt} se facturaron "
+                     f"${format_currency_co(_tot_ant)}: se compara a la misma altura "
+                     f"del mes, no con el mes entero."))
     km2.metric("💸 Gasto de operar",   f"${format_currency_co(gasto_oper_mes)}",
                help="Todo lo que costó tener la óptica abierta este mes. No "
                     "incluye retiros del propietario, cuotas de crédito ni "
