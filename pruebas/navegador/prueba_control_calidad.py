@@ -200,6 +200,22 @@ async def main(url, app):
            v_sl.get("estado_lab") == "Recibido en Óptica"
            and "elige a qué laboratorio se envió" in (await pg.inner_text("body")).lower(), v_sl.get("estado_lab"))
         await buscar(pg, SIN_LAB)
+        # Ni entregar a mano uno que nunca pasó por un laboratorio anotado
+        # (todos pasan por uno): F2700 sigue «Pendiente de enviar».
+        await buscar(pg, "F2700")
+        await pg.get_by_role("button", name=re.compile("Más datos")).first.click()
+        await pg.wait_for_timeout(400)
+        await pg.locator(".st-key-est_F2700").get_by_role("combobox").first.click()
+        await pg.get_by_role("option", name="Entregado", exact=True).click()
+        await quieta(pg)
+        await pg.locator(".st-key-btn_est_F2700 button").click()
+        await quieta(pg)
+        await buscar(pg, "")
+        v_pe = next(v for v in app.tabla("ventas_facturacion") if v["numero_factura"] == "F2700")
+        ok("ni entregarlo a mano sin decir por qué laboratorio pasó",
+           v_pe.get("estado_lab") == "Pendiente de enviar"
+           and "elige a qué laboratorio se envió" in (await pg.inner_text("body")).lower(), v_pe.get("estado_lab"))
+        await buscar(pg, SIN_LAB)
         # Elegido el laboratorio (y el estado de vuelta como estaba), ya se
         # puede hacer el control.
         await pg.get_by_role("button", name=re.compile("Más datos")).first.click()
