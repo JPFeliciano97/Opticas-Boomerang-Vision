@@ -6791,8 +6791,63 @@ elif modulo == "🛍️ Óptica y Facturación":
                            "laboratorio, tal cual salen por la impresora.")
             st.divider()
 
-        search_doc = st.text_input("🔍 Buscar Cédula del Paciente:", key="search_opt").upper()
-        if search_doc and not es_documento_numerico(search_doc):
+        search_doc = st.text_input("🔍 Buscar Cédula del Paciente:", key="search_opt",
+                                   placeholder="La cédula, o el nombre si no la sabes").upper()
+        # Con letras es un nombre: se buscan las fichas que lo tienen, en
+        # vez de responder «solo números» a quien no se sabe la cédula.
+        _nombre_nv = (any(ch.isalpha() for ch in search_doc)
+                      and not es_documento_numerico(search_doc))
+        if not search_doc:
+            # Lo de siempre es consulta y luego venta: los atendidos hoy en
+            # el consultorio que aún no tienen factura, a un toque.
+            _ini_nv = now_co().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            try:
+                _hc_hoy = consulta("historias_clinicas", (("gte", "fecha", _ini_nv),),
+                                   columnas="paciente_documento,fecha")
+                _vend_hoy = {str(v.get("paciente_documento")) for v in consulta(
+                    "ventas_facturacion", (("gte", "fecha_venta", _ini_nv),),
+                    columnas="paciente_documento")}
+                _docs_hoy = {}
+                for _h in sorted(_hc_hoy, key=lambda h: str(h.get("fecha")), reverse=True):
+                    _d = str(_h.get("paciente_documento") or "")
+                    if _d and _d not in _vend_hoy and _d not in _docs_hoy:
+                        _docs_hoy[_d] = _h.get("fecha")
+                _fichas_hoy = {str(p["documento"]): p for p in consulta(
+                    "pacientes", (("in", "documento", tuple(_docs_hoy)),),
+                    columnas="documento,nombre_completo")} if _docs_hoy else {}
+            except Exception as _e_hoy:
+                reportar_fallo("leer los atendidos hoy en el consultorio", _e_hoy, aviso=False)
+                _docs_hoy, _fichas_hoy = {}, {}
+            if _docs_hoy:
+                st.caption("👓 Atendidos hoy en el consultorio, todavía sin venta: tócalo para cargarlo.")
+                with st.container(horizontal=True, key="nv_atendidos_hoy"):
+                    for _d, _f in list(_docs_hoy.items())[:8]:
+                        _nom_h = str((_fichas_hoy.get(_d) or {}).get("nombre_completo") or _d).upper()
+                        st.button(f"👤 {_nom_h} · {hora_co(_f, '%H:%M')}", key=f"nv_hoy_{_d}",
+                                  on_click=_usar_documento_en_venta, args=(_d,))
+        if _nombre_nv:
+            _txt_nv = _sanitizar_para_filtro_postgrest(normalizar_texto_busqueda(search_doc))
+            _conds_nv = filtro_nombre_por_palabras("nombre_completo", _txt_nv) if len(_txt_nv.strip()) >= 3 else []
+            _por_nombre = []
+            if _conds_nv:
+                try:
+                    _por_nombre = consulta("pacientes", (("or", "", ",".join(_conds_nv)),),
+                                           columnas="documento,nombre_completo,celular", limite=8)
+                except Exception as _e_nv:
+                    reportar_fallo("buscar el paciente por su nombre", _e_nv)
+            if len(_txt_nv.strip()) < 3:
+                st.caption("Escribe al menos 3 letras del nombre, o la cédula.")
+            elif _por_nombre:
+                st.caption(f"Pacientes con «{search_doc.strip()}» en el nombre: elige el que es.")
+                for _p in _por_nombre:
+                    st.button(f"👤 {str(_p.get('nombre_completo') or '').upper()} · {_p['documento']}"
+                              + (f" · 📱 {_p['celular']}" if _p.get("celular") else ""),
+                              key=f"nv_nom_{_p['documento']}",
+                              on_click=_usar_documento_en_venta, args=(_p["documento"],))
+            else:
+                st.warning(f"⚠️ No hay ningún paciente con «{search_doc.strip()}» en el nombre. "
+                           "Búscalo por su cédula; si es nuevo, al escribirla se registra aquí mismo.")
+        elif search_doc and not es_documento_numerico(search_doc):
             st.error("⚠️ El documento solo debe contener números. Ingresa un número de documento válido.")
         elif search_doc:
             # consulta() y no la base directa: Nueva Venta corre entera con
