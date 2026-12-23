@@ -37,6 +37,8 @@ def fabricar_base():
     for p in db["pacientes"]:
         if p["documento"] == LUIS:
             p["fecha_nacimiento"] = None   # una ficha sin fecha, como 2.810 reales
+            # Y sin Habeas Data, como 2.719 reales.
+            p["habeas_data"], p["habeas_data_fecha"] = False, None
     carpeta = pathlib.Path(tempfile.mkdtemp(prefix="bv-ficha-"))
     ruta = carpeta / "db_ficha.json"
     ruta.write_text(json.dumps(db, ensure_ascii=False), encoding="utf-8")
@@ -163,6 +165,20 @@ async def main(url):
         await guardar(pg)
         ok("la fecha queda guardada", ficha(LUIS).get("fecha_nacimiento") == "1980-02-03",
            repr(ficha(LUIS).get("fecha_nacimiento")))
+
+        print("\n== anotar el Habeas Data desde el Directorio ==")
+        await elegir_paciente(pg, LUIS)
+        await pg.locator(f".st-key-ef_hab_{LUIS}").get_by_text("Autoriza el tratamiento").click()
+        await quieta(pg)
+        ok("antes de guardar dice el cambio",
+           "Habeas Data no autorizado → autorizado" in (await pg.inner_text("body")).replace("**", ""))
+        await guardar(pg)
+        ok("queda autorizado, con su fecha",
+           ficha(LUIS).get("habeas_data") is True and ficha(LUIS).get("habeas_data_fecha"),
+           str((ficha(LUIS).get("habeas_data"), ficha(LUIS).get("habeas_data_fecha"))))
+        ok("y en el historial de cambios", any(
+            h.get("registro") == LUIS and h.get("campo") == "habeas_data"
+            for h in datos_actuales().get("historial_cambios", [])))
 
         await pg.screenshot(path=str(S / "ficha_mostrador.png"))
         ok("sin errores de javascript", not errores, str(errores[:2]))

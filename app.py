@@ -14129,12 +14129,23 @@ elif modulo == "📅 CRM y Fidelización":
                         ef9.caption("⚠️ Elige el municipio de la lista (se puede buscar escribiendo).")
                     else:
                         _propuesta["cod_municipio_residencia"] = codigo_municipio(_mun_txt)
+                # El Habeas Data también se anota aquí: si lo autoriza por
+                # teléfono, o pide retirarlo, no había dónde dejarlo.
+                _hab_antes = bool(_p_ed.get("habeas_data"))
+                _hab = st.toggle("✅ Autoriza el tratamiento de sus datos personales (Habeas Data)",
+                                 value=_hab_antes, key=f"ef_hab_{_doc_ed}")
+                if _hab_antes and _p_ed.get("habeas_data_fecha"):
+                    st.caption(f"Lo autorizó el {fecha_corta(_p_ed['habeas_data_fecha'])}.")
                 _cambios_f = cambios_de_ficha(_p_ed, _propuesta)
+                if _hab != _hab_antes:
+                    _cambios_f["habeas_data"] = _hab
+                    if _hab:
+                        _cambios_f["habeas_data_fecha"] = now_co().isoformat()
                 _etiq = {"nombre_completo": "Nombre", "celular": "Celular",
                          "direccion": "Dirección", "ocupacion": "Ocupación",
                          "fecha_nacimiento": "Nacimiento", "tipo_documento": "Tipo de documento",
                          "sexo": "Sexo", "estado_civil": "Estado civil",
-                         "cod_municipio_residencia": "Municipio"}
+                         "cod_municipio_residencia": "Municipio", "habeas_data": "Habeas Data"}
 
                 def _ver(campo, valor):
                     if campo == "fecha_nacimiento" and valor:
@@ -14143,12 +14154,14 @@ elif modulo == "📅 CRM y Fidelización":
                         return SEXOS[valor]
                     if campo == "cod_municipio_residencia" and valor:
                         return nombre_municipio(valor)
+                    if campo == "habeas_data":
+                        return "autorizado" if valor else "no autorizado"
                     return str(valor) if valor not in (None, "") else "(vacío)"
 
                 if _cambios_f:
                     st.caption("Se guardará: " + " · ".join(
                         f"**{_etiq[c]}** {_ver(c, _p_ed.get(c))} → {_ver(c, v)}"
-                        for c, v in _cambios_f.items()))
+                        for c, v in _cambios_f.items() if c in _etiq))
                     if "nombre_completo" in _cambios_f:
                         st.caption("El nombre de la ficha es el que sale en todas las "
                                    "pantallas, también en sus historias y facturas.")
@@ -14174,7 +14187,7 @@ elif modulo == "📅 CRM y Fidelización":
                             limpiar_cache_datos()
                             st.session_state.global_toast = (
                                 "Ficha actualizada: "
-                                + ", ".join(_etiq[c].lower() for c in _cambios_f) + ".")
+                                + ", ".join(_etiq[c].lower() for c in _cambios_f if c in _etiq) + ".")
                             st.rerun()
                 fb2.button("Cancelar", width="stretch", key="ef_cancelar",
                            on_click=_cerrar_ficha)
