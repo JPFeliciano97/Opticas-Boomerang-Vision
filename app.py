@@ -172,6 +172,10 @@ from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              texto_avanzar)
 # Los dos filtros de Control de Trabajos que no son un estado.
 TRAB_POR_ENTREGAR, TRAB_TODOS = "Por entregar", "Todos"
+# Filtros de «Filtrar por entrega» a los que se llega también desde la
+# barra lateral.
+FILTRO_ATRASADAS, FILTRO_HOY = "🔴 Atrasadas", "📅 Se entregan hoy"
+FILTRO_SIN_AVISAR = "📣 Listas sin avisar"
 from nucleo.documentos import (documento_parece_valido,
                                es_documento_numerico)
 
@@ -5802,6 +5806,32 @@ with st.sidebar:
                 _cambiar_modulo(m)
                 
     st.markdown("---")
+    # Lo de los trabajos que pide algo hoy, a un toque: abre Control de
+    # Trabajos ya filtrado. Solo lo que hay (si no hay nada, no sale).
+    if user_rol in ["admin", "asesor_limitado"]:
+        try:
+            _act_sb = [t for t in _trabajos_cacheados(TRAB_POR_ENTREGAR, "")
+                       if str(t.get("estado_lab") or "") != ESTADO_LAB_ENTREGADO]
+            _ent_sb = [estado_entrega(t.get("fecha_entrega"))[0] for t in _act_sb]
+            _rec_sb = [str(t.get("numero_factura")) for t in _act_sb
+                       if t.get("estado_lab") == TRAB_RECIBIDO]
+            _n_sin_av = 0
+            if _rec_sb and tabla_existe("contactos_crm"):
+                _avis_sb = {str(c.get("motivo") or "").split(":", 1)[-1] for c in consulta(
+                    "contactos_crm", (("like", "motivo", f"{MOTIVO_LISTO}:%"),),
+                    columnas="motivo", todas=True)}
+                _n_sin_av = sum(1 for n in _rec_sb if n not in _avis_sb)
+            _n_hoy, _n_atr = _ent_sb.count("hoy"), _ent_sb.count("atrasado")
+            for _i_sb, (_n_sb, _txt_sb, _filtro_sb) in enumerate((
+                    (_n_sin_av, f"📣 {_n_sin_av} {'lista' if _n_sin_av == 1 else 'listas'} sin avisar",
+                     FILTRO_SIN_AVISAR),
+                    (_n_hoy, f"📅 {_n_hoy} se {'entrega' if _n_hoy == 1 else 'entregan'} hoy", FILTRO_HOY),
+                    (_n_atr, f"🔴 {_n_atr} {'atrasada' if _n_atr == 1 else 'atrasadas'}", FILTRO_ATRASADAS))):
+                if _n_sb and st.button(_txt_sb, key=f"sb_trab_{_i_sb}", type="tertiary"):
+                    st.session_state.filtro_entrega_trab = _filtro_sb
+                    _cambiar_modulo("🔬 Control de Trabajos")
+        except Exception as _e_sbt:
+            reportar_fallo("contar los trabajos de hoy", _e_sbt, aviso=False)
     # Alerta de stock crítico (productos en 0)
     if user_rol in ["admin", "asesor_limitado"]:
         try:
@@ -11932,8 +11962,7 @@ elif modulo == "🔬 Control de Trabajos":
         # primero en la lista porque Streamlit toma la primera opción
         # como la de arranque.
         FILTRO_FALTA_CC = "🔍 Falta el control de calidad"
-        FILTRO_SIN_AVISAR = "📣 Listas sin avisar"
-        FILTROS_ENTREGA = ["Todas", "🔴 Atrasadas", "📅 Se entregan hoy",
+        FILTROS_ENTREGA = ["Todas", FILTRO_ATRASADAS, FILTRO_HOY,
                            "Próximos 7 días", "Sin fecha acordada", "⏳ Parados",
                            FILTRO_FALTA_CC, FILTRO_SIN_AVISAR]
         filtro_entrega = col_b3.selectbox("Filtrar por entrega:", FILTROS_ENTREGA,
