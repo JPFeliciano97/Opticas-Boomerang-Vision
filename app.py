@@ -160,8 +160,8 @@ from nucleo.frecuentes import pagos_frecuentes
 from nucleo.usuarios import (ROLES, como_sesion, normalizar_usuario,
                              problema_al_cambiar, problema_clave, problema_usuario_nuevo)
 from nucleo.crm import (MOTIVO_COBRO, MOTIVO_CONTROL, MOTIVO_CUMPLE, cuando_cumple,
-                        cumpleanos_del_mes, dia_co, por_cobrar, resultado_control,
-                        ultimo_contacto, ya_escrito)
+                        cumple_cerca, cumpleanos_del_mes, dia_co, por_cobrar,
+                        resultado_control, texto_cumple, ultimo_contacto, ya_escrito)
 from nucleo.trabajos import (EN_LAB as TRAB_EN_LAB, PENDIENTE as TRAB_PENDIENTE,
                              RECIBIDO as TRAB_RECIBIDO, agrupar_por_laboratorio,
                              estado_de, problema_nombre_laboratorio, trabajo_parado, LIMITE_PARADO,
@@ -6066,6 +6066,10 @@ if modulo == "👨‍⚕️ Consultorio":
                 st.session_state["edad_calculada"] = edad
                 col1.text_input("Edad", disabled=True, key="edad_calculada")
                 col1.caption("Se calcula sola con la fecha de nacimiento.")
+                # ¿Cumple años estos días? Para felicitarlo en la consulta.
+                _cumple_c = cumple_cerca(fecha_nacimiento, _hoy_ed)
+                if _cumple_c:
+                    st.info(f"🎂 {texto_cumple(*_cumple_c)}")
             else:
                 edad = col1.text_input("Edad", key="edad_input")
                 col1.caption("Pon la fecha de nacimiento y la edad se calcula sola.")
@@ -7053,6 +7057,10 @@ elif modulo == "🛍️ Óptica y Facturación":
                 paciente = res_paciente.data[0]
                 
                 st.success(f"✅ Paciente Encontrado: **{paciente['nombre_completo']}** | Cédula: `{paciente['documento']}` | Tel: `{paciente.get('celular', 'N/A')}`")
+                # ¿Cumple años estos días? Un detalle al atenderlo.
+                _cumple_v = cumple_cerca(paciente.get("fecha_nacimiento"), now_co().date())
+                if _cumple_v:
+                    st.info(f"🎂 {texto_cumple(*_cumple_v)}")
 
                 # Completar la ficha mientras el paciente está delante. De
                 # 2.909 fichas, 208 no tienen celular y casi ninguna tiene

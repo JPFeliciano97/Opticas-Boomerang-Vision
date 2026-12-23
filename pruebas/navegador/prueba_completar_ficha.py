@@ -27,7 +27,13 @@ COMPLETA, SIN_DATOS, OTRA, SIN_HABEAS = "1000000000", "1000000001", "1000000002"
 
 def fabricar_base():
     db = json.loads((DATOS / "db_demo.json").read_text(encoding="utf-8"))
+    from datetime import datetime, timedelta, timezone
+    hoy = datetime.now(timezone(timedelta(hours=-5))).date()
     for x in db["pacientes"]:
+        # Cumple años hoy: Nueva Venta y el Consultorio lo dicen.
+        if x["documento"] == COMPLETA:
+            x["fecha_nacimiento"] = hoy.replace(year=1980).isoformat() if not (
+                hoy.month == 2 and hoy.day == 29) else "1980-02-29"
         if x["documento"] == SIN_DATOS:
             x["celular"], x["fecha_nacimiento"] = "N/A", None
         if x["documento"] == OTRA:
@@ -67,6 +73,8 @@ async def main(url):
         await buscar(pg, COMPLETA)
         ok("se encuentra el paciente", "Paciente Encontrado" in await pg.inner_text("body"))
         ok("y no sale ningún aviso", await aviso.count() == 0)
+        _anios = __import__("datetime").date.today().year - 1980
+        ok("dice que hoy cumple años", f"¡Hoy cumple {_anios} años!" in await pg.inner_text("body"))
 
         print("\n== ficha sin celular ni fecha ==")
         await buscar(pg, SIN_DATOS)
@@ -133,6 +141,18 @@ async def main(url):
         await quieta(pg)
         ok("se esconde", await aviso.count() == 0)
         ok("sin escribir nada", ficha(OTRA).get("celular") == "" and not ficha(OTRA).get("modificado_por"))
+
+        print("\n== el cumpleaños también en el Consultorio ==")
+        await pg.get_by_role("button", name=re.compile("Consultorio")).first.click()
+        await quieta(pg)
+        cargar = pg.get_by_label("🔍 Cargar paciente existente (cédula o nombre):")
+        await cargar.fill(COMPLETA)
+        await cargar.press("Enter")
+        await quieta(pg)
+        await pg.locator('[data-testid="stMain"]').get_by_role("button", name="Buscar").first.click()
+        await quieta(pg)
+        ok("al cargarlo en Admisión, dice que hoy cumple años",
+           f"¡Hoy cumple {_anios} años!" in await pg.inner_text("body"))
 
         ok("ningún error de Streamlit en pantalla",
            await pg.locator('[data-testid="stException"]').count() == 0)
