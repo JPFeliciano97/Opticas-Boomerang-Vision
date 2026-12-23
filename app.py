@@ -5785,19 +5785,8 @@ def _cambiar_modulo(nuevo_modulo):
 with st.sidebar:
     st.markdown(get_sidebar_logo_html(), unsafe_allow_html=True)
     st.caption(f"👤 Sesión activa: **{st.session_state.user_info['nombre']}**")
-    # Cómo va el día, a la vista desde cualquier pantalla (solo admin):
-    # cuántas ventas y por cuánto. Con caché: se relee solo si entra una venta.
-    if user_rol == "admin":
-        try:
-            _hoy_sb = now_co().strftime("%Y-%m-%d")
-            _v_hoy = [v for v in consulta(
-                "ventas_facturacion", (("gte", "fecha_venta", f"{_hoy_sb}T00:00:00-05:00"),),
-                columnas="total,estado")
-                if str(v.get("estado") or "").upper() != "ANULADA"]
-            st.caption(f"📊 Hoy: **{len(_v_hoy)}** {pl(len(_v_hoy), 'venta(s)')} · "
-                       f"**${format_currency_co(sum(int(float(v.get('total') or 0)) for v in _v_hoy))}**")
-        except Exception as _e_hoy:
-            reportar_fallo("contar las ventas de hoy", _e_hoy, aviso=False)
+    # Las ventas del día no van aquí, a la vista todo el tiempo: es un dato
+    # de Analítica, y verlo en cada pantalla presiona en vez de ayudar.
     if st.button("🚪 Cerrar Sesión", width="stretch"):
         st.session_state.user_info = None
         if "auth_token" in st.query_params: del st.query_params["auth_token"]

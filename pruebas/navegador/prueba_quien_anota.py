@@ -81,8 +81,10 @@ async def main(url):
         print(f"  (usuario: {usuario})")
 
         lateral = pg.locator('[data-testid="stSidebar"]')
-        _m0 = re.search(r"Hoy: (\d+) venta", await lateral.inner_text())
-        ok("el menú dice cuántas ventas van hoy", bool(_m0), (await lateral.inner_text())[:200])
+        # Las ventas del día no van en el menú (es un dato de Analítica, y a
+        # la vista todo el tiempo presiona).
+        ok("el menú no enseña las ventas de hoy",
+           not re.search(r"Hoy: \d+ venta", await lateral.inner_text()), (await lateral.inner_text())[:300])
         print("== una venta menor ==")
         await pg.get_by_role("button", name=re.compile("Óptica y Facturación")).first.click()
         await quieta(pg)
@@ -114,10 +116,6 @@ async def main(url):
             ok("Buscar Factura dice quién la registró",
                await tarjeta.count() == 1 and f"La registró: {usuario}" in await tarjeta.inner_text(),
                (await tarjeta.inner_text())[:200] if await tarjeta.count() else "sin tarjeta")
-
-        _m1 = re.search(r"Hoy: (\d+) venta", await lateral.inner_text())
-        ok("y al registrar una, suma una más",
-           _m0 and _m1 and int(_m1[1]) == int(_m0[1]) + 1, f"{_m0 and _m0[0]} → {_m1 and _m1[0]}")
 
         print("\n== un gasto ==")
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
