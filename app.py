@@ -8177,7 +8177,9 @@ elif modulo == "🛍️ Óptica y Facturación":
                 with st.container(border=True):
                     vc1, vc2, vc3 = st.columns([1, 3, 1])
                     vc1.markdown(f"**🕐 {hora}**")
-                    vc2.markdown(vm.get("descripcion", ""))
+                    vc2.markdown(vm.get("descripcion", "")
+                                 + (f"  \n<small>✍️ {vm['vendido_por']}</small>" if vm.get("vendido_por") else ""),
+                                 unsafe_allow_html=True)
                     vc3.markdown(f"**${format_currency_co(vm.get('total', 0))}** · {vm.get('metodo_pago','')}")
         else:
             st.info("Todavía no hay ventas menores registradas hoy.")

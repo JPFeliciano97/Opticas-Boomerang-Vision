@@ -98,6 +98,8 @@ async def main(url):
         await quieta(pg)
         await quieta(pg)
         nuevas = menores()[antes:]
+        ok("la lista de ventas menores de hoy dice quién la registró",
+           f"✍️ {usuario}" in await pg.inner_text("body"))
         ok("se guarda con quién la registró", len(nuevas) == 1 and nuevas[0].get("vendido_por") == usuario,
            str([v.get("vendido_por") for v in nuevas]))
 
