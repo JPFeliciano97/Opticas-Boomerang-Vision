@@ -9579,6 +9579,21 @@ elif modulo == "💵 Caja":
         if not base_confirmada_hoy and fecha_consulta == now_co().date():
             col_m1.caption("⚠️ Con la última base guardada: confirma la de hoy arriba.")
         col_m2.metric("🏦 Total Bancos (Digital)", f"${format_currency_co(total_bancos)}")
+        # Por medio: al cerrar se cuadra con cada aplicación (Nequi,
+        # Daviplata, Bold…), no con la suma de todas.
+        _por_medio = {}
+        for v in ventas:
+            _met = str(v.get("metodo_pago") or "").upper()
+            if _met != "EFECTIVO" and _abono_inicial(v) > 0:
+                _por_medio[_met or "SIN MÉTODO"] = _por_medio.get(_met or "SIN MÉTODO", 0) + _abono_inicial(v)
+        for r in recaudos:
+            _met = str(r.get("metodo_pago") or "").upper()
+            if _met != "EFECTIVO":
+                _por_medio[_met or "SIN MÉTODO"] = (_por_medio.get(_met or "SIN MÉTODO", 0)
+                                                    + int(float(r.get("monto_pagado") or 0)))
+        if len(_por_medio) > 1:
+            col_m2.caption(" · ".join(f"{m.capitalize()} ${format_currency_co(n)}"
+                                      for m, n in sorted(_por_medio.items(), key=lambda x: -x[1])))
         col_m3.metric("✅ Flujo Total Diario", f"${format_currency_co(efectivo_caja + total_bancos + gastos_efectivo - base_caja_inicial)}")
 
         # -------------------------------------------------------------

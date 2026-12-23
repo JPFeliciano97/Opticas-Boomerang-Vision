@@ -46,6 +46,14 @@ def fabricar_base():
         "id_gasto": 99001, "descripcion": "ARRIENDO PRUEBA", "monto": 5000,
         "metodo_pago": "EFECTIVO", "tipo_gasto": "MENSUAL", "categoria_gasto": "ARRIENDO",
         "fecha_gasto": f"{HOY.isoformat()}T10:00:00-05:00", "estado": "ACTIVO"})
+    # Dos ventas de hoy por banco, por medios distintos: el total de bancos
+    # se desglosa por medio para cuadrar con cada aplicación.
+    for _n, _met, _val in (("Q901", "NEQUI", 20000), ("Q902", "DAVIPLATA", 30000)):
+        _v = dict(db["ventas_facturacion"][0])
+        _v.update({"numero_factura": _n, "metodo_pago": _met, "abono": _val, "total": _val,
+                   "subtotal": _val, "saldo": 0, "estado": "ACTIVA",
+                   "fecha_venta": f"{HOY.isoformat()}T11:00:00-05:00"})
+        db["ventas_facturacion"].append(_v)
     # Un cierre de hace tres días, con un faltante de 2.000.
     db["cierres_caja"] = [{
         "fecha": (HOY - timedelta(days=3)).isoformat(), "base": 50000,
@@ -92,6 +100,9 @@ async def main(url):
         await entrar(pg, url)
         await pg.get_by_role("button", name="💵 Caja", exact=True).first.click()
         await quieta(pg)
+
+        ok("el total de bancos sale desglosado por medio",
+           "Daviplata $30.000 · Nequi $20.000" in await pg.inner_text("body"))
 
         print("== contar la gaveta ==")
         caja = pg.locator(".st-key-caja_cierre")
